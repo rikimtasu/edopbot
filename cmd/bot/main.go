@@ -1,0 +1,217 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"edopbot/internal/deckbuilder"
+	"edopbot/internal/ocgcore"
+	"edopbot/internal/protocol"
+	"edopbot/internal/search"
+	"edopbot/internal/state"
+)
+
+func main() {
+	host := flag.String("host", "127.0.0.1", "EDOPro server or LAN host IP")
+	port := flag.Int("port", 7911, "EDOPro server or LAN host port (default 7911)")
+	name := flag.String("name", "EDOPBot", "Bot display name in EDOPro")
+	pass := flag.String("pass", "", "Room password (empty for open LAN room)")
+	roomName := flag.String("room", "EDOPBot Room", "Room name when -mode=create")
+	mode := flag.String("mode", "join", "Connection mode: 'join' (EDOPro LAN Host) or 'create'")
+	deckPath := flag.String("deck", "./decks/starter_warrior.ydk", "Path to .ydk deck file")
+	indexPath := flag.String("index", "./data/card_index.db", "Path to card_index.db")
+	cdbPath := flag.String("cdb", "./data/cards.cdb", "Path to cards.cdb (for local ocgcore pool)")
+	scriptsDir := flag.String("scripts", "./third_party/scripts", "Path to CardScripts directory")
+	think := flag.Duration("think", 400*time.Millisecond, "Max search think budget per decision")
+	handChoice := flag.Int("hand", 2, "RPS choice: 1=Scissors, 2=Rock, 3=Paper")
+	goFirst := flag.Bool("go-first", true, "Choose to go first when winning RPS")
+	rematch := flag.Bool("rematch", true, "Automatically accept rematches")
+	waitForHost := flag.Bool("wait", true, "Keep retrying until EDOPro host is listening")
+	loop := flag.Bool("loop", false, "After a duel finishes, wait and join the next room")
+	verbose := flag.Bool("verbose", false, "Log every prompt decision")
+	flag.Parse()
+
+	// Also support EDOPro WindBot-style Key=Value positional args (HostInfo= Port= Version= Name= DeckFile= Hand= Host=).
+	ver := protocol.DefaultClientVersion()
+	for _, arg := range flag.Args() {
+		eq := strings.IndexByte(arg, '=')
+		if eq <= 0 {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(arg[:eq]))
+		v := strings.Trim(arg[eq+1:], `"`)
+		switch k {
+		case "host":
+			if v != "" {
+				*host = v
+			}
+		case "port":
+			if p, err := strconv.Atoi(v); err == nil && p > 0 {
+				*port = p
+			}
+		case "hostinfo", "pass":
+			*pass = v
+		case "name":
+			if v != "" {
+				*name = v
+			}
+		case "deckfile":
+			if v != "" {
+				*deckPath = v
+			}
+		case "hand":
+			if h, err := strconv.Atoi(v); err == nil && h >= 1 && h <= 3 {
+				*handChoice = h
+			}
+		case "version":
+			if u, err := strconv.ParseUint(v, 0, 32); err == nil && u > 0 {
+				ver = protocol.ClientVersion{
+					ClientMajor: uint8(u & 0xff),
+					ClientMinor: uint8((u >> 8) & 0xff),
+					CoreMajor:   uint8((u >> 16) & 0xff),
+					CoreMinor:   uint8((u >> 24) & 0xff),
+				}
+			}
+		}
+	}
+
+	log.SetFlags(log.Ltime)
+
+	deck, err := deckbuilder.LoadYDK(*deckPath)
+	if err != nil {
+		log.Fatalf("Failed to load deck %q: %v", *deckPath, err)
+	}
+	lookup, err := search.LoadCardLookup(*indexPath)
+	if err != nil {
+		log.Fatalf("Failed to load card index %q (run cmd/indexer first): %v", *indexPath, err)
+	}
+
+	if issues := deckbuilder.Validate(deck, lookup); len(issues) > 0 {
+		log.Printf("Deck validation warnings for %s:", *deckPath)
+		for _, iss := range issues {
+			log.Printf("  - %s", iss)
+		}
+	}
+	rep := deckbuilder.AnalyzeDeck(deck, lookup)
+	log.Printf("Loaded deck %q: %d Main / %d Extra / %d Side | P(>=1 Starter)=%.1f%% P(>=1 HandTrap)=%.1f%%",
+		deck.Name, rep.MainSize, rep.ExtraSize, rep.SideSize,
+		rep.GoingFirst5.AtLeast1Starter*100, rep.GoingFirst5.AtLeast1HandTrap*100)
+
+	// Initialize optional local ocgcore pool (kept ready for local lookahead / diagnostics).
+	var pool *ocgcore.WorkerPool
+	if env, err := ocgcore.NewEnv(*cdbPath, *scriptsDir); err == nil {
+		defer env.Close()
+		if p, perr := ocgcore.NewWorkerPool(env, 0); perr == nil {
+			pool = p
+			defer pool.Close()
+		}
+	} else {
+		log.Printf("Note: local ocgcore env unavailable (%v); running pure heuristic/index mode", err)
+	}
+
+	engine := search.NewEngine(pool, lookup, search.Config{
+		ThinkBudget: *think,
+	})
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	for {
+		if err := runSession(ctx, protocol.ClientConfig{
+			Host:        *host,
+			Port:        *port,
+			Name:        *name,
+			Pass:        *pass,
+			RoomName:    *roomName,
+			Mode:        *mode,
+			MainDeck:    deck.Main,
+			ExtraDeck:   deck.Extra,
+			SideDeck:    deck.Side,
+			HandChoice:  uint8(*handChoice),
+			PreferFirst: *goFirst,
+			AutoRematch: *rematch,
+			WaitForHost: *waitForHost,
+			Version:     ver,
+		}, engine, *verbose); err != nil {
+			if ctx.Err() != nil {
+				log.Printf("Shutting down.")
+				return
+			}
+			log.Printf("Session ended with error: %v", err)
+			if !*loop {
+				os.Exit(1)
+			}
+		}
+		if !*loop || ctx.Err() != nil {
+			return
+		}
+		log.Printf("Waiting 2s before reconnecting for next duel...")
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func runSession(ctx context.Context, cfg protocol.ClientConfig, engine *search.Engine, verbose bool) error {
+	board := state.NewBoardState()
+	lastTurn := -1
+	turnIdleCount := 0
+
+	cli := protocol.NewClient(cfg, protocol.ClientHandlers{
+		OnLog: func(format string, args ...any) {
+			log.Printf("[edopro] "+format, args...)
+		},
+		OnDuelStart: func() {
+			board.Reset()
+			lastTurn = -1
+			turnIdleCount = 0
+		},
+		OnGameMsg: func(msg protocol.RawMsg) {
+			board.ApplyMsg(msg)
+			if msg.Type == protocol.MsgWin {
+				log.Printf("[duel] MSG_WIN: winner=%d reason=%d (Turn %d, LP %d vs %d)",
+					board.Winner, board.WinReason, board.Turn, board.Players[0].LP, board.Players[1].LP)
+			}
+		},
+		OnPrompt: func(pCtx context.Context, prompt protocol.Prompt) ([]byte, error) {
+			if board.Turn != lastTurn {
+				lastTurn = board.Turn
+				turnIdleCount = 0
+			}
+			// Guard against infinite non-HOPT idle loops on arbitrary user decks.
+			if idle, ok := prompt.(*protocol.SelectIdleCmdPrompt); ok {
+				turnIdleCount++
+				if turnIdleCount > 35 {
+					if idle.CanBP {
+						return protocol.EncodeCmdResponse(6, 0), nil
+					}
+					if idle.CanEP {
+						return protocol.EncodeCmdResponse(7, 0), nil
+					}
+				}
+			}
+
+			res, err := engine.ChooseAction(pCtx, board, prompt, nil, board.ActionLog)
+			if err != nil {
+				return nil, fmt.Errorf("engine.ChooseAction: %w", err)
+			}
+			board.RecordAction(res.Response)
+			if verbose {
+				log.Printf("[bot] turn=%d phase=%#x prompt=%d -> resp=%x (%s)",
+					board.Turn, board.Phase, prompt.MsgType(), res.Response, res.String())
+			}
+			return res.Response, nil
+		},
+	})
+	return cli.Run(ctx)
+}

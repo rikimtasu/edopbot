@@ -1,0 +1,158 @@
+package ocgcore
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"sync"
+)
+
+// JobFunc executes on an OS-locked worker thread with access to the shared read-only Env.
+// Any Duel created inside JobFunc must be closed before JobFunc returns.
+type JobFunc func(ctx context.Context, env *Env) error
+
+type poolTask struct {
+	ctx  context.Context
+	fn   JobFunc
+	done chan error
+}
+
+// WorkerPool runs a fixed number of runtime.LockOSThread() goroutines over a shared Env.
+type WorkerPool struct {
+	env    *Env
+	tasks  chan poolTask
+	quit   chan struct{}
+	wg     sync.WaitGroup
+	mu     sync.RWMutex
+	closed bool
+}
+
+// NewWorkerPool starts numWorkers OS-locked worker goroutines (defaults to runtime.NumCPU()).
+func NewWorkerPool(env *Env, numWorkers int) (*WorkerPool, error) {
+	if env == nil || env.ptr == nil {
+		return nil, errors.New("ocgcore: nil Env")
+	}
+	if numWorkers <= 0 {
+		numWorkers = runtime.NumCPU()
+		if numWorkers < 1 {
+			numWorkers = 1
+		}
+	}
+	p := &WorkerPool{
+		env:   env,
+		tasks: make(chan poolTask, numWorkers*4),
+		quit:  make(chan struct{}),
+	}
+	p.wg.Add(numWorkers)
+	for i := 0; i < numWorkers; i++ {
+		go p.worker()
+	}
+	return p, nil
+}
+
+func (p *WorkerPool) worker() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer p.wg.Done()
+
+	for {
+		select {
+		case <-p.quit:
+			return
+		case task, ok := <-p.tasks:
+			if !ok {
+				return
+			}
+			if err := task.ctx.Err(); err != nil {
+				task.done <- err
+				continue
+			}
+			task.done <- task.fn(task.ctx, p.env)
+		}
+	}
+}
+
+// Submit enqueues a job and waits for completion or ctx cancellation.
+func (p *WorkerPool) Submit(ctx context.Context, fn JobFunc) error {
+	if fn == nil {
+		return errors.New("ocgcore: nil job function")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	p.mu.RLock()
+	if p.closed {
+		p.mu.RUnlock()
+		return errors.New("ocgcore: worker pool closed")
+	}
+
+	done := make(chan error, 1)
+	task := poolTask{ctx: ctx, fn: fn, done: done}
+
+	select {
+	case <-ctx.Done():
+		p.mu.RUnlock()
+		return ctx.Err()
+	case <-p.quit:
+		p.mu.RUnlock()
+		return errors.New("ocgcore: worker pool closed")
+	case p.tasks <- task:
+		p.mu.RUnlock()
+	}
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-done:
+		return err
+	}
+}
+
+// RunParallel executes count indexed tasks concurrently across the worker pool.
+func (p *WorkerPool) RunParallel(ctx context.Context, count int, fn func(ctx context.Context, env *Env, idx int) error) error {
+	if count <= 0 {
+		return nil
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	wg.Add(count)
+	for i := 0; i < count; i++ {
+		idx := i
+		go func() {
+			defer wg.Done()
+			err := p.Submit(runCtx, func(jCtx context.Context, env *Env) error {
+				return fn(jCtx, env, idx)
+			})
+			if err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+					cancel()
+				}
+				errMu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
+}
+
+// Close signals workers to stop after finishing current jobs and waits for exit.
+func (p *WorkerPool) Close() {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.closed = true
+	close(p.quit)
+	p.mu.Unlock()
+	p.wg.Wait()
+}

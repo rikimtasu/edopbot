@@ -1,0 +1,74 @@
+package state
+
+import (
+	"encoding/binary"
+	"math/rand"
+	"testing"
+
+	"edopbot/internal/protocol"
+)
+
+func TestBoardStateMsgTrackingAndDeterminize(t *testing.T) {
+	bs := NewBoardState()
+
+	// MSG_START: self=0, lp=8000/8000, deck=40/40, extra=15/15
+	startBody := make([]byte, 17)
+	startBody[0] = 0
+	binary.LittleEndian.PutUint32(startBody[1:5], 8000)
+	binary.LittleEndian.PutUint32(startBody[5:9], 8000)
+	binary.LittleEndian.PutUint16(startBody[9:11], 40)
+	binary.LittleEndian.PutUint16(startBody[11:13], 15)
+	binary.LittleEndian.PutUint16(startBody[13:15], 40)
+	binary.LittleEndian.PutUint16(startBody[15:17], 15)
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgStart, Body: startBody})
+
+	if bs.Players[0].DeckCount != 40 || len(bs.Players[0].Extra) != 15 {
+		t.Fatalf("MSG_START failed: %+v", bs.Players[0])
+	}
+
+	// MSG_DRAW: player 0 draws 2 cards
+	drawBody := make([]byte, 5+16)
+	drawBody[0] = 0
+	binary.LittleEndian.PutUint32(drawBody[1:5], 2)
+	binary.LittleEndian.PutUint32(drawBody[5:9], 14558127)
+	binary.LittleEndian.PutUint32(drawBody[9:13], protocol.PosFaceDown)
+	binary.LittleEndian.PutUint32(drawBody[13:17], 32807846)
+	binary.LittleEndian.PutUint32(drawBody[17:21], protocol.PosFaceDown)
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgDraw, Body: drawBody})
+
+	if bs.Players[0].DeckCount != 38 || len(bs.Players[0].Hand) != 2 {
+		t.Fatalf("MSG_DRAW failed: deck=%d hand=%d", bs.Players[0].DeckCount, len(bs.Players[0].Hand))
+	}
+
+	// MSG_MOVE: hand[0] -> MZone[2] face-up attack
+	moveBody := make([]byte, 28)
+	binary.LittleEndian.PutUint32(moveBody[0:4], 14558127)
+	moveBody[4] = 0
+	moveBody[5] = uint8(protocol.LocationHand)
+	binary.LittleEndian.PutUint32(moveBody[6:10], 0)
+	moveBody[14] = 0
+	moveBody[15] = uint8(protocol.LocationMZone)
+	binary.LittleEndian.PutUint32(moveBody[16:20], 2)
+	binary.LittleEndian.PutUint32(moveBody[20:24], protocol.PosFaceUpAttack)
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgMove, Body: moveBody})
+
+	if len(bs.Players[0].Hand) != 1 || bs.Players[0].MZone[2] == nil || bs.Players[0].MZone[2].Code != 14558127 {
+		t.Fatalf("MSG_MOVE failed: hand=%d mzone2=%+v", len(bs.Players[0].Hand), bs.Players[0].MZone[2])
+	}
+
+	// MSG_DAMAGE: player 1 takes 2000 damage
+	dmgBody := make([]byte, 5)
+	dmgBody[0] = 1
+	binary.LittleEndian.PutUint32(dmgBody[1:5], 2000)
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgDamage, Body: dmgBody})
+	if bs.Players[1].LP != 6000 {
+		t.Fatalf("expected LP 6000, got %d", bs.Players[1].LP)
+	}
+
+	// DeterminizeRemainingDeck removes the 2 seen cards from a 5-card list
+	full := []uint32{14558127, 32807846, 12580477, 83764718, 82732705}
+	rem := bs.DeterminizeRemainingDeck(0, full, rand.New(rand.NewSource(1)))
+	if len(rem) != 3 {
+		t.Fatalf("expected 3 remaining deck cards, got %d (%v)", len(rem), rem)
+	}
+}

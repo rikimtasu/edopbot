@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EDOPBot — Offline Deck Analyzer &amp; GA Optimizer</title>
+<style>
+  :root { --bg: #0f172a; --panel: #1e293b; --border: #334155; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --ok: #4ade80; --warn: #fbbf24; --bad: #f87171; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+  header { padding: 16px 24px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; background: #0b1220; }
+  header h1 { margin: 0; font-size: 18px; letter-spacing: 0.3px; }
+  header span { color: var(--muted); font-size: 13px; }
+  main { max-width: 1240px; margin: 20px auto; padding: 0 20px 40px; display: grid; grid-template-columns: 360px 1fr; gap: 20px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  h2 { margin: 0 0 12px; font-size: 15px; color: var(--accent); text-transform: uppercase; letter-spacing: 0.6px; }
+  textarea { width: 100%; height: 280px; background: #0b1220; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-family: Consolas, monospace; font-size: 13px; resize: vertical; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+  label { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+  input[type="number"] { width: 84px; background: #0b1220; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+  button { background: var(--accent); color: #082f49; border: none; border-radius: 6px; padding: 8px 14px; font-weight: 600; cursor: pointer; font-size: 13px; }
+  button.secondary { background: #334155; color: var(--text); }
+  button:disabled { opacity: 0.5; cursor: wait; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  .stat { background: #0b1220; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .stat .k { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .stat .v { font-size: 20px; font-weight: 700; margin-top: 2px; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; }
+  .pill { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; background: #0f172a; border: 1px solid #475569; margin: 1px 2px; }
+  .status { font-size: 13px; color: var(--muted); margin-top: 8px; min-height: 20px; }
+  pre { background: #0b1220; padding: 10px; border-radius: 6px; overflow: auto; font-size: 12px; max-height: 240px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>EDOPBot &mdash; Offline Deck Analyzer &amp; Ratio Optimizer</h1>
+  <span>100% Offline &middot; Exact Hypergeometric &middot; Headless OCGCore Turn-1 Sim &middot; Seeded GA</span>
+</header>
+<main>
+  <section>
+    <div class="card">
+      <h2>Decklist (.ydk)</h2>
+      <textarea id="ydk" spellcheck="false"></textarea>
+      <div class="row">
+        <label>Target Size<input id="targetSize" type="number" value="40" min="40" max="60"></label>
+        <label>Sim Hands<input id="simHands" type="number" value="64" min="0" max="512"></label>
+        <label>Generations<input id="gens" type="number" value="35" min="5" max="200"></label>
+        <label>Seed<input id="seed" type="number" value="42" min="1"></label>
+      </div>
+      <div class="row">
+        <button id="btnAnalyze" onclick="runAnalyze()">Analyze + Turn-1 Sim</button>
+        <button id="btnOpt" onclick="runOptimize()">Optimize Ratios (GA)</button>
+        <button class="secondary" onclick="downloadYDK()">Download .ydk</button>
+      </div>
+      <div id="status" class="status"></div>
+    </div>
+    <div class="card" id="diffCard" style="display:none">
+      <h2>GA Ratio Changes</h2>
+      <div id="diffSummary" class="status"></div>
+      <table><thead><tr><th>Card</th><th>Before</th><th>After</th></tr></thead><tbody id="diffBody"></tbody></table>
+    </div>
+  </section>
+
+  <section>
+    <div class="card">
+      <h2>Exact Hypergeometric Opening Odds</h2>
+      <div id="oddsGrid" class="grid"></div>
+    </div>
+    <div class="card">
+      <h2>Headless OCGCore Turn-1 Simulation</h2>
+      <div id="simGrid" class="grid"></div>
+      <div id="sampleHands" style="margin-top:12px"></div>
+    </div>
+    <div class="card">
+      <h2>Card Role Breakdown</h2>
+      <table>
+        <thead><tr><th>Qty</th><th>Card</th><th>Section</th><th>Roles</th><th>Synergy Links</th></tr></thead>
+        <tbody id="cardsBody"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const pct = v => (v * 100).toFixed(1) + '%';
+
+async function loadDefault() {
+  const res = await fetch('/api/default');
+  if (res.ok) {
+    $('ydk').value = await res.text();
+    runAnalyze();
+  }
+}
+
+function setBusy(busy, msg) {
+  $('btnAnalyze').disabled = busy;
+  $('btnOpt').disabled = busy;
+  $('status').textContent = msg || '';
+}
+
+function renderReport(rep, sim) {
+  const g1 = rep.going_first_5, g2 = rep.going_second_6;
+  $('oddsGrid').innerHTML = [
+    ['Main / Extra', `${rep.main_size} / ${rep.extra_size}`, ''],
+    ['>=1 Starter (5c)', pct(g1.at_least_1_starter), g1.at_least_1_starter >= 0.75 ? 'ok' : 'warn'],
+    ['Starter + Extender', pct(g1.starter_and_extender), ''],
+    ['Starter + HandTrap', pct(g1.starter_and_handtrap), ''],
+    ['>=1 HandTrap (5c)', pct(g1.at_least_1_handtrap), ''],
+    ['>=1 Breaker (6c)', pct(g2.at_least_1_breaker), ''],
+    ['Brick Hand (5c)', pct(g1.brick_hand), g1.brick_hand <= 0.08 ? 'ok' : 'bad'],
+    ['Synergy Density', pct(rep.synergy_density), ''],
+  ].map(([k, v, cls]) => `<div class="stat"><div class="k">${k}</div><div class="v ${cls}">${v}</div></div>`).join('');
+
+  if (sim) {
+    $('simGrid').innerHTML = [
+      ['Hands Simulated', sim.hands_simulated, ''],
+      ['Playable Rate', pct(sim.playable_rate), sim.playable_rate >= 0.85 ? 'ok' : 'warn'],
+      ['Avg Board Score', sim.avg_board_score.toFixed(2), ''],
+      ['Avg Monsters', sim.avg_monsters.toFixed(2), ''],
+      ['Avg Backrow', sim.avg_backrow.toFixed(2), ''],
+      ['Avg Disruptions', sim.avg_disruptions.toFixed(2), ''],
+    ].map(([k, v, cls]) => `<div class="stat"><div class="k">${k}</div><div class="v ${cls}">${v}</div></div>`).join('');
+
+    const samples = (sim.sample_hands || []).map((h, i) =>
+      `#${i+1} [${h.playable ? 'OK' : 'BRICK'} score=${h.end_board_score.toFixed(1)} mon=${h.end_monsters} back=${h.end_backrow} dis=${h.disruptions}]: ${(h.hand_names||[]).join(', ')}`
+    ).join('\n');
+    $('sampleHands').innerHTML = samples ? `<pre>${samples}</pre>` : '';
+  } else {
+    $('simGrid').innerHTML = '<div class="status">Set Sim Hands &gt; 0 to run headless Turn-1 simulations.</div>';
+    $('sampleHands').innerHTML = '';
+  }
+
+  $('cardsBody').innerHTML = (rep.cards || []).map(c =>
+    `<tr><td>${c.copies}x</td><td>${c.name || c.code} <span style="color:var(--muted)">(${c.code})</span></td><td>${c.section}</td><td>${(c.roles||[]).map(r => `<span class="pill">${r}</span>`).join('')}</td><td>${c.synergy_hits}</td></tr>`
+  ).join('');
+}
+
+async function runAnalyze() {
+  setBusy(true, 'Analyzing deck & simulating Turn-1 hands...');
+  try {
+    const res = await fetch('/api/analyze', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        ydk: $('ydk').value,
+        sim_hands: parseInt($('simHands').value || '0', 10),
+        seed: parseInt($('seed').value || '42', 10)
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    renderReport(data.report, data.sim);
+    setBusy(false, `Done (${data.elapsed}).`);
+  } catch (e) {
+    setBusy(false, 'Error: ' + e.message);
+  }
+}
+
+async function runOptimize() {
+  setBusy(true, 'Running seeded Genetic Algorithm + Turn-1 verification...');
+  try {
+    const res = await fetch('/api/optimize', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        ydk: $('ydk').value,
+        target_main_size: parseInt($('targetSize').value || '40', 10),
+        generations: parseInt($('gens').value || '35', 10),
+        sim_hands: parseInt($('simHands').value || '0', 10),
+        seed: parseInt($('seed').value || '42', 10)
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    $('ydk').value = data.optimized_ydk;
+    renderReport(data.result.after_report, data.result.after_sim);
+    $('diffCard').style.display = 'block';
+    $('diffSummary').textContent = `Fitness: ${data.result.before_fitness.toFixed(2)} -> ${data.result.after_fitness.toFixed(2)} (${data.elapsed})`;
+    $('diffBody').innerHTML = (data.result.diffs || []).map(d =>
+      `<tr><td>${d.name || d.code}</td><td>${d.before}</td><td class="${d.after > d.before ? 'ok' : 'bad'}">${d.after}</td></tr>`
+    ).join('') || '<tr><td colspan="3">Already at local optimum.</td></tr>';
+    setBusy(false, 'Optimization complete! Updated .ydk in editor.');
+  } catch (e) {
+    setBusy(false, 'Error: ' + e.message);
+  }
+}
+
+function downloadYDK() {
+  const blob = new Blob([$('ydk').value], {type: 'text/plain'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'optimized.ydk';
+  a.click();
+}
+
+loadDefault();
+</script>
+</body>
+</html>

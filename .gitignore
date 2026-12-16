@@ -1,0 +1,9 @@
+/third_party/
+/data/*.cdb
+/data/*.db
+/data/*.db-shm
+/data/*.db-wal
+/internal/ocgcore/lib/*.a
+/internal/ocgcore/lib/obj/
+/bin/
+*.exe

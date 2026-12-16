@@ -1,0 +1,236 @@
+package main
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"net"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"edopbot/internal/deckbuilder"
+	"edopbot/internal/ocgcore"
+	"edopbot/internal/protocol"
+	"edopbot/internal/search"
+)
+
+// TestFullLiveTCPDuelWithOCGCore spins up a real local TCP EDOPro-protocol server backed by
+// internal/ocgcore and plays two cmd/bot sessions against each other over loopback TCP to MSG_WIN.
+func TestFullLiveTCPDuelWithOCGCore(t *testing.T) {
+	cdb := filepath.Join("..", "..", "data", "cards.cdb")
+	scripts := filepath.Join("..", "..", "third_party", "scripts")
+	idxPath := filepath.Join("..", "..", "data", "card_index.db")
+	ydkPath := filepath.Join("..", "..", "decks", "starter_warrior.ydk")
+
+	deck, err := deckbuilder.LoadYDK(ydkPath)
+	if err != nil {
+		t.Fatalf("LoadYDK(%s): %v", ydkPath, err)
+	}
+	lookup, err := search.LoadCardLookup(idxPath)
+	if err != nil {
+		t.Fatalf("LoadCardLookup: %v", err)
+	}
+	if issues := deckbuilder.Validate(deck, lookup); len(issues) > 0 {
+		t.Fatalf("starter_warrior.ydk has validation issues: %v", issues)
+	}
+
+	env, err := ocgcore.NewEnv(cdb, scripts)
+	if err != nil {
+		t.Fatalf("NewEnv: %v", err)
+	}
+	defer env.Close()
+	pool, err := ocgcore.NewWorkerPool(env, 2)
+	if err != nil {
+		t.Fatalf("NewWorkerPool: %v", err)
+	}
+	defer pool.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	// Run minimal EDOPro-protocol server handling 2 TCP bot clients with real ocgcore duel.
+	serverDone := make(chan error, 1)
+	go func() {
+		serverDone <- runMockEDOProServer(ln, env)
+	}()
+
+	port := ln.Addr().(*net.TCPAddr).Port
+	engine := search.NewEngine(pool, lookup, search.Config{ThinkBudget: 50 * time.Millisecond})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			errs[idx] = runSession(ctx, protocol.ClientConfig{
+				Host:        "127.0.0.1",
+				Port:        port,
+				Name:        fmt.Sprintf("Bot%d", idx+1),
+				Mode:        "join",
+				MainDeck:    deck.Main,
+				ExtraDeck:   deck.Extra,
+				SideDeck:    deck.Side,
+				HandChoice:  uint8(idx + 1), // Bot1=1 (Scissors), Bot2=2 (Rock) -> Bot2 wins RPS
+				PreferFirst: true,
+				AutoRematch: false,
+				WaitForHost: false,
+			}, engine, false)
+		}(i)
+	}
+	wg.Wait()
+	if err := <-serverDone; err != nil {
+		t.Fatalf("mock EDOPro server error: %v", err)
+	}
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("bot %d session error: %v", i+1, err)
+		}
+	}
+}
+
+func runMockEDOProServer(ln net.Listener, env *ocgcore.Env) error {
+	var conns [2]net.Conn
+	var mainDecks [2][]uint32
+	var extraDecks [2][]uint32
+	ver := protocol.DefaultClientVersion()
+
+	for p := 0; p < 2; p++ {
+		c, err := ln.Accept()
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		conns[p] = c
+
+		// Expect CTOS_PLAYER_INFO + CTOS_JOIN_GAME
+		proto, _, err := protocol.ReadFrame(c)
+		if err != nil || proto != protocol.CTOSPlayerInfo {
+			return fmt.Errorf("p%d expected CTOS_PLAYER_INFO, got %d err=%v", p, proto, err)
+		}
+		proto, _, err = protocol.ReadFrame(c)
+		if err != nil || proto != protocol.CTOSJoinGame {
+			return fmt.Errorf("p%d expected CTOS_JOIN_GAME, got %d err=%v", p, proto, err)
+		}
+		_ = protocol.WriteFrame(c, protocol.STOCJoinGame, protocol.EncodeHostInfo(protocol.DefaultHostInfo(ver)))
+		_ = protocol.WriteFrame(c, protocol.STOCTypeChange, []byte{uint8(p)})
+
+		// Expect CTOS_UPDATE_DECK + CTOS_HS_READY
+		proto, payload, err := protocol.ReadFrame(c)
+		if err != nil || proto != protocol.CTOSUpdateDeck || len(payload) < 8 {
+			return fmt.Errorf("p%d expected CTOS_UPDATE_DECK, got %d err=%v", p, proto, err)
+		}
+		mainPlusExtra := int(binary.LittleEndian.Uint32(payload[0:4]))
+		codes := make([]uint32, mainPlusExtra)
+		for i := 0; i < mainPlusExtra; i++ {
+			codes[i] = binary.LittleEndian.Uint32(payload[8+4*i : 12+4*i])
+		}
+		// starter_warrior.ydk has 40 main + 8 extra
+		mainDecks[p] = codes[:40]
+		extraDecks[p] = codes[40:]
+
+		proto, _, err = protocol.ReadFrame(c)
+		if err != nil || proto != protocol.CTOSHSReady {
+			return fmt.Errorf("p%d expected CTOS_HS_READY, got %d err=%v", p, proto, err)
+		}
+	}
+
+	// RPS
+	for p := 0; p < 2; p++ {
+		_ = protocol.WriteFrame(conns[p], protocol.STOCSelectHand, nil)
+		proto, _, err := protocol.ReadFrame(conns[p])
+		if err != nil || proto != protocol.CTOSHandResult {
+			return fmt.Errorf("p%d expected CTOS_HAND_RESULT", p)
+		}
+	}
+	// TP to player 0
+	_ = protocol.WriteFrame(conns[0], protocol.STOCSelectTP, nil)
+	if proto, _, err := protocol.ReadFrame(conns[0]); err != nil || proto != protocol.CTOSTPResult {
+		return fmt.Errorf("expected CTOS_TP_RESULT")
+	}
+
+	// Start duel
+	for p := 0; p < 2; p++ {
+		_ = protocol.WriteFrame(conns[p], protocol.STOCDuelStart, nil)
+		startMsg := make([]byte, 18)
+		startMsg[0] = protocol.MsgStart
+		startMsg[1] = uint8(p)
+		binary.LittleEndian.PutUint32(startMsg[2:6], 8000)
+		binary.LittleEndian.PutUint32(startMsg[6:10], 8000)
+		binary.LittleEndian.PutUint16(startMsg[10:12], uint16(len(mainDecks[0])))
+		binary.LittleEndian.PutUint16(startMsg[12:14], uint16(len(extraDecks[0])))
+		binary.LittleEndian.PutUint16(startMsg[14:16], uint16(len(mainDecks[1])))
+		binary.LittleEndian.PutUint16(startMsg[16:18], uint16(len(extraDecks[1])))
+		_ = protocol.WriteFrame(conns[p], protocol.STOCGameMsg, startMsg)
+	}
+
+	duel, err := env.NewDuel(ocgcore.DuelConfig{
+		Seed:      [4]uint64{101, 202, 303, 404},
+		Flags:     protocol.DuelModeMR5,
+		LP:        [2]uint32{8000, 8000},
+		StartHand: [2]uint32{5, 5},
+		DrawCount: [2]uint32{1, 1},
+		MainDeck:  mainDecks,
+		ExtraDeck: extraDecks,
+	})
+	if err != nil {
+		return err
+	}
+	defer duel.Close()
+
+	res, err := duel.Step()
+	if err != nil {
+		return err
+	}
+
+	for step := 0; step < 500; step++ {
+		if res.Status == ocgcore.StatusRetry {
+			return fmt.Errorf("server received invalid CTOS_RESPONSE (MSG_RETRY) on step %d", step)
+		}
+		if res.Status == ocgcore.StatusError {
+			return fmt.Errorf("ocgcore StatusError on step %d", step)
+		}
+		frames, err := protocol.SplitCoreBatch(res.Messages)
+		if err != nil {
+			return err
+		}
+		for _, f := range frames {
+			raw := append([]byte{f.Type}, f.Body...)
+			if protocol.IsPromptMsgType(f.Type) {
+				targetP := f.Body[0] & 0x1
+				_ = protocol.WriteFrame(conns[targetP], protocol.STOCGameMsg, raw)
+			} else {
+				_ = protocol.WriteFrame(conns[0], protocol.STOCGameMsg, raw)
+				_ = protocol.WriteFrame(conns[1], protocol.STOCGameMsg, raw)
+			}
+		}
+		if res.Status == ocgcore.StatusEnd {
+			break
+		}
+		ap := res.AwaitingPlayer & 0x1
+		proto, resp, err := protocol.ReadFrame(conns[ap])
+		if err != nil || proto != protocol.CTOSResponse {
+			return fmt.Errorf("expected CTOS_RESPONSE from p%d, got %d err=%v", ap, proto, err)
+		}
+		if err := duel.Respond(resp); err != nil {
+			return err
+		}
+		res, err = duel.Step()
+		if err != nil {
+			return err
+		}
+	}
+
+	for p := 0; p < 2; p++ {
+		_ = protocol.WriteFrame(conns[p], protocol.STOCDuelEnd, nil)
+	}
+	return nil
+}

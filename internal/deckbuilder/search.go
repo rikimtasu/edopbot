@@ -1,7 +1,6 @@
 package deckbuilder
 
 import (
-	"context"
 	"fmt"
 	"sort"
 	"strconv"
@@ -24,8 +23,9 @@ const (
 	LinkMarkerTopRight    uint32 = 0x100
 )
 
-// CardSearchQuery controls card searching across English names, Japanese names (Kanji/Kana/Romaji),
-// card effect text, passcodes, and rich Yu-Gi-Oh attribute/stat/type filters.
+// CardSearchQuery controls 100% offline card searching across English names, Japanese names
+// (from local cards_ja.cdb), archetype setnames, English & Japanese card effect text, passcodes,
+// and rich Yu-Gi-Oh attribute/stat/type filters.
 type CardSearchQuery struct {
 	Query           string
 	Mode            string   // "all" (default), "name", "jp", "text", "code"
@@ -49,7 +49,6 @@ type CardSearchQuery struct {
 	Banlist         *Banlist
 	OnlyLegal       bool
 	Limit           int
-	UseYugipedia    bool // query live Yugipedia API when local cache has sparse/zero matches (e.g. JP queries)
 }
 
 // CardSearchResult represents one matched card returned to the deckbuilder UI/API.
@@ -57,10 +56,10 @@ type CardSearchResult struct {
 	Code          uint32   `json:"code"`
 	Name          string   `json:"name"`
 	JapaneseName  string   `json:"japanese_name,omitempty"`
-	JapaneseKana  string   `json:"japanese_kana,omitempty"`
-	RomajiName    string   `json:"romaji_name,omitempty"`
 	Desc          string   `json:"desc"`
-	JapaneseLore  string   `json:"japanese_lore,omitempty"`
+	JapaneseDesc  string   `json:"japanese_desc,omitempty"`
+	Archetypes    []string `json:"archetypes,omitempty"`
+	ArchetypesJA  []string `json:"archetypes_ja,omitempty"`
 	Section       string   `json:"section"` // "Main" or "Extra"
 	TypeLabel     string   `json:"type_label"`
 	ATK           int      `json:"atk"`
@@ -76,29 +75,58 @@ type CardSearchResult struct {
 	MaxCopies     int      `json:"max_copies"`
 	Legal         bool     `json:"legal"`
 	MatchReason   string   `json:"match_reason"`
-	YugipediaURL  string   `json:"yugipedia_url,omitempty"`
 	score         float64
 }
 
-// CardSearchResponse wraps search results and metadata about local vs Yugipedia hits.
+// CardSearchResponse wraps offline search results and local Japanese DB metadata.
 type CardSearchResponse struct {
-	Query            string             `json:"query"`
-	Mode             string             `json:"mode"`
-	TotalMatches     int                `json:"total_matches"`
-	Results          []CardSearchResult `json:"results"`
-	YugipediaQueried bool               `json:"yugipedia_queried"`
-	YugipediaAdded   int                `json:"yugipedia_added,omitempty"`
-	YugipediaError   string             `json:"yugipedia_error,omitempty"`
-	CachedJPCount    int                `json:"cached_jp_count"`
+	Query          string             `json:"query"`
+	Mode           string             `json:"mode"`
+	TotalMatches   int                `json:"total_matches"`
+	Results        []CardSearchResult `json:"results"`
+	OfflineJACount int                `json:"offline_ja_count"`
 }
 
-// SearchCards searches lookup + ypCache by English name, Japanese name (Kanji/Kana/Romaji),
-// card text (English & cached Japanese lore), or passcode, with optional live Yugipedia API fallback.
+// SynergyCardRef describes one top synergistic card from local card_index.db.
+type SynergyCardRef struct {
+	Code         uint32  `json:"code"`
+	Name         string  `json:"name"`
+	JapaneseName string  `json:"japanese_name,omitempty"`
+	Section      string  `json:"section"`
+	Weight       float64 `json:"weight"`
+}
+
+// OfflineCardDetail holds complete 100% offline card metadata for the deckbuilder card inspector.
+type OfflineCardDetail struct {
+	Code          uint32            `json:"code"`
+	Name          string            `json:"name"`
+	JapaneseName  string            `json:"japanese_name,omitempty"`
+	Desc          string            `json:"desc"`
+	JapaneseDesc  string            `json:"japanese_desc,omitempty"`
+	Section       string            `json:"section"`
+	TypeLabel     string            `json:"type_label"`
+	ATK           int               `json:"atk"`
+	DEF           int               `json:"def"`
+	Level         int               `json:"level"`
+	PendulumScale int               `json:"pendulum_scale,omitempty"`
+	IsPendulum    bool              `json:"is_pendulum,omitempty"`
+	LinkMarkers   uint32            `json:"link_markers,omitempty"`
+	LinkArrows    string            `json:"link_arrows,omitempty"`
+	Attribute     string            `json:"attribute,omitempty"`
+	Race          string            `json:"race,omitempty"`
+	Roles         []string          `json:"roles"`
+	Archetypes    []string          `json:"archetypes,omitempty"`
+	ArchetypesJA  []string          `json:"archetypes_ja,omitempty"`
+	MaxCopies     int               `json:"max_copies"`
+	FormatStatus  map[string]string `json:"format_status"`
+	Synergies     []SynergyCardRef  `json:"synergies,omitempty"`
+	HasLocalArt   bool              `json:"has_local_art"`
+}
+
+// SearchCards performs 100% offline card search over lookup + locale (cards_ja.cdb + strings*.conf).
 func SearchCards(
-	ctx context.Context,
 	lookup *search.CardLookup,
-	ypCache *YugipediaCache,
-	ypClient *YugipediaClient,
+	locale *OfflineLocaleData,
 	q CardSearchQuery,
 ) CardSearchResponse {
 	mode := strings.ToLower(strings.TrimSpace(q.Mode))
@@ -106,16 +134,16 @@ func SearchCards(
 		mode = "all"
 	}
 	if q.Limit <= 0 {
-		q.Limit = 40
+		q.Limit = 50
 	}
-	if q.Limit > 100 {
-		q.Limit = 100
+	if q.Limit > 150 {
+		q.Limit = 150
 	}
 	rawQuery := strings.TrimSpace(q.Query)
 	resp := CardSearchResponse{
-		Query:         rawQuery,
-		Mode:          mode,
-		CachedJPCount: ypCache.Len(),
+		Query:          rawQuery,
+		Mode:           mode,
+		OfflineJACount: locale.JACount(),
 	}
 	if lookup == nil {
 		return resp
@@ -136,7 +164,6 @@ func SearchCards(
 
 	normQuery := NormalizeSearchText(rawQuery)
 	tokens := strings.Fields(normQuery)
-	isJPQuery := ContainsJapanese(rawQuery)
 
 	var numericCode uint32
 	if v, err := strconv.ParseUint(rawQuery, 10, 32); err == nil && v > 0 {
@@ -259,28 +286,31 @@ func SearchCards(
 		return maxC, true
 	}
 
-	buildResult := func(cd *carddb.CardRecord, yp *YugipediaCardInfo, maxC int, reason string, sc float64) CardSearchResult {
+	buildResult := func(cd *carddb.CardRecord, ja OfflineCardText, hasJA bool, maxC int, reason string, sc float64) CardSearchResult {
 		sec := "Main"
 		if isExtraCard(cd) {
 			sec = "Extra"
 		}
+		archEN, archJA := locale.CardArchetypes(cd)
 		r := CardSearchResult{
-			Code:        cd.ID,
-			Name:        cd.Name,
-			Desc:        cd.Desc,
-			Section:     sec,
-			TypeLabel:   FormatCardTypeLabel(cd),
-			ATK:         int(cd.ATK),
-			DEF:         int(cd.DEF),
-			Level:       int(cd.Level & 0xff),
-			IsPendulum:  (cd.Type & protocol.TypePendulum) != 0,
-			Attribute:   FormatAttribute(cd.Attribute),
-			Race:        FormatRace(cd.Race),
-			Roles:       cd.RoleMask.Names(),
-			MaxCopies:   maxC,
-			Legal:       maxC > 0,
-			MatchReason: reason,
-			score:       sc,
+			Code:         cd.ID,
+			Name:         cd.Name,
+			Desc:         cd.Desc,
+			Archetypes:   archEN,
+			ArchetypesJA: archJA,
+			Section:      sec,
+			TypeLabel:    FormatCardTypeLabel(cd),
+			ATK:          int(cd.ATK),
+			DEF:          int(cd.DEF),
+			Level:        int(cd.Level & 0xff),
+			IsPendulum:   (cd.Type & protocol.TypePendulum) != 0,
+			Attribute:    FormatAttribute(cd.Attribute),
+			Race:         FormatRace(cd.Race),
+			Roles:        cd.RoleMask.Names(),
+			MaxCopies:    maxC,
+			Legal:        maxC > 0,
+			MatchReason:  reason,
+			score:        sc,
 		}
 		if r.IsPendulum {
 			r.PendulumScale = int(cd.LScale)
@@ -289,23 +319,18 @@ func SearchCards(
 			r.LinkMarkers = cd.LinkMarker
 			r.LinkArrows = FormatLinkArrows(cd.LinkMarker)
 		}
-		if yp != nil {
-			r.JapaneseName = yp.JapaneseName
-			r.JapaneseKana = yp.JapaneseKana
-			r.RomajiName = yp.RomajiName
-			r.JapaneseLore = yp.JapaneseLore
-			r.YugipediaURL = yp.URL
+		if hasJA {
+			r.JapaneseName = ja.Name
+			r.JapaneseDesc = ja.Desc
 		}
 		return r
 	}
 
-	// Score one card locally against query + cached Yugipedia metadata.
-	scoreCard := func(cd *carddb.CardRecord, yp *YugipediaCardInfo) (float64, string, bool) {
+	scoreCard := func(cd *carddb.CardRecord, ja OfflineCardText, hasJA bool) (float64, string, bool) {
 		if rawQuery == "" {
-			// Empty query with filters returns high-utility cards first.
 			sc := cd.Scores[carddb.IdxStarter]*3.0 + cd.Scores[carddb.IdxHandTrap]*2.8 +
 				cd.Scores[carddb.IdxExtender]*2.0 + cd.Scores[carddb.IdxBoardBreaker]*1.8 +
-				cd.Scores[carddb.IdxOmniNegate]*2.2
+				cd.Scores[carddb.IdxOmniNegate]*2.2 + float64(cd.ATK)/5000.0
 			return sc, "browse", true
 		}
 
@@ -341,48 +366,44 @@ func SearchCards(
 			}
 		}
 
-		// 3. Japanese name / Kana / Romaji match (from YugipediaCache)
-		if yp != nil && (mode == "all" || mode == "name" || mode == "jp") {
-			jpBaseNorm := NormalizeSearchText(yp.JapaneseName)
-			jpKanaNorm := NormalizeSearchText(yp.JapaneseKana)
-			romajiNorm := NormalizeSearchText(yp.RomajiName)
+		// 3. Japanese name match (offline cards_ja.cdb)
+		if hasJA && ja.Name != "" && (mode == "all" || mode == "name" || mode == "jp") {
+			jpNorm := NormalizeSearchText(ja.Name)
+			if jpNorm == normQuery {
+				consider(185.0, "japanese_name")
+			} else if strings.HasPrefix(jpNorm, normQuery) {
+				consider(155.0, "japanese_name")
+			} else if strings.Contains(jpNorm, normQuery) {
+				consider(135.0, "japanese_name")
+			} else if len(tokens) > 1 && containsAllTokens(jpNorm, tokens) {
+				consider(118.0, "japanese_name")
+			}
+		}
 
-			if jpBaseNorm != "" {
-				if jpBaseNorm == normQuery {
-					consider(185.0, "japanese_name")
-				} else if strings.HasPrefix(jpBaseNorm, normQuery) {
-					consider(155.0, "japanese_name")
-				} else if strings.Contains(jpBaseNorm, normQuery) {
-					consider(135.0, "japanese_name")
-				} else if len(tokens) > 1 && containsAllTokens(jpBaseNorm, tokens) {
-					consider(118.0, "japanese_name")
+		// 4. Offline archetype / setname match (EN & JA)
+		if locale != nil && (mode == "all" || mode == "name" || mode == "jp") {
+			archEN, archJA := locale.CardArchetypes(cd)
+			if mode != "jp" {
+				for _, a := range archEN {
+					an := NormalizeSearchText(a)
+					if an == normQuery {
+						consider(115.0, "archetype")
+					} else if strings.Contains(an, normQuery) {
+						consider(98.0, "archetype")
+					}
 				}
 			}
-			if jpKanaNorm != "" {
-				if jpKanaNorm == normQuery {
-					consider(175.0, "japanese_kana")
-				} else if strings.HasPrefix(jpKanaNorm, normQuery) {
-					consider(145.0, "japanese_kana")
-				} else if strings.Contains(jpKanaNorm, normQuery) {
-					consider(125.0, "japanese_kana")
-				} else if len(tokens) > 1 && containsAllTokens(jpKanaNorm, tokens) {
-					consider(110.0, "japanese_kana")
-				}
-			}
-			if romajiNorm != "" {
-				if romajiNorm == normQuery {
-					consider(165.0, "romaji_name")
-				} else if strings.HasPrefix(romajiNorm, normQuery) {
-					consider(130.0, "romaji_name")
-				} else if strings.Contains(romajiNorm, normQuery) {
-					consider(112.0, "romaji_name")
-				} else if len(tokens) > 1 && containsAllTokens(romajiNorm, tokens) {
-					consider(102.0, "romaji_name")
+			for _, a := range archJA {
+				an := NormalizeSearchText(a)
+				if an == normQuery {
+					consider(125.0, "japanese_archetype")
+				} else if strings.Contains(an, normQuery) {
+					consider(105.0, "japanese_archetype")
 				}
 			}
 		}
 
-		// 4. Card text / effect description match (English Desc + cached Japanese lore)
+		// 5. Card text / effect description match (English Desc + offline Japanese Desc)
 		if mode == "all" || mode == "text" {
 			descNorm := NormalizeSearchText(cd.Desc)
 			if descNorm != "" {
@@ -392,11 +413,11 @@ func SearchCards(
 					consider(68.0, "card_text")
 				}
 			}
-			if yp != nil && yp.JapaneseLore != "" {
-				jpLoreNorm := NormalizeSearchText(yp.JapaneseLore)
-				if strings.Contains(jpLoreNorm, normQuery) {
+			if hasJA && ja.Desc != "" {
+				jpDescNorm := NormalizeSearchText(ja.Desc)
+				if strings.Contains(jpDescNorm, normQuery) {
 					consider(90.0, "japanese_text")
-				} else if len(tokens) > 1 && containsAllTokens(jpLoreNorm, tokens) {
+				} else if len(tokens) > 1 && containsAllTokens(jpDescNorm, tokens) {
 					consider(72.0, "japanese_text")
 				}
 			}
@@ -405,7 +426,6 @@ func SearchCards(
 		if bestScore <= 0 {
 			return 0, "", false
 		}
-		// Tie-break slightly toward competitively useful / non-alt-art base cards.
 		if cd.Alias == 0 {
 			bestScore += 2.0
 		}
@@ -413,101 +433,25 @@ func SearchCards(
 		return bestScore, bestReason, true
 	}
 
-	// Pass 1: fast local search over lookup + ypCache.
-	byCode := make(map[uint32]CardSearchResult, q.Limit*2)
-	scanLocal := func() {
-		for code, cd := range lookup.Cards {
-			maxC, ok := matchesFilters(cd)
-			if !ok {
+	all := make([]CardSearchResult, 0, q.Limit*2)
+	for code, cd := range lookup.Cards {
+		maxC, ok := matchesFilters(cd)
+		if !ok {
+			continue
+		}
+		if cd.Alias != 0 && numericCode != code {
+			if _, hasBase := lookup.Cards[cd.Alias]; hasBase {
 				continue
 			}
-			// Skip alt-art duplicates unless the user searched by exact passcode.
-			if cd.Alias != 0 && numericCode != code {
-				if _, hasBase := lookup.Cards[cd.Alias]; hasBase {
-					continue
-				}
-			}
-			yp := ypCache.Get(code)
-			sc, reason, hit := scoreCard(cd, yp)
-			if !hit {
-				continue
-			}
-			byCode[code] = buildResult(cd, yp, maxC, reason, sc)
 		}
-	}
-	scanLocal()
-
-	// Pass 2: optional live Yugipedia API lookup when local matches are sparse/empty
-	// (especially Japanese queries when the user hasn't synced the full offline JP cache yet).
-	shouldQueryYP := q.UseYugipedia && ypClient != nil && rawQuery != "" && numericCode == 0 && (
-		(isJPQuery && len(byCode) < 10) ||
-		(mode == "jp" && len(byCode) < 10) ||
-		(len(byCode) == 0 && len([]rune(rawQuery)) >= 2))
-
-	if shouldQueryYP {
-		resp.YugipediaQueried = true
-		ypItems, err := ypClient.Search(ctx, rawQuery, mode, q.Limit)
-		if err != nil {
-			resp.YugipediaError = err.Error()
-		} else if len(ypItems) > 0 {
-			if ypCache != nil {
-				ypCache.Upsert(ypItems...)
-				_ = ypCache.Save()
-				resp.CachedJPCount = ypCache.Len()
-			}
-			// Build a quick English-name map for fallback matching if passcode differs (e.g. alt-art).
-			var nameMap map[string]uint32
-			for _, item := range ypItems {
-				cd := lookup.Get(item.Code)
-				if cd == nil && item.EnglishName != "" {
-					if nameMap == nil {
-						nameMap = make(map[string]uint32, len(lookup.Cards))
-						for code, c := range lookup.Cards {
-							if c.Alias == 0 {
-								nameMap[strings.ToLower(c.Name)] = code
-							}
-						}
-					}
-					if code, ok := nameMap[strings.ToLower(item.EnglishName)]; ok {
-						cd = lookup.Get(code)
-						if item.Code == 0 {
-							item.Code = code
-						}
-					}
-				}
-				if cd == nil {
-					continue
-				}
-				maxC, ok := matchesFilters(cd)
-				if !ok {
-					continue
-				}
-				ypCopy := item
-				sc, reason, hit := scoreCard(cd, &ypCopy)
-				if !hit {
-					sc = 120.0
-					if isJPQuery || mode == "jp" {
-						reason = "japanese_name"
-					} else if mode == "text" {
-						reason = "yugipedia_text"
-					} else {
-						reason = "yugipedia"
-					}
-				}
-				if prev, exists := byCode[cd.ID]; !exists || sc > prev.score {
-					if !exists {
-						resp.YugipediaAdded++
-					}
-					byCode[cd.ID] = buildResult(cd, &ypCopy, maxC, reason, sc)
-				}
-			}
+		ja, hasJA := locale.GetJA(code)
+		sc, reason, hit := scoreCard(cd, ja, hasJA)
+		if !hit {
+			continue
 		}
+		all = append(all, buildResult(cd, ja, hasJA, maxC, reason, sc))
 	}
 
-	all := make([]CardSearchResult, 0, len(byCode))
-	for _, r := range byCode {
-		all = append(all, r)
-	}
 	sort.Slice(all, func(i, j int) bool {
 		if all[i].score != all[j].score {
 			return all[i].score > all[j].score
@@ -526,67 +470,122 @@ func SearchCards(
 	return resp
 }
 
-// FetchOrGetYugipediaInfo returns detailed Yugipedia metadata for a card (by passcode or name),
-// serving from ypCache when DetailFetched is true unless forceRefresh is requested.
-func FetchOrGetYugipediaInfo(
-	ctx context.Context,
+// BuildOfflineCardDetail assembles complete card details 100% offline from local lookup,
+// cards_ja.cdb, strings*.conf, banlists, and synergy edges.
+func BuildOfflineCardDetail(
 	code uint32,
-	name string,
 	lookup *search.CardLookup,
-	ypCache *YugipediaCache,
-	ypClient *YugipediaClient,
-	forceRefresh bool,
-) (*YugipediaCardInfo, bool, error) {
-	if code == 0 && name != "" && lookup != nil {
-		low := strings.ToLower(strings.TrimSpace(name))
-		for c, cd := range lookup.Cards {
-			if strings.ToLower(cd.Name) == low && cd.Alias == 0 {
-				code = c
-				break
-			}
+	locale *OfflineLocaleData,
+	banlists *BanlistCatalog,
+	activeFmt string,
+	hasLocalArt bool,
+) (*OfflineCardDetail, error) {
+	if lookup == nil {
+		return nil, fmt.Errorf("card index unavailable")
+	}
+	cd := lookup.Get(code)
+	if cd == nil {
+		return nil, fmt.Errorf("card %d not found in local index", code)
+	}
+	sec := "Main"
+	if isExtraCard(cd) {
+		sec = "Extra"
+	}
+	archEN, archJA := locale.CardArchetypes(cd)
+	ja, hasJA := locale.GetJA(code)
+
+	statusMap := make(map[string]string, 3)
+	maxC := 3
+	formatLimitLabel := func(bl *Banlist) string {
+		if bl == nil {
+			return "Unlimited (3)"
+		}
+		if !bl.IsFormatLegal(cd) {
+			return "Unreleased"
+		}
+		switch bl.MaxCopies(cd) {
+		case 0:
+			return "Forbidden (0)"
+		case 1:
+			return "Limited (1)"
+		case 2:
+			return "Semi-Limited (2)"
+		default:
+			return "Unlimited (3)"
 		}
 	}
-	if !forceRefresh && code > 0 && ypCache != nil {
-		if cached := ypCache.Get(code); cached != nil && cached.DetailFetched {
-			return cached, true, nil
-		}
-	}
-	if ypClient == nil {
-		if cached := ypCache.Get(code); cached != nil {
-			return cached, true, nil
-		}
-		return nil, false, fmt.Errorf("yugipedia client unavailable")
+	if banlists != nil {
+		statusMap["tcg"] = formatLimitLabel(banlists.Get(FormatTCG))
+		statusMap["ocg"] = formatLimitLabel(banlists.Get(FormatOCG))
+		statusMap["md"] = formatLimitLabel(banlists.Get(FormatMD))
+		maxC = banlists.Get(activeFmt).MaxCopies(cd)
 	}
 
-	var (
-		info *YugipediaCardInfo
-		err  error
-	)
-	if code > 0 {
-		info, err = ypClient.LookupByPasscode(ctx, code)
-		if err != nil && name == "" && lookup != nil {
-			if cd := lookup.Get(code); cd != nil {
-				name = cd.Name
-			}
+	// Collect top 12 synergistic cards from local card_index.db.
+	var syns []SynergyCardRef
+	for dst, w := range lookup.SynergyAdj[code] {
+		if dst == code {
+			continue
 		}
-	}
-	if (info == nil || err != nil) && strings.TrimSpace(name) != "" {
-		info, err = ypClient.LookupByName(ctx, name)
-	}
-	if err != nil {
-		if cached := ypCache.Get(code); cached != nil {
-			return cached, true, nil
+		dcd := lookup.Get(dst)
+		if dcd == nil || (dcd.Alias != 0 && lookup.Get(dcd.Alias) != nil) {
+			continue
 		}
-		return nil, false, err
+		dSec := "Main"
+		if isExtraCard(dcd) {
+			dSec = "Extra"
+		}
+		dJA, _ := locale.GetJA(dst)
+		syns = append(syns, SynergyCardRef{
+			Code:         dst,
+			Name:         dcd.Name,
+			JapaneseName: dJA.Name,
+			Section:      dSec,
+			Weight:       w,
+		})
 	}
-	if info.Code == 0 && code > 0 {
-		info.Code = code
+	sort.Slice(syns, func(i, j int) bool {
+		if syns[i].Weight != syns[j].Weight {
+			return syns[i].Weight > syns[j].Weight
+		}
+		return syns[i].Name < syns[j].Name
+	})
+	if len(syns) > 12 {
+		syns = syns[:12]
 	}
-	if ypCache != nil && info.Code > 0 {
-		ypCache.Upsert(*info)
-		_ = ypCache.Save()
+
+	det := &OfflineCardDetail{
+		Code:         cd.ID,
+		Name:         cd.Name,
+		Desc:         cd.Desc,
+		Section:      sec,
+		TypeLabel:    FormatCardTypeLabel(cd),
+		ATK:          int(cd.ATK),
+		DEF:          int(cd.DEF),
+		Level:        int(cd.Level & 0xff),
+		IsPendulum:   (cd.Type & protocol.TypePendulum) != 0,
+		Attribute:    FormatAttribute(cd.Attribute),
+		Race:         FormatRace(cd.Race),
+		Roles:        cd.RoleMask.Names(),
+		Archetypes:   archEN,
+		ArchetypesJA: archJA,
+		MaxCopies:    maxC,
+		FormatStatus: statusMap,
+		Synergies:    syns,
+		HasLocalArt:  hasLocalArt,
 	}
-	return info, false, nil
+	if det.IsPendulum {
+		det.PendulumScale = int(cd.LScale)
+	}
+	if (cd.Type & protocol.TypeLink) != 0 {
+		det.LinkMarkers = cd.LinkMarker
+		det.LinkArrows = FormatLinkArrows(cd.LinkMarker)
+	}
+	if hasJA {
+		det.JapaneseName = ja.Name
+		det.JapaneseDesc = ja.Desc
+	}
+	return det, nil
 }
 
 func containsAllTokens(haystack string, tokens []string) bool {

@@ -40,6 +40,10 @@ type UpdateMetaConfig struct {
 	OCGListURL       string             // Optional override (default ProjectIgnis/LFLists OCG)
 	YugiohMetaBase   string             // Optional override (default "https://www.yugiohmeta.com")
 	MasterDuelBase   string             // Optional override (default "https://www.masterduelmeta.com")
+	JACDBPath        string             // Optional output path for offline Japanese cards.cdb (default "<dir of DeckTypesPath>/cards_ja.cdb")
+	JACDBURL         string             // Optional override for Japanese cards.cdb
+	StringsENURL     string             // Optional override for English strings.conf
+	StringsJAURL     string             // Optional override for Japanese strings.conf
 }
 
 // UpdateMetaResult summarizes what was updated on disk.
@@ -545,6 +549,49 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 	}
 	if cfg.ExtraAssetRoot != "" {
 		_ = writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "deck_types.json"), catBytes)
+	}
+
+	// 5. Optionally refresh offline Japanese SQLite card DB + EN/JA setcode strings.conf
+	// when running against live defaults (or explicit overrides). Best-effort so banlist/meta
+	// updates still succeed even if the mirror is unreachable.
+	dataDir := filepath.Dir(cfg.DeckTypesPath)
+	isDefaultLive := cfg.YugiohMetaBase == "https://www.yugiohmeta.com"
+	jaCDBURL := cfg.JACDBURL
+	if jaCDBURL == "" && isDefaultLive {
+		jaCDBURL = "https://raw.githubusercontent.com/mycard/ygopro-database/master/locales/ja-JP/cards.cdb"
+	}
+	if jaCDBURL != "" {
+		jaOut := cfg.JACDBPath
+		if jaOut == "" {
+			jaOut = filepath.Join(dataDir, "cards_ja.cdb")
+		}
+		if rawJA, jerr := fetchURL(ctx, client, jaCDBURL); jerr == nil && len(rawJA) > 1024 {
+			_ = writeFileAtomic(jaOut, rawJA)
+		}
+	}
+	strENURL := cfg.StringsENURL
+	if strENURL == "" && isDefaultLive {
+		strENURL = "https://raw.githubusercontent.com/mycard/ygopro-database/master/locales/en-US/strings.conf"
+	}
+	if strENURL != "" {
+		if rawEN, serr := fetchURL(ctx, client, strENURL); serr == nil && len(rawEN) > 256 {
+			_ = writeFileAtomic(filepath.Join(dataDir, "strings_en.conf"), rawEN)
+			if cfg.ExtraAssetRoot != "" {
+				_ = writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "strings_en.conf"), rawEN)
+			}
+		}
+	}
+	strJAURL := cfg.StringsJAURL
+	if strJAURL == "" && isDefaultLive {
+		strJAURL = "https://raw.githubusercontent.com/mycard/ygopro-database/master/locales/ja-JP/strings.conf"
+	}
+	if strJAURL != "" {
+		if rawSJ, serr := fetchURL(ctx, client, strJAURL); serr == nil && len(rawSJ) > 256 {
+			_ = writeFileAtomic(filepath.Join(dataDir, "strings_ja.conf"), rawSJ)
+			if cfg.ExtraAssetRoot != "" {
+				_ = writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "strings_ja.conf"), rawSJ)
+			}
+		}
 	}
 
 	return UpdateMetaResult{

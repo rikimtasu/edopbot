@@ -614,7 +614,7 @@
 <header>
   <div class="header-inner">
     <h1>EDOPBot &mdash; Deck Builder &amp; Optimizer</h1>
-    <span class="sub">Offline + Yugipedia API &middot; EN / 日本語 &amp; Card Text Search &middot; Manual &amp; Seed Auto-Build</span>
+    <span class="sub">100% Offline &middot; EN &amp; 日本語 Local Card DB &middot; Multi-Engine Combo &amp; Seed Auto-Build</span>
   </div>
 </header>
 
@@ -663,7 +663,8 @@
       <button id="btnOpt" onclick="runOptimize()">Optimize Ratios (GA)</button>
       <button id="btnRepair" class="secondary" onclick="runRepair()">Fix for Banlist</button>
       <button class="secondary" onclick="newEmptyDeck()">New Empty Deck</button>
-      <button class="secondary" onclick="downloadYDK()">Download .ydk</button>
+      <button id="btnOpenYDK" class="secondary hidden" onclick="openYDKNative()">Open .ydk</button>
+      <button id="btnSaveYDK" class="secondary" onclick="saveYDKSmart()">Save .ydk</button>
     </div>
 
     <div class="status-bar">
@@ -746,7 +747,6 @@
       <button type="button" id="btnToggleAdvFilters" class="secondary mini-btn" onclick="toggleAdvFilters()">More Filters (Types / Lv / Scale / ATK / Link ▾)</button>
       <button type="button" class="secondary mini-btn" onclick="resetSearchFilters()">Reset Filters</button>
       <label class="inline"><input id="searchOnlyLegal" type="checkbox" onchange="runCardSearch()"> Legal only</label>
-      <label class="inline"><input id="searchUseYugipedia" type="checkbox" checked> Use Yugipedia API</label>
       <label class="inline"><input id="preserveSeeds" type="checkbox" checked> Keep manual cards on Seed Auto-Build</label>
     </div>
 
@@ -944,19 +944,16 @@
         <label class="inline" style="margin-bottom:8px"><input id="allowSynergySwaps" type="checkbox" checked onchange="syncSettingsMeta()"> Allow Synergy Swaps</label>
       </div>
       <div id="banlistInfo" style="margin-top:10px; font-size:12px; color:var(--muted)"></div>
+      <div id="offlineJAInfo" style="margin-top:6px; font-size:12px; color:var(--muted)"></div>
       <div class="row" style="margin-top:12px; align-items:center">
-        <button id="btnUpdateMeta" class="secondary" onclick="runUpdateMeta()">Update Latest Banlists &amp; Meta Decklists</button>
+        <button id="btnUpdateMeta" class="secondary" onclick="runUpdateMeta()">Update Offline Banlists, Meta &amp; JP Card DB</button>
         <span id="updateMetaStatus" style="font-size:12px; color:var(--muted)">Manual sync only (stays 100% offline unless clicked).</span>
-      </div>
-      <div class="row" style="margin-top:10px; align-items:center">
-        <button id="btnSyncYugipedia" class="secondary" onclick="runSyncYugipedia()">Sync Japanese Card Names (Yugipedia API)</button>
-        <span id="yugipediaCacheStatus" style="font-size:12px; color:var(--muted)">0 Japanese cards cached locally (live Yugipedia fallback enabled).</span>
       </div>
     </div>
   </details>
 </main>
 
-<!-- Yugipedia Card Info Modal -->
+<!-- 100% Offline Card Info Modal -->
 <div id="cardInfoModal" class="modal-backdrop hidden" onclick="if(event.target===this) closeCardInfo()">
   <div class="modal-card">
     <div class="modal-head">
@@ -965,7 +962,6 @@
         <div id="modalSubtitle" style="font-size:13px;color:var(--muted);margin-top:2px"></div>
       </div>
       <div style="display:flex;gap:6px">
-        <button id="btnModalRefresh" class="secondary mini-btn" onclick="refreshCurrentCardInfo()">Refresh Yugipedia</button>
         <button class="secondary mini-btn" onclick="closeCardInfo()">Close</button>
       </div>
     </div>
@@ -980,13 +976,13 @@ const escHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').repl
 let currentDeckName = 'deck';
 let currentJPNames = {};
 let searchDebounceTimer = null;
-let modalCardCode = 0;
-let modalCardName = '';
 let allMetaDeckTypes = [];
 let allSplashEngines = [];
+let allSetcodeArchetypes = [];
 let comboArchetypes = [];
 let activeSubtypes = new Set();
 let activeLinkMarkers = 0;
+let isNativeDesktop = false;
 
 function syncSettingsMeta() {
   const sz = $('targetSize').value || '40';
@@ -1013,19 +1009,24 @@ async function loadMeta(fmt) {
   const bl = data.active_banlist;
   if (bl) {
     const rel = bl.released_count ? ` · ${bl.released_count.toLocaleString()} Released Cards` : '';
-    $('banlistInfo').textContent = `Active Banlist: ${bl.name} (${bl.forbidden} Forbidden · ${bl.limited} Limited · ${bl.semi_limited} Semi-Limited${rel}) · Ref: ${data.source || 'yugiohmeta.com & masterduelmeta.com'} (${data.generated_at || 'offline'})`;
+    $('banlistInfo').textContent = `Active Banlist: ${bl.name} (${bl.forbidden} Forbidden · ${bl.limited} Limited · ${bl.semi_limited} Semi-Limited${rel}) · Ref: ${data.source || 'offline'} (${data.generated_at || 'offline'})`;
   }
-  const ypCount = data.yugipedia_cached || 0;
-  if ($('yugipediaCacheStatus')) {
-    $('yugipediaCacheStatus').textContent = ypCount > 0
-      ? `${ypCount.toLocaleString()} Japanese cards cached locally for offline search${data.yugipedia_updated_at ? ' (updated ' + data.yugipedia_updated_at.slice(0, 10) + ')' : ''}.`
-      : '0 Japanese cards cached locally (live Yugipedia API fallback enabled; click to sync all for offline JP search).';
+  const jaCount = data.offline_ja_count || 0;
+  if ($('offlineJAInfo')) {
+    $('offlineJAInfo').textContent = jaCount > 0
+      ? `Offline Japanese DB: ${jaCount.toLocaleString()} cards loaded locally (${data.offline_ja_path || 'cards_ja.cdb'}) · ${(data.setcode_archetypes || []).length} official archetypes.`
+      : `Offline Japanese DB: not loaded (place Japanese cards.cdb at ./data/cards_ja.cdb or click Update Offline Data) · ${(data.setcode_archetypes || []).length} official archetypes loaded.`;
   }
+
+  isNativeDesktop = !!data.native_desktop;
+  if ($('btnOpenYDK')) $('btnOpenYDK').classList.toggle('hidden', !isNativeDesktop);
+  if ($('btnSaveYDK')) $('btnSaveYDK').textContent = isNativeDesktop ? 'Save .ydk' : 'Download .ydk';
 
   const curFmt = sel.value;
   const dts = data.deck_types || [];
   allMetaDeckTypes = dts;
   allSplashEngines = data.splash_engines || [];
+  allSetcodeArchetypes = data.setcode_archetypes || [];
 
   const top10 = dts.slice(0, 10);
   $('topChips').innerHTML = top10.map(d => {
@@ -1059,6 +1060,13 @@ function renderArchDropdown(showAll) {
   const filteredMeta = allMetaDeckTypes.filter(d => !raw || d.name.toLowerCase().includes(raw));
   const metaNames = new Set(allMetaDeckTypes.map(d => d.name.toLowerCase()));
   const filteredEngines = allSplashEngines.filter(e => (!raw || e.toLowerCase().includes(raw)) && !metaNames.has(e.toLowerCase()));
+  const engNames = new Set(allSplashEngines.map(e => e.toLowerCase()));
+  const filteredSetcodes = allSetcodeArchetypes.filter(a => {
+    const enLow = (a.name_en || '').toLowerCase();
+    if (metaNames.has(enLow) || engNames.has(enLow)) return false;
+    if (!raw) return true;
+    return enLow.includes(raw) || (a.name_ja || '').toLowerCase().includes(raw);
+  });
 
   let html = '';
   if (filteredMeta.length > 0) {
@@ -1079,6 +1087,16 @@ function renderArchDropdown(showAll) {
       `<div class="arch-opt" data-name="${escHtml(name)}" onmousedown="event.preventDefault(); selectArchOption(this.dataset.name)">
         <div><span>${escHtml(name)}</span><span class="arch-opt-meta">Engine</span></div>
         <button type="button" class="secondary mini-btn" data-name="${escHtml(name)}" onmousedown="event.preventDefault(); event.stopPropagation(); addArchetypeToCombo(this.dataset.name)">+ Combo</button>
+      </div>`
+    ).join('');
+  }
+  if (filteredSetcodes.length > 0) {
+    const shownSetcodes = filteredSetcodes.slice(0, 200);
+    html += `<div class="arch-group-hdr">All Official Archetypes (${filteredSetcodes.length}${filteredSetcodes.length > 200 ? ' — type to filter' : ''})</div>`;
+    html += shownSetcodes.map(a =>
+      `<div class="arch-opt" data-name="${escHtml(a.name_en)}" onmousedown="event.preventDefault(); selectArchOption(this.dataset.name)">
+        <div><span>${escHtml(a.name_en)}</span>${a.name_ja ? `<span class="arch-opt-meta">${escHtml(a.name_ja)}</span>` : ''}</div>
+        <button type="button" class="secondary mini-btn" data-name="${escHtml(a.name_en)}" onmousedown="event.preventDefault(); event.stopPropagation(); addArchetypeToCombo(this.dataset.name)">+ Combo</button>
       </div>`
     ).join('');
   }
@@ -1245,7 +1263,7 @@ async function loadDefault() {
 }
 
 function setBusy(busy, msg) {
-  ['btnAnalyze', 'btnOpt', 'btnAutoBuild', 'btnAutoBuildSeed', 'btnRepair', 'btnUpdateMeta', 'btnSyncYugipedia'].forEach(id => {
+  ['btnAnalyze', 'btnOpt', 'btnAutoBuild', 'btnAutoBuildSeed', 'btnRepair', 'btnUpdateMeta', 'btnOpenYDK', 'btnSaveYDK'].forEach(id => {
     if ($(id)) $(id).disabled = busy;
   });
   $('status').textContent = msg || '';
@@ -1468,10 +1486,9 @@ async function runCardSearch() {
   const attr = $('searchAttribute').value;
   const race = $('searchRace').value;
   const onlyLegal = $('searchOnlyLegal').checked;
-  const useYP = $('searchUseYugipedia').checked;
   updateAdvFilterBtn();
 
-  $('searchMeta').textContent = 'Searching...';
+  $('searchMeta').textContent = 'Searching offline DB...';
   try {
     const res = await fetch('/api/cards/search', {
       method: 'POST',
@@ -1495,7 +1512,6 @@ async function runCardSearch() {
         link_marker_exact: $('filterLinkExact').checked,
         format: $('format').value,
         only_legal: onlyLegal,
-        use_yugipedia: useYP,
         limit: 50
       })
     });
@@ -1505,14 +1521,12 @@ async function runCardSearch() {
     for (const it of items) {
       if (it.japanese_name) currentJPNames[it.code] = it.japanese_name;
     }
-    const ypNote = data.yugipedia_queried
-      ? (data.yugipedia_error ? ` · Yugipedia err: ${data.yugipedia_error}` : ` · Yugipedia API (+${data.yugipedia_added || 0})`)
-      : '';
-    $('searchMeta').textContent = `${data.total_matches || 0} match${data.total_matches === 1 ? '' : 'es'} (showing ${items.length})${ypNote}`;
+    const jaNote = data.offline_ja_count > 0 ? ` · Offline JP DB (${data.offline_ja_count.toLocaleString()})` : '';
+    $('searchMeta').textContent = `${data.total_matches || 0} match${data.total_matches === 1 ? '' : 'es'} (showing ${items.length})${jaNote}`;
     $('searchResultsWrap').classList.remove('hidden');
 
     if (items.length === 0) {
-      $('searchResultsBody').innerHTML = `<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:14px">No matching cards found.${!useYP ? ' Try enabling "Use Yugipedia API" for Japanese names.' : ''}</td></tr>`;
+      $('searchResultsBody').innerHTML = `<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:14px">No matching cards found in local offline database.</td></tr>`;
       return;
     }
 
@@ -1520,7 +1534,7 @@ async function runCardSearch() {
       const capCls = c.max_copies >= 3 ? 'cap-3' : (c.max_copies === 2 ? 'cap-2' : (c.max_copies === 1 ? 'cap-1' : 'cap-0'));
       const capTxt = c.max_copies === 0 ? 'BAN' : `${c.max_copies}x`;
       const jpLine = c.japanese_name
-        ? `<div class="jp-sub">${escHtml(c.japanese_name)}${c.japanese_kana ? ` <span style="color:var(--muted)">(${escHtml(c.japanese_kana)})</span>` : ''}</div>`
+        ? `<div class="jp-sub">${escHtml(c.japanese_name)}</div>`
         : '';
       const stats = [];
       if (c.type_label) stats.push(c.type_label);
@@ -1558,93 +1572,77 @@ async function runCardSearch() {
   }
 }
 
-async function openCardInfo(code, name, refresh) {
-  modalCardCode = code || 0;
-  modalCardName = name || '';
+async function openCardInfo(code, name) {
   $('cardInfoModal').classList.remove('hidden');
   $('modalTitle').textContent = name || ('Card #' + code);
-  $('modalSubtitle').textContent = 'Fetching Yugipedia API & local index info...';
-  $('modalBody').innerHTML = '<div style="color:var(--muted);padding:12px 0">Loading card details from Yugipedia...</div>';
+  $('modalSubtitle').textContent = 'Loading offline card details...';
+  $('modalBody').innerHTML = '<div style="color:var(--muted);padding:12px 0">Loading...</div>';
   try {
-    const qs = new URLSearchParams();
-    if (code) qs.set('code', String(code));
-    if (name) qs.set('name', name);
-    qs.set('format', $('format').value);
-    if (refresh) qs.set('refresh', '1');
-    const res = await fetch('/api/cards/yugipedia?' + qs.toString());
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || res.statusText);
+    const qs = new URLSearchParams({ code: String(code), format: $('format').value });
+    const res = await fetch('/api/cards/info?' + qs.toString());
+    const c = await res.json();
+    if (!res.ok) throw new Error(c.error || res.statusText);
+    if (c.code && c.japanese_name) currentJPNames[c.code] = c.japanese_name;
 
-    const loc = data.local || {};
-    const yp = data.yugipedia || {};
-    if (yp.code && yp.japanese_name) currentJPNames[yp.code] = yp.japanese_name;
-
-    const title = loc.name || yp.english_name || name || ('Card #' + code);
+    const title = c.name || name || ('Card #' + code);
     const subParts = [];
-    if (yp.japanese_name) subParts.push(yp.japanese_name);
-    if (yp.japanese_kana) subParts.push(yp.japanese_kana);
-    if (yp.romaji_name) subParts.push(yp.romaji_name);
-    if (code || yp.code) subParts.push(`Passcode: ${code || yp.code}`);
+    if (c.japanese_name) subParts.push(c.japanese_name);
+    subParts.push(`Passcode: ${c.code}`);
     $('modalTitle').textContent = title;
-    $('modalSubtitle').textContent = subParts.join(' · ') || 'Local card details';
+    $('modalSubtitle').textContent = subParts.join(' · ');
 
-    const artHtml = yp.image_url
-      ? `<img class="modal-art" src="${escHtml(yp.image_url)}" alt="${escHtml(title)}">`
-      : `<div class="modal-art" style="height:240px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;text-align:center;padding:12px">No artwork loaded</div>`;
+    const artHtml = c.has_local_art
+      ? `<img class="modal-art" src="/api/cards/art?code=${c.code}" alt="${escHtml(title)}">`
+      : `<div class="modal-art" style="height:230px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--muted);font-size:12px;text-align:center;padding:12px">
+           <div style="font-size:24px;color:var(--accent)">${c.link_arrows || (c.attribute ? escHtml(c.attribute) : '🃏')}</div>
+           <div style="font-weight:600;color:var(--text)">${escHtml(c.type_label || '')}</div>
+           <div>${c.code}</div>
+           <div style="font-size:11px">Drop EDOPro pics/ into ./pics for local artwork</div>
+         </div>`;
 
     const metaLines = [];
-    if (loc.type_label) metaLines.push(`<strong>Type:</strong> ${escHtml(loc.type_label)}`);
-    if (loc.attribute || loc.race) metaLines.push(`<strong>Attr/Race:</strong> ${escHtml([loc.attribute, loc.race].filter(Boolean).join(' / '))}`);
-    if (loc.type_label && loc.type_label.includes('Monster')) {
-      const atkTxt = loc.atk < 0 ? '?' : loc.atk;
-      const defTxt = loc.type_label.startsWith('Link-') ? '-' : (loc.def < 0 ? '?' : loc.def);
+    if (c.type_label) metaLines.push(`<strong>Type:</strong> ${escHtml(c.type_label)}`);
+    if (c.attribute || c.race) metaLines.push(`<strong>Attr / Race:</strong> ${escHtml([c.attribute, c.race].filter(Boolean).join(' / '))}`);
+    if (c.is_pendulum) metaLines.push(`<strong>Pendulum Scale:</strong> ${c.pendulum_scale}`);
+    if (c.link_arrows) metaLines.push(`<strong>Link Arrows:</strong> ${escHtml(c.link_arrows)}`);
+    if (c.type_label && c.type_label.includes('Monster')) {
+      const atkTxt = c.atk < 0 ? '?' : c.atk;
+      const defTxt = c.type_label.startsWith('Link-') ? '-' : (c.def < 0 ? '?' : c.def);
       metaLines.push(`<strong>ATK / DEF:</strong> ${atkTxt} / ${defTxt}`);
     }
-    if (yp.tcg_status || yp.ocg_status || yp.md_status) {
-      metaLines.push(`<strong>Status:</strong> TCG ${escHtml(yp.tcg_status || '-')} · OCG ${escHtml(yp.ocg_status || '-')} · MD ${escHtml(yp.md_status || '-')}`);
+    const fs = c.format_status || {};
+    if (fs.tcg || fs.ocg || fs.md) {
+      metaLines.push(`<strong>Banlist:</strong> TCG ${escHtml(fs.tcg || '-')} · OCG ${escHtml(fs.ocg || '-')} · MD ${escHtml(fs.md || '-')}`);
     }
-    if (yp.tcg_debut_date || yp.ocg_debut_date) {
-      metaLines.push(`<strong>Debut:</strong> OCG ${escHtml(yp.ocg_debut_date || '-')} · TCG ${escHtml(yp.tcg_debut_date || '-')}`);
-    }
-    if ((yp.archetypes || []).length > 0) {
-      metaLines.push(`<strong>Archetypes / Series:</strong> ${escHtml(yp.archetypes.join(', '))}`);
-    }
-    if ((yp.supports_archetypes || []).length > 0) {
-      metaLines.push(`<strong>Supports Archetypes:</strong> ${escHtml(yp.supports_archetypes.join(', '))}`);
-    }
-    if ((yp.supports || []).length > 0) {
-      metaLines.push(`<strong>Supports:</strong> ${escHtml(yp.supports.slice(0, 12).join(', '))}`);
+    if ((c.archetypes || []).length > 0) {
+      const jaArch = (c.archetypes_ja || []).length > 0 ? ` (${c.archetypes_ja.join(', ')})` : '';
+      metaLines.push(`<strong>Archetypes:</strong> ${escHtml(c.archetypes.join(', ') + jaArch)}`);
     }
 
-    const enLore = yp.lore || loc.desc || '';
-    const jpLore = yp.japanese_lore || '';
-    const addTarget = (loc.section === 'Extra') ? 'Extra' : 'Main';
-    const cardCode = loc.code || yp.code || code;
+    const addTarget = (c.section === 'Extra') ? 'Extra' : 'Main';
+    const syns = c.synergies || [];
+    const synHtml = syns.length > 0
+      ? `<div style="margin-top:10px;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase">Top Offline Synergy Cards</div>
+         <div class="chips" style="margin-top:5px">${syns.map(s =>
+           `<span class="chip" data-name="${escHtml(s.name)}" onclick="openCardInfo(${s.code}, this.dataset.name)">${escHtml(s.name)}${s.japanese_name ? ` <small>${escHtml(s.japanese_name)}</small>` : ''}</span>`
+         ).join('')}</div>`
+      : '';
 
-    let errBanner = '';
-    if (data.yugipedia_error) {
-      errBanner = `<div class="warn" style="font-size:12px;margin-bottom:8px">Yugipedia API note: ${escHtml(data.yugipedia_error)}</div>`;
-    }
-
-    $('modalBody').innerHTML = `${errBanner}
+    $('modalBody').innerHTML = `
       <div class="modal-grid">
         <div>
           ${artHtml}
-          ${cardCode ? `<div style="display:flex;gap:6px;margin-top:8px">
-            <button class="mini-btn" style="flex:1" onclick="adjustCardInDeck(${cardCode}, '${addTarget}', 1)">+ ${addTarget}</button>
-            <button class="mini-btn secondary" style="flex:1" onclick="adjustCardInDeck(${cardCode}, 'Side', 1)">+ Side</button>
-          </div>` : ''}
+          <div style="display:flex;gap:6px;margin-top:8px">
+            <button class="mini-btn" style="flex:1" onclick="adjustCardInDeck(${c.code}, '${addTarget}', 1)">+ ${addTarget}</button>
+            <button class="mini-btn secondary" style="flex:1" onclick="adjustCardInDeck(${c.code}, 'Side', 1)">+ Side</button>
+          </div>
         </div>
         <div>
           <div style="font-size:12.5px;display:flex;flex-direction:column;gap:4px">${metaLines.map(x => `<div>${x}</div>`).join('')}</div>
-          ${(loc.roles || []).length > 0 ? `<div style="margin-top:6px">${loc.roles.map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</div>` : ''}
-          ${enLore ? `<div style="margin-top:10px;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase">English Card Text</div><div class="lore-box">${escHtml(enLore)}</div>` : ''}
-          ${jpLore ? `<div style="margin-top:10px;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase">Japanese Card Text (日本語テキスト)</div><div class="lore-box">${escHtml(jpLore)}</div>` : ''}
-          <div class="modal-links" style="margin-top:12px">
-            ${yp.url ? `<a href="${escHtml(yp.url)}" target="_blank" rel="noopener">Open on Yugipedia ↗</a>` : ''}
-            ${yp.konami_db_url ? `<a href="${escHtml(yp.konami_db_url)}" target="_blank" rel="noopener">Official Konami DB ↗</a>` : ''}
-            ${data.from_cache ? `<span style="font-size:11px;color:var(--muted)">(cached locally)</span>` : ''}
-          </div>
+          ${(c.roles || []).length > 0 ? `<div style="margin-top:6px">${c.roles.map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</div>` : ''}
+          ${c.desc ? `<div style="margin-top:10px;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase">English Card Text</div><div class="lore-box">${escHtml(c.desc)}</div>` : ''}
+          ${c.japanese_desc ? `<div style="margin-top:10px;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase">Japanese Card Text (日本語テキスト)</div><div class="lore-box">${escHtml(c.japanese_desc)}</div>` : ''}
+          ${synHtml}
         </div>
       </div>`;
   } catch (e) {
@@ -1652,30 +1650,8 @@ async function openCardInfo(code, name, refresh) {
   }
 }
 
-function refreshCurrentCardInfo() {
-  if (modalCardCode || modalCardName) {
-    openCardInfo(modalCardCode, modalCardName, true);
-  }
-}
-
 function closeCardInfo() {
   $('cardInfoModal').classList.add('hidden');
-}
-
-async function runSyncYugipedia() {
-  setBusy(true, 'Syncing Japanese card names from Yugipedia API (~15-30s)...');
-  $('yugipediaCacheStatus').textContent = 'Downloading all TCG/OCG Japanese names from Yugipedia SMW API...';
-  try {
-    const res = await fetch('/api/sync-yugipedia', { method: 'POST' });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || res.statusText);
-    const msg = `Synced ${data.synced_count.toLocaleString()} Japanese names (${data.cached_total.toLocaleString()} total cached) in ${data.elapsed}.`;
-    $('yugipediaCacheStatus').textContent = msg;
-    setBusy(false, msg);
-  } catch (e) {
-    $('yugipediaCacheStatus').textContent = 'Yugipedia sync failed: ' + e.message;
-    setBusy(false, 'Yugipedia sync failed: ' + e.message);
-  }
 }
 
 async function runAutoBuildFromCards() {
@@ -2090,6 +2066,45 @@ function downloadYDK() {
   a.href = URL.createObjectURL(blob);
   a.download = (currentDeckName || 'optimized') + '.ydk';
   a.click();
+}
+
+async function openYDKNative() {
+  try {
+    const res = await fetch('/api/dialog/open-ydk', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    if (data.canceled) return;
+    $('ydk').value = data.ydk || '';
+    if (data.name) currentDeckName = data.name;
+    await runAnalyze();
+    $('status').textContent = `Opened ${data.path}`;
+  } catch (e) {
+    $('status').textContent = 'Open failed: ' + e.message;
+  }
+}
+
+async function saveYDKNative() {
+  try {
+    const res = await fetch('/api/dialog/save-ydk', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ name: currentDeckName || 'deck', ydk: $('ydk').value })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    if (data.canceled) return;
+    $('status').textContent = `Saved ${data.path}`;
+  } catch (e) {
+    $('status').textContent = 'Save failed: ' + e.message;
+  }
+}
+
+function saveYDKSmart() {
+  if (isNativeDesktop) {
+    saveYDKNative();
+  } else {
+    downloadYDK();
+  }
 }
 
 loadDefault();

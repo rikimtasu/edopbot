@@ -3,6 +3,7 @@ package search
 import (
 	"encoding/binary"
 	"math"
+	"sort"
 
 	"edopbot/internal/carddb"
 	"edopbot/internal/protocol"
@@ -304,6 +305,9 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				return sc
 			}
 		case 6: // To Battle Phase
+			if pr.CanBP && hasClearBoardLethal(st, me, lookup) {
+				return 18.0
+			}
 			if myMonsters > 0 && (oppMonsters == 0 || maxMyATK >= minOppATK) {
 				return 5.0
 			}
@@ -334,11 +338,24 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				} else if cd != nil {
 					myATK = cd.ATK
 				}
-				if atkCard.DirectAttackable || oppMonsters == 0 {
-					return 10.0 + float64(myATK)/500.0
+				if oppMonsters == 0 {
+					if myATK <= 0 {
+						return 1.0
+					}
+					capped := math.Min(float64(myATK), 8000.0)
+					// Prefer lowest-ATK direct attacker first to play around battle traps.
+					return 14.0 - capped/2000.0
+				}
+				if atkCard.DirectAttackable {
+					if myATK <= 0 {
+						return 1.0
+					}
+					capped := math.Min(float64(myATK), 8000.0)
+					return 9.5 - capped/4000.0
 				}
 				if myATK >= minOppATK {
-					return 8.0 + float64(myATK-minOppATK)/600.0
+					// Clear blockers cleanly first (prefer smallest sufficient attacker).
+					return 11.0 - math.Min(float64(myATK-minOppATK), 6000.0)/6000.0
 				}
 				// Suicidal attack into stronger monster
 				return -3.0
@@ -856,4 +873,127 @@ func countSZone(ps state.PlayerState) int {
 		}
 	}
 	return n
+}
+
+// hasClearBoardLethal reports whether me's face-up Attack monsters have guaranteed lethal damage
+// through opp's visible Monster Zone blockers (conservatively returning false if opp has face-down
+// or unknown monsters).
+func hasClearBoardLethal(st *state.BoardState, me uint8, lookup *CardLookup) bool {
+	if st == nil {
+		return false
+	}
+	me &= 0x1
+	opp := 1 - me
+	oppLP := st.Players[opp].LP
+	if oppLP <= 0 {
+		return true
+	}
+
+	attackers := make([]int32, 0, 7)
+	for _, m := range st.Players[me].MZone {
+		if m == nil || (m.Position&protocol.PosFaceUpAttack) == 0 {
+			continue
+		}
+		if atk := effectiveATK(m, lookup); atk > 0 {
+			attackers = append(attackers, atk)
+		}
+	}
+	if len(attackers) == 0 {
+		return false
+	}
+	sort.Slice(attackers, func(i, j int) bool { return attackers[i] < attackers[j] })
+
+	type blocker struct {
+		stat     int32
+		isAttack bool
+	}
+	blockers := make([]blocker, 0, 7)
+	for _, m := range st.Players[opp].MZone {
+		if m == nil {
+			continue
+		}
+		// Conservatively treat face-down or unknown opponent monsters as potential battle threats.
+		if (m.Position&protocol.PosFaceDown) != 0 || (m.Position&protocol.PosFaceUp) == 0 || (!m.Public && m.Code == 0) {
+			return false
+		}
+		if (m.Position & protocol.PosFaceUpAttack) != 0 {
+			blockers = append(blockers, blocker{stat: effectiveATK(m, lookup), isAttack: true})
+		} else {
+			blockers = append(blockers, blocker{stat: effectiveDEF(m, lookup), isAttack: false})
+		}
+	}
+
+	// Check A: Greedy full blocker clear (assign lowest-ATK attacker that beats each blocker) + direct attacks.
+	sort.Slice(blockers, func(i, j int) bool {
+		if blockers[i].stat != blockers[j].stat {
+			return blockers[i].stat > blockers[j].stat
+		}
+		// Defense blockers require strict '>' so assign them before equal-stat Attack blockers.
+		return !blockers[i].isAttack && blockers[j].isAttack
+	})
+
+	used := make([]bool, len(attackers))
+	var totalDmg int64
+	clearedAll := true
+	for _, b := range blockers {
+		chosen := -1
+		for i, atk := range attackers {
+			if !used[i] && atk > b.stat {
+				chosen = i
+				break
+			}
+		}
+		if chosen < 0 && b.isAttack && b.stat > 0 {
+			for i, atk := range attackers {
+				if !used[i] && atk == b.stat {
+					chosen = i
+					break
+				}
+			}
+		}
+		if chosen < 0 {
+			clearedAll = false
+			break
+		}
+		used[chosen] = true
+		if b.isAttack {
+			totalDmg += int64(attackers[chosen] - b.stat)
+		}
+	}
+	if clearedAll {
+		for i, atk := range attackers {
+			if !used[i] {
+				totalDmg += int64(atk)
+			}
+		}
+		if totalDmg >= int64(oppLP) {
+			return true
+		}
+	}
+
+	// Check B: Lethal battle overflow on Attack-position blockers even without clearing every blocker.
+	atkBlockers := make([]int32, 0, len(blockers))
+	for _, b := range blockers {
+		if b.isAttack {
+			atkBlockers = append(atkBlockers, b.stat)
+		}
+	}
+	if len(atkBlockers) > 0 {
+		sort.Slice(atkBlockers, func(i, j int) bool { return atkBlockers[i] < atkBlockers[j] })
+		var overflowDmg int64
+		ai := len(attackers) - 1
+		for bi := 0; bi < len(atkBlockers) && ai >= 0; bi++ {
+			if attackers[ai] > atkBlockers[bi] {
+				overflowDmg += int64(attackers[ai] - atkBlockers[bi])
+				ai--
+			} else {
+				break
+			}
+		}
+		if overflowDmg >= int64(oppLP) {
+			return true
+		}
+	}
+
+	return false
 }

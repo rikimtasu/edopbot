@@ -1,9 +1,11 @@
 package deckbuilder
 
 import (
+	"fmt"
 	"math"
 	"math/big"
 	"sort"
+	"strings"
 
 	"edopbot/internal/carddb"
 	"edopbot/internal/protocol"
@@ -124,7 +126,46 @@ type HandOdds struct {
 	AtLeast1Breaker   float64 `json:"at_least_1_breaker"`
 	StarterAndExtend  float64 `json:"starter_and_extender"`
 	StarterAndHT      float64 `json:"starter_and_handtrap"`
-	BrickHand         float64 `json:"brick_hand"` // 0 playable starters/drawers/normal-summonable bodies
+	BrickHand         float64 `json:"brick_hand"`          // 0 playable starters/drawers/normal-summonable bodies
+	DuplicateHOPTRate float64 `json:"duplicate_hopt_rate"` // P(opening >=2 copies of at least one 2x/3x HOPT Spell/Starter)
+}
+
+// ExtraDeckAuditEntry summarizes summonability checks for one unique Extra Deck card.
+type ExtraDeckAuditEntry struct {
+	Code       uint32 `json:"code"`
+	Name       string `json:"name"`
+	Summonable bool   `json:"summonable"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+// ExtraDeckAudit reports summonability and Extra Deck lock conflict diagnostics.
+type ExtraDeckAudit struct {
+	Entries  []ExtraDeckAuditEntry `json:"entries,omitempty"`
+	Warnings []string              `json:"warnings,omitempty"`
+}
+
+// GarnetInfo identifies a Main Deck brick referenced by another card in the deck.
+type GarnetInfo struct {
+	Code         uint32   `json:"code"`
+	Name         string   `json:"name"`
+	Copies       int      `json:"copies"`
+	ReferencedBy []string `json:"referenced_by,omitempty"`
+}
+
+// SideSwapItem describes one card entry in a Going 1st / Going 2nd siding plan.
+type SideSwapItem struct {
+	Code   uint32 `json:"code"`
+	Name   string `json:"name"`
+	Copies int    `json:"copies"`
+	Reason string `json:"reason"`
+}
+
+// SidePlan recommends Going 1st and Going 2nd side-deck swaps for TCG/OCG Bo3 decks.
+type SidePlan struct {
+	GoingFirstIn   []SideSwapItem `json:"going_first_in,omitempty"`
+	GoingFirstOut  []SideSwapItem `json:"going_first_out,omitempty"`
+	GoingSecondIn  []SideSwapItem `json:"going_second_in,omitempty"`
+	GoingSecondOut []SideSwapItem `json:"going_second_out,omitempty"`
 }
 
 // DeckReport is the complete offline analytical summary of a deck.
@@ -138,6 +179,9 @@ type DeckReport struct {
 	SynergyDensity float64         `json:"synergy_density"`
 	GoingFirst5    HandOdds        `json:"going_first_5"`
 	GoingSecond6   HandOdds        `json:"going_second_6"`
+	ExtraAudit     ExtraDeckAudit  `json:"extra_audit"`
+	Garnets        []GarnetInfo    `json:"garnets,omitempty"`
+	SidePlan       *SidePlan       `json:"side_plan,omitempty"`
 	ValidationErrs []string        `json:"validation_errs,omitempty"`
 	Cards          []CardBreakdown `json:"cards"`
 }
@@ -217,9 +261,42 @@ func AnalyzeDeck(d *Deck, lookup *search.CardLookup) DeckReport {
 	rep.PlayableCount = nPlayable
 	rep.BrickCount = nBrick
 
+	// Count unique cards in Main Deck first so DuplicateHOPTRate can inspect 2x/3x HOPT cards.
+	uniqueCounts := make(map[uint32]int)
+	var mainOrder []uint32
+	for _, c := range d.Main {
+		if uniqueCounts[c] == 0 {
+			mainOrder = append(mainOrder, c)
+		}
+		uniqueCounts[c]++
+	}
+
+	var hoptMultiCounts []int
+	for _, code := range mainOrder {
+		cnt := uniqueCounts[code]
+		if cnt < 2 {
+			continue
+		}
+		if cd := lookup.Get(code); isHOPTSpellOrStarter(cd) {
+			hoptMultiCounts = append(hoptMultiCounts, cnt)
+		}
+	}
+
 	buildOdds := func(drawN int) HandOdds {
 		if drawN > N {
 			drawN = N
+		}
+		pNoDup := 1.0
+		for _, k := range hoptMultiCounts {
+			pDup := HypergeomAtLeast(N, k, drawN, 2)
+			pNoDup *= (1.0 - pDup)
+		}
+		dupRate := 1.0 - pNoDup
+		if dupRate < 0 {
+			dupRate = 0
+		}
+		if dupRate > 1 {
+			dupRate = 1
 		}
 		return HandOdds{
 			DrawCount:         drawN,
@@ -232,20 +309,13 @@ func AnalyzeDeck(d *Deck, lookup *search.CardLookup) DeckReport {
 			StarterAndExtend:  HypergeomAtLeastBothExact(N, nStarter, nExtender, nStarterAndExtender, drawN),
 			StarterAndHT:      HypergeomAtLeastBothExact(N, nStarter, nHandTrap, nStarterAndHT, drawN),
 			BrickHand:         HypergeomExact(N, nPlayable, drawN, 0),
+			DuplicateHOPTRate: dupRate,
 		}
 	}
 	rep.GoingFirst5 = buildOdds(5)
 	rep.GoingSecond6 = buildOdds(6)
 
 	// Per-card breakdown & synergy density
-	uniqueCounts := make(map[uint32]int)
-	var mainOrder []uint32
-	for _, c := range d.Main {
-		if uniqueCounts[c] == 0 {
-			mainOrder = append(mainOrder, c)
-		}
-		uniqueCounts[c]++
-	}
 
 	totalSynWeight := 0.0
 	for _, code := range mainOrder {
@@ -314,5 +384,520 @@ func AnalyzeDeck(d *Deck, lookup *search.CardLookup) DeckReport {
 	})
 
 	rep.SynergyDensity = math.Min(1.0, totalSynWeight/float64(N*6))
+	rep.ExtraAudit = AuditExtraDeck(d, lookup)
+	rep.Garnets = detectDeckGarnets(d, uniqueCounts, mainOrder, lookup)
+	rep.SidePlan = BuildSidePlan(d, lookup)
 	return rep
+}
+
+func isHOPTSpellOrStarter(cd *carddb.CardRecord) bool {
+	if cd == nil {
+		return false
+	}
+	if (cd.Type&protocol.TypeSpell) == 0 && !cd.RoleMask.Has(carddb.RoleStarter) {
+		return false
+	}
+	for _, ef := range cd.Analysis.Effects {
+		if strings.TrimSpace(ef.CountLimit) != "" {
+			return true
+		}
+	}
+	low := strings.ToLower(cd.Desc)
+	return strings.Contains(low, "you can only activate 1 ") ||
+		strings.Contains(low, "you can only use 1 ") ||
+		strings.Contains(low, "you can only use each effect of ") ||
+		strings.Contains(low, "you can only use this effect of ")
+}
+
+func detectDeckGarnets(d *Deck, uniqueCounts map[uint32]int, mainOrder []uint32, lookup *search.CardLookup) []GarnetInfo {
+	if lookup == nil || len(mainOrder) == 0 {
+		return nil
+	}
+
+	// Collect all unique cards in Main + Extra as potential referencers.
+	allCards := make([]uint32, 0, len(mainOrder)+len(d.Extra))
+	seenAll := make(map[uint32]bool, len(mainOrder)+len(d.Extra))
+	for _, code := range mainOrder {
+		if !seenAll[code] {
+			seenAll[code] = true
+			allCards = append(allCards, code)
+		}
+	}
+	for _, code := range d.Extra {
+		if !seenAll[code] {
+			seenAll[code] = true
+			allCards = append(allCards, code)
+		}
+	}
+
+	var garnets []GarnetInfo
+	for _, code := range mainOrder {
+		cd := lookup.Get(code)
+		if cd == nil || !isBrickCard(cd) {
+			continue
+		}
+		var refs []string
+		for _, other := range allCards {
+			if other == code {
+				continue
+			}
+			otherCD := lookup.Get(other)
+			referenced := false
+			if adj := lookup.SynergyAdj[other]; adj != nil && adj[code] > 0 {
+				referenced = true
+			} else if adj := lookup.SynergyAdj[code]; adj != nil && adj[other] >= 0.99 {
+				referenced = true
+			}
+			if !referenced && otherCD != nil {
+				for _, listed := range otherCD.Analysis.ListedNames {
+					if listed == code || (cd.Alias != 0 && listed == cd.Alias) {
+						referenced = true
+						break
+					}
+				}
+			}
+			if referenced {
+				name := fmt.Sprintf("%d", other)
+				if otherCD != nil && otherCD.Name != "" {
+					name = otherCD.Name
+				}
+				refs = append(refs, name)
+			}
+		}
+		if len(refs) > 0 {
+			sort.Strings(refs)
+			garnets = append(garnets, GarnetInfo{
+				Code:         code,
+				Name:         cd.Name,
+				Copies:       uniqueCounts[code],
+				ReferencedBy: refs,
+			})
+		}
+	}
+	sort.Slice(garnets, func(i, j int) bool {
+		if garnets[i].Copies != garnets[j].Copies {
+			return garnets[i].Copies > garnets[j].Copies
+		}
+		return garnets[i].Code < garnets[j].Code
+	})
+	return garnets
+}
+
+const (
+	codeAAZeus    uint32 = 90448279
+	codeTYPHON    uint32 = 93039339
+	codeChaosAngl uint32 = 22850702
+)
+
+type mainDeckAuditContext struct {
+	levelCounts     map[uint32]int
+	tunerLevels     map[uint32]int
+	nonTunerLevels  map[uint32]int
+	lightDarkLevels map[uint32]int
+	attrCounts      map[uint32]int
+	mainCodes       map[uint32]bool
+	mainSetcodes    map[uint16]bool
+	hasFusionCard   bool
+	lockExtraCount  int
+}
+
+func buildMainDeckAuditContext(mainDeck []uint32, lookup *search.CardLookup) mainDeckAuditContext {
+	ac := mainDeckAuditContext{
+		levelCounts:     make(map[uint32]int),
+		tunerLevels:     make(map[uint32]int),
+		nonTunerLevels:  make(map[uint32]int),
+		lightDarkLevels: make(map[uint32]int),
+		attrCounts:      make(map[uint32]int),
+		mainCodes:       make(map[uint32]bool, len(mainDeck)),
+		mainSetcodes:    make(map[uint16]bool),
+	}
+	for _, code := range mainDeck {
+		ac.mainCodes[code] = true
+		cd := lookup.Get(code)
+		if cd == nil {
+			continue
+		}
+		if cd.RoleMask.Has(carddb.RoleLocksExtraDeck) {
+			ac.lockExtraCount++
+		}
+		for _, sc := range cd.Setcodes {
+			if sc != 0 {
+				ac.mainSetcodes[sc] = true
+			}
+		}
+		if (cd.Type & protocol.TypeMonster) != 0 {
+			if cd.Level > 0 {
+				ac.levelCounts[cd.Level]++
+				if (cd.Type & protocol.TypeTuner) != 0 {
+					ac.tunerLevels[cd.Level]++
+				} else {
+					ac.nonTunerLevels[cd.Level]++
+				}
+				if (cd.Attribute & (protocol.AttributeLight | protocol.AttributeDark)) != 0 {
+					ac.lightDarkLevels[cd.Level]++
+				}
+			}
+			if cd.Attribute != 0 {
+				ac.attrCounts[cd.Attribute]++
+			}
+		}
+		lowDesc := strings.ToLower(cd.Desc)
+		if strings.Contains(lowDesc, "fusion summon") || code == 48130397 || code == 24094653 {
+			ac.hasFusionCard = true
+		} else {
+			for _, ef := range cd.Analysis.Effects {
+				if strings.Contains(ef.CategoryExpr, "CATEGORY_FUSION_SUMMON") {
+					ac.hasFusionCard = true
+					break
+				}
+			}
+		}
+	}
+	return ac
+}
+
+func (ac *mainDeckAuditContext) sharesArchetypeOrSynergy(cd *carddb.CardRecord, lookup *search.CardLookup) bool {
+	if cd == nil {
+		return false
+	}
+	for _, sc := range cd.Setcodes {
+		if sc == 0 {
+			continue
+		}
+		for msc := range ac.mainSetcodes {
+			if carddb.MatchesSetcode(sc, msc) || carddb.MatchesSetcode(msc, sc) {
+				return true
+			}
+		}
+	}
+	if lookup != nil {
+		for mcode := range ac.mainCodes {
+			if adj := lookup.SynergyAdj[mcode]; adj != nil && adj[cd.ID] > 0 {
+				return true
+			}
+		}
+		if adj := lookup.SynergyAdj[cd.ID]; adj != nil {
+			for dst, w := range adj {
+				if ac.mainCodes[dst] && w > 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (ac *mainDeckAuditContext) canSynchroLevel(target uint32, hasExtraSynchroTuner bool) (bool, string) {
+	if len(ac.tunerLevels) == 0 && !hasExtraSynchroTuner {
+		return false, fmt.Sprintf("Main Deck has no Tuner monsters for Lv%d Synchro", target)
+	}
+	// Check 1 Tuner + 1 non-Tuner
+	for tLv := range ac.tunerLevels {
+		if tLv >= target {
+			continue
+		}
+		rem := target - tLv
+		if ac.nonTunerLevels[rem] > 0 {
+			return true, ""
+		}
+		// Check 1 Tuner + 2 non-Tuners
+		for nt1, c1 := range ac.nonTunerLevels {
+			if nt1 >= rem {
+				continue
+			}
+			nt2 := rem - nt1
+			if nt2 == nt1 {
+				if c1 >= 2 {
+					return true, ""
+				}
+			} else if ac.nonTunerLevels[nt2] > 0 {
+				return true, ""
+			}
+		}
+	}
+	if hasExtraSynchroTuner {
+		return true, ""
+	}
+	return false, fmt.Sprintf("No Main Deck Tuner + non-Tuner Levels sum to %d", target)
+}
+
+func (ac *mainDeckAuditContext) canSummonChaosAngel() (bool, string) {
+	if ok, _ := ac.canSynchroLevel(10, false); ok {
+		return true, ""
+	}
+	// Chaos Angel: 1 Tuner + 1+ non-Tuner LIGHT or DARK monsters; any LIGHT or DARK monster can be treated as a Tuner.
+	for ldLv, ldCnt := range ac.lightDarkLevels {
+		if ldLv >= 10 {
+			continue
+		}
+		rem := 10 - ldLv
+		// 1 LIGHT/DARK + 1 other monster
+		if rem == ldLv {
+			if ac.levelCounts[rem] >= 2 {
+				return true, ""
+			}
+		} else if ac.levelCounts[rem] >= 1 {
+			return true, ""
+		}
+		// 1 LIGHT/DARK + 2 other monsters
+		for lv1, c1 := range ac.levelCounts {
+			if lv1 >= rem {
+				continue
+			}
+			need1 := 1
+			if lv1 == ldLv {
+				need1++
+			}
+			if c1 < need1 {
+				continue
+			}
+			lv2 := rem - lv1
+			need2 := 1
+			if lv2 == ldLv {
+				need2++
+			}
+			if lv2 == lv1 {
+				need2++
+			}
+			if ac.levelCounts[lv2] >= need2 {
+				return true, ""
+			}
+		}
+		_ = ldCnt
+	}
+	return false, "No LIGHT/DARK or Tuner + non-Tuner Levels sum to 10 for Chaos Angel"
+}
+
+func canSummonExtraCard(cd *carddb.CardRecord, ac *mainDeckAuditContext, otherExtra []uint32, lookup *search.CardLookup) (bool, string) {
+	if cd == nil {
+		return true, ""
+	}
+	switch {
+	case (cd.Type & protocol.TypeXyz) != 0:
+		if cd.ID == codeTYPHON {
+			return true, ""
+		}
+		otherXyz := 0
+		for _, exCode := range otherExtra {
+			if exCode == cd.ID {
+				continue
+			}
+			if exCD := lookup.Get(exCode); exCD != nil && (exCD.Type&protocol.TypeXyz) != 0 {
+				otherXyz++
+			}
+		}
+		if cd.ID == codeAAZeus {
+			if otherXyz > 0 || ac.levelCounts[12] >= 2 {
+				return true, ""
+			}
+			return false, "No other Xyz monsters in Extra Deck (and <2 Lv12 monsters) to summon AA-ZEUS"
+		}
+		rank := cd.Level
+		if rank > 0 && ac.levelCounts[rank] >= 2 {
+			return true, ""
+		}
+		lowDesc := strings.ToLower(cd.Desc)
+		if otherXyz > 0 && (strings.Contains(lowDesc, "xyz monster you control") || strings.Contains(lowDesc, "rank")) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("Main Deck has %d Lv%d monster(s); needs >=2 for Rank %d Xyz", ac.levelCounts[rank], rank, rank)
+
+	case (cd.Type & protocol.TypeSynchro) != 0:
+		if cd.ID == codeChaosAngl {
+			return ac.canSummonChaosAngel()
+		}
+		hasExtraSynchroTuner := false
+		for _, exCode := range otherExtra {
+			if exCode == cd.ID {
+				continue
+			}
+			if exCD := lookup.Get(exCode); exCD != nil && (exCD.Type&protocol.TypeSynchro) != 0 && (exCD.Type&protocol.TypeTuner) != 0 {
+				hasExtraSynchroTuner = true
+				break
+			}
+		}
+		return ac.canSynchroLevel(cd.Level, hasExtraSynchroTuner)
+
+	case (cd.Type & protocol.TypeLink) != 0:
+		// Charmer Link monsters require at least 1 monster of their Attribute.
+		if strings.Contains(cd.Name, "Charmer") && cd.Attribute != 0 {
+			if ac.attrCounts[cd.Attribute] == 0 {
+				return false, fmt.Sprintf("Main Deck has 0 matching-Attribute monsters for %s", cd.Name)
+			}
+		}
+		return true, ""
+
+	case (cd.Type & protocol.TypeFusion) != 0:
+		if ac.hasFusionCard || ac.sharesArchetypeOrSynergy(cd, lookup) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("No Fusion Spell/effect or archetype material synergy found in Main Deck for %s", cd.Name)
+	}
+	return true, ""
+}
+
+// AuditExtraDeck checks every unique card in d.Extra for Main Deck summonability and Extra Deck lock conflicts.
+func AuditExtraDeck(d *Deck, lookup *search.CardLookup) ExtraDeckAudit {
+	var audit ExtraDeckAudit
+	if d == nil || len(d.Extra) == 0 || lookup == nil {
+		return audit
+	}
+	ac := buildMainDeckAuditContext(d.Main, lookup)
+
+	seen := make(map[uint32]bool, len(d.Extra))
+	for _, code := range d.Extra {
+		if seen[code] {
+			continue
+		}
+		seen[code] = true
+		cd := lookup.Get(code)
+		if cd == nil {
+			continue
+		}
+		ok, reason := canSummonExtraCard(cd, &ac, d.Extra, lookup)
+		audit.Entries = append(audit.Entries, ExtraDeckAuditEntry{
+			Code:       code,
+			Name:       cd.Name,
+			Summonable: ok,
+			Reason:     reason,
+		})
+		if !ok && reason != "" {
+			audit.Warnings = append(audit.Warnings, fmt.Sprintf("%s: %s", cd.Name, reason))
+		}
+		if ac.lockExtraCount >= 3 && !ac.sharesArchetypeOrSynergy(cd, lookup) {
+			audit.Warnings = append(audit.Warnings,
+				fmt.Sprintf("%s: off-archetype Extra Deck staple may conflict with %d Extra-Deck lock card(s) in Main Deck", cd.Name, ac.lockExtraCount))
+		}
+	}
+	return audit
+}
+
+// BuildSidePlan creates a Going 1st / Going 2nd siding plan for TCG/OCG decks with a Side Deck.
+func BuildSidePlan(d *Deck, lookup *search.CardLookup) *SidePlan {
+	if d == nil || len(d.Side) == 0 || lookup == nil {
+		return nil
+	}
+
+	countCards := func(codes []uint32) ([]uint32, map[uint32]int) {
+		counts := make(map[uint32]int)
+		var order []uint32
+		for _, c := range codes {
+			if counts[c] == 0 {
+				order = append(order, c)
+			}
+			counts[c]++
+		}
+		return order, counts
+	}
+	sideOrder, sideCounts := countCards(d.Side)
+	mainOrder, mainCounts := countCards(d.Main)
+
+	isMulcharmy := func(code uint32) bool {
+		return code == 42141493 || code == 84192580 // Fuwalos / Purulia (weak going 1st)
+	}
+
+	var g1In, g1Out, g2In, g2Out []SideSwapItem
+
+	// Going 1st In (from Side): Floodgates, Trap Negates/OmniNegates, QuickDisruption Traps
+	for _, code := range sideOrder {
+		cd := lookup.Get(code)
+		if cd == nil {
+			continue
+		}
+		isTrap := (cd.Type & protocol.TypeTrap) != 0
+		if cd.RoleMask.Has(carddb.RoleFloodgate) {
+			g1In = append(g1In, SideSwapItem{Code: code, Name: cd.Name, Copies: sideCounts[code], Reason: "Floodgate going 1st"})
+		} else if isTrap && !cd.RoleMask.Has(carddb.RoleHandTrap) && (cd.RoleMask.Has(carddb.RoleOmniNegate) || cd.RoleMask.Has(carddb.RoleNegate) || cd.RoleMask.Has(carddb.RoleQuickDisruption)) {
+			g1In = append(g1In, SideSwapItem{Code: code, Name: cd.Name, Copies: sideCounts[code], Reason: "Going-1st Trap disruption"})
+		}
+	}
+	// Going 1st Out (from Main): Going-2nd Board Breakers and Mulcharmys
+	for _, code := range mainOrder {
+		cd := lookup.Get(code)
+		if cd == nil {
+			continue
+		}
+		if cd.RoleMask.Has(carddb.RoleBoardBreaker) {
+			g1Out = append(g1Out, SideSwapItem{Code: code, Name: cd.Name, Copies: mainCounts[code], Reason: "Going-2nd Board Breaker"})
+		} else if isMulcharmy(code) {
+			g1Out = append(g1Out, SideSwapItem{Code: code, Name: cd.Name, Copies: mainCounts[code], Reason: "Going-2nd draw Hand Trap"})
+		}
+	}
+
+	// Going 2nd In (from Side): Board Breakers & Hand Traps
+	for _, code := range sideOrder {
+		cd := lookup.Get(code)
+		if cd == nil {
+			continue
+		}
+		if cd.RoleMask.Has(carddb.RoleBoardBreaker) {
+			g2In = append(g2In, SideSwapItem{Code: code, Name: cd.Name, Copies: sideCounts[code], Reason: "Board Breaker going 2nd"})
+		} else if cd.RoleMask.Has(carddb.RoleHandTrap) {
+			g2In = append(g2In, SideSwapItem{Code: code, Name: cd.Name, Copies: sideCounts[code], Reason: "Hand Trap going 2nd"})
+		}
+	}
+	// Going 2nd Out (from Main): Slow Going-1st Floodgates / non-HandTrap Traps / bricks
+	for _, code := range mainOrder {
+		cd := lookup.Get(code)
+		if cd == nil {
+			continue
+		}
+		isTrap := (cd.Type & protocol.TypeTrap) != 0
+		if cd.RoleMask.Has(carddb.RoleFloodgate) {
+			g2Out = append(g2Out, SideSwapItem{Code: code, Name: cd.Name, Copies: mainCounts[code], Reason: "Slow Floodgate going 2nd"})
+		} else if isTrap && !cd.RoleMask.Has(carddb.RoleHandTrap) {
+			g2Out = append(g2Out, SideSwapItem{Code: code, Name: cd.Name, Copies: mainCounts[code], Reason: "Slow Trap going 2nd"})
+		}
+	}
+	// If Main has fewer slow traps than Going 2nd side-ins, also offer cutting non-starter utility / extra extenders
+	balancePair := func(inList, outList []SideSwapItem) ([]SideSwapItem, []SideSwapItem) {
+		sumCopies := func(items []SideSwapItem) int {
+			s := 0
+			for _, it := range items {
+				s += it.Copies
+			}
+			return s
+		}
+		trimTo := func(items []SideSwapItem, target int) []SideSwapItem {
+			if target <= 0 {
+				return nil
+			}
+			out := make([]SideSwapItem, 0, len(items))
+			rem := target
+			for _, it := range items {
+				if rem <= 0 {
+					break
+				}
+				c := it.Copies
+				if c > rem {
+					c = rem
+				}
+				it.Copies = c
+				out = append(out, it)
+				rem -= c
+			}
+			return out
+		}
+		inSum, outSum := sumCopies(inList), sumCopies(outList)
+		n := inSum
+		if outSum < n {
+			n = outSum
+		}
+		if n > 9 {
+			n = 9
+		}
+		return trimTo(inList, n), trimTo(outList, n)
+	}
+
+	g1In, g1Out = balancePair(g1In, g1Out)
+	g2In, g2Out = balancePair(g2In, g2Out)
+	if len(g1In) == 0 && len(g2In) == 0 {
+		return nil
+	}
+	return &SidePlan{
+		GoingFirstIn:   g1In,
+		GoingFirstOut:  g1Out,
+		GoingSecondIn:  g2In,
+		GoingSecondOut: g2Out,
+	}
 }

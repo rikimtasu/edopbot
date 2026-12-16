@@ -377,6 +377,26 @@
     </div>
   </details>
 
+  <details id="auditDrawer" class="drawer hidden">
+    <summary>
+      <span>Extra Deck Audit &amp; Garnets</span>
+      <span id="auditMeta" class="drawer-meta"></span>
+    </summary>
+    <div class="drawer-body">
+      <div id="auditContent"></div>
+    </div>
+  </details>
+
+  <details id="sidePlanDrawer" class="drawer hidden">
+    <summary>
+      <span>Side-Deck Plan (Bo3)</span>
+      <span id="sidePlanMeta" class="drawer-meta"></span>
+    </summary>
+    <div class="drawer-body">
+      <div id="sidePlanContent"></div>
+    </div>
+  </details>
+
   <details id="settingsDrawer" class="drawer">
     <summary>
       <span>Advanced Settings</span>
@@ -386,6 +406,7 @@
       <div class="row">
         <label>Main Deck Size<input id="targetSize" type="number" value="40" min="40" max="60" onchange="syncSettingsMeta()"></label>
         <label>Sim Hands<input id="simHands" type="number" value="64" min="0" max="512" onchange="syncSettingsMeta()"></label>
+        <label>Opp HT Rate<input id="oppHtRate" type="number" value="0" min="0" max="1" step="0.1" onchange="syncSettingsMeta()"></label>
         <label>GA Generations<input id="gens" type="number" value="35" min="5" max="200" onchange="syncSettingsMeta()"></label>
         <label>RNG Seed<input id="seed" type="number" value="42" min="1" onchange="syncSettingsMeta()"></label>
         <label class="inline" style="margin-bottom:8px"><input id="autoOpt" type="checkbox" checked onchange="syncSettingsMeta()"> GA Ratio Polish on Auto-Build</label>
@@ -409,9 +430,11 @@ let currentDeckName = 'deck';
 function syncSettingsMeta() {
   const sz = $('targetSize').value || '40';
   const sim = $('simHands').value || '0';
+  const ht = parseFloat($('oppHtRate').value || '0');
   const opt = $('autoOpt').checked ? 'GA Polish On' : 'GA Polish Off';
   const syn = $('allowSynergySwaps').checked ? 'Synergy Swaps On' : 'Synergy Swaps Off';
-  $('settingsMeta').textContent = `Main ${sz} · ${opt} · ${syn} · ${sim} Sim Hands`;
+  const htTxt = ht > 0 ? ` · Opp HT ${(ht * 100).toFixed(0)}%` : '';
+  $('settingsMeta').textContent = `Main ${sz} · ${opt} · ${syn} · ${sim} Sim Hands${htTxt}`;
 }
 
 async function loadMeta(fmt) {
@@ -589,12 +612,13 @@ function renderReport(rep, sim) {
     ['5c Starter+Ext', pct(g1.starter_and_extender), ''],
     ['5c Starter+HT', pct(g1.starter_and_handtrap), ''],
     ['5c >=1 HandTrap', pct(g1.at_least_1_handtrap), ''],
+    ['5c Dup HOPT', pct(g1.duplicate_hopt_rate || 0), (g1.duplicate_hopt_rate || 0) <= 0.18 ? 'ok' : 'warn'],
     ['6c >=1 Starter', pct(g2.at_least_1_starter), ''],
     ['6c >=1 Breaker', pct(g2.at_least_1_breaker), ''],
   ].map(([k, v, cls]) => `<div class="stat"><div class="k">${k}</div><div class="v ${cls}">${v}</div></div>`).join('');
 
   if (sim) {
-    $('simGrid').innerHTML = [
+    const simStats = [
       ['Hands Simmed', sim.hands_simulated, ''],
       ['Playable Rate', pct(sim.playable_rate), sim.playable_rate >= 0.85 ? 'ok' : 'warn'],
       ['Avg Score', sim.avg_board_score.toFixed(2), ''],
@@ -602,7 +626,17 @@ function renderReport(rep, sim) {
       ['Avg Backrow', sim.avg_backrow.toFixed(2), ''],
       ['Avg Disrupts', sim.avg_disruptions.toFixed(2), ''],
       ['Avg Dead Cards', (sim.avg_dead_cards || 0).toFixed(2), (sim.avg_dead_cards || 0) <= 1.0 ? 'ok' : 'warn'],
-    ].map(([k, v, cls]) => `<div class="stat"><div class="k">${k}</div><div class="v ${cls}">${v}</div></div>`).join('');
+    ];
+    if ((sim.hands_disrupted || 0) > 0 || (sim.opp_handtrap_rate || 0) > 0) {
+      simStats.push([
+        'Play Through HT',
+        (sim.hands_disrupted || 0) > 0 ? pct(sim.play_through_ht_rate || 0) : 'N/A',
+        (sim.play_through_ht_rate || 0) >= 0.60 ? 'ok' : 'warn',
+      ]);
+    }
+    $('simGrid').innerHTML = simStats
+      .map(([k, v, cls]) => `<div class="stat"><div class="k">${k}</div><div class="v ${cls}">${v}</div></div>`)
+      .join('');
 
     const deadList = sim.top_dead_cards || [];
     if (deadList.length > 0) {
@@ -617,15 +651,76 @@ function renderReport(rep, sim) {
       $('deadCardsBox').innerHTML = '';
     }
 
-    const samples = (sim.sample_hands || []).map((h, i) =>
-      `#${i + 1} [${h.playable ? 'OK' : 'BRICK'} score=${h.end_board_score.toFixed(1)} mon=${h.end_monsters} back=${h.end_backrow} dis=${h.disruptions} dead=${(h.dead_hand_codes || []).length}]: ${(h.hand_names || []).join(', ')}`
-    ).join('\n');
+    const samples = (sim.sample_hands || []).map((h, i) => {
+      const htFlag = h.opp_disrupted ? (h.played_through_ht ? ' HT:OK' : ' HT:STOP') : '';
+      return `#${i + 1} [${h.playable ? 'OK' : 'BRICK'}${htFlag} score=${h.end_board_score.toFixed(1)} mon=${h.end_monsters} back=${h.end_backrow} dis=${h.disruptions} dead=${(h.dead_hand_codes || []).length}]: ${(h.hand_names || []).join(', ')}`;
+    }).join('\n');
     $('sampleHands').innerHTML = samples ? `<pre>${escHtml(samples)}</pre>` : '';
   } else {
     $('simGrid').innerHTML = '<div style="font-size:12px;color:var(--muted)">Set Sim Hands &gt; 0 in Advanced Settings to run Turn-1 simulations.</div>';
     $('deadCardsBox').innerHTML = '';
     $('sampleHands').innerHTML = '';
   }
+
+  renderAuditAndGarnets(rep);
+  renderSidePlan(rep.side_plan);
+}
+
+function renderAuditAndGarnets(rep) {
+  const drawer = $('auditDrawer');
+  const warnings = (rep.extra_audit && rep.extra_audit.warnings) ? rep.extra_audit.warnings : [];
+  const garnets = rep.garnets || [];
+  if (warnings.length === 0 && garnets.length === 0) {
+    drawer.classList.add('hidden');
+    drawer.open = false;
+    return;
+  }
+  drawer.classList.remove('hidden');
+  const metaParts = [];
+  if (warnings.length > 0) metaParts.push(`${warnings.length} Extra Deck warning${warnings.length > 1 ? 's' : ''}`);
+  if (garnets.length > 0) metaParts.push(`${garnets.length} Garnet${garnets.length > 1 ? 's' : ''}`);
+  $('auditMeta').textContent = metaParts.join(' · ');
+
+  let html = '';
+  if (warnings.length > 0) {
+    html += `<div class="warn" style="font-weight:600;margin-bottom:6px">Extra Deck Summonability &amp; Lock Warnings:</div>`;
+    html += `<ul class="notes">${warnings.map(w => `<li>${escHtml(w)}</li>`).join('')}</ul>`;
+  }
+  if (garnets.length > 0) {
+    html += `<div style="font-weight:600;margin-top:${warnings.length ? 12 : 0}px;margin-bottom:6px;color:var(--accent)">Detected Deck Garnets (keep at 1x unless sim proves otherwise):</div>`;
+    html += `<table><thead><tr><th>Qty</th><th>Garnet</th><th>Referenced By</th></tr></thead><tbody>` +
+      garnets.map(g =>
+        `<tr><td class="${g.copies > 1 ? 'bad' : 'ok'}">${g.copies}x</td><td>${escHtml(g.name || g.code)}</td><td>${escHtml((g.referenced_by || []).join(', '))}</td></tr>`
+      ).join('') +
+      `</tbody></table>`;
+  }
+  $('auditContent').innerHTML = html;
+}
+
+function renderSidePlan(plan) {
+  const drawer = $('sidePlanDrawer');
+  if (!plan || ((plan.going_first_in || []).length === 0 && (plan.going_second_in || []).length === 0)) {
+    drawer.classList.add('hidden');
+    drawer.open = false;
+    return;
+  }
+  drawer.classList.remove('hidden');
+  const g1In = plan.going_first_in || [], g1Out = plan.going_first_out || [];
+  const g2In = plan.going_second_in || [], g2Out = plan.going_second_out || [];
+  const sumC = list => list.reduce((a, x) => a + x.copies, 0);
+  $('sidePlanMeta').textContent = `Going 1st: ${sumC(g1In)} swap(s) · Going 2nd: ${sumC(g2In)} swap(s)`;
+
+  const renderSection = (title, ins, outs) => {
+    if (ins.length === 0 && outs.length === 0) return '';
+    return `<div style="font-weight:600;margin:8px 0 6px;color:var(--accent)">${title}</div>` +
+      `<table><thead><tr><th>Action</th><th>Qty</th><th>Card</th><th>Reason</th></tr></thead><tbody>` +
+      ins.map(x => `<tr><td class="ok">IN</td><td>+${x.copies}</td><td>${escHtml(x.name || x.code)}</td><td>${escHtml(x.reason)}</td></tr>`).join('') +
+      outs.map(x => `<tr><td class="bad">OUT</td><td>-${x.copies}</td><td>${escHtml(x.name || x.code)}</td><td>${escHtml(x.reason)}</td></tr>`).join('') +
+      `</tbody></table>`;
+  };
+  $('sidePlanContent').innerHTML =
+    renderSection('Going 1st Plan', g1In, g1Out) +
+    renderSection('Going 2nd Plan', g2In, g2Out);
 }
 
 function renderDiffs(optRes, elapsed) {
@@ -661,6 +756,7 @@ async function runAutoBuild() {
         optimize: $('autoOpt').checked,
         generations: parseInt($('gens').value || '35', 10),
         sim_hands: parseInt($('simHands').value || '0', 10),
+        opp_ht_rate: parseFloat($('oppHtRate').value || '0'),
         seed: parseInt($('seed').value || '42', 10)
       })
     });
@@ -709,6 +805,7 @@ async function runAnalyze() {
         ydk: $('ydk').value,
         format: $('format').value,
         sim_hands: parseInt($('simHands').value || '0', 10),
+        opp_ht_rate: parseFloat($('oppHtRate').value || '0'),
         seed: parseInt($('seed').value || '42', 10)
       })
     });
@@ -735,6 +832,7 @@ async function runOptimize() {
         target_main_size: parseInt($('targetSize').value || '40', 10),
         generations: parseInt($('gens').value || '35', 10),
         sim_hands: parseInt($('simHands').value || '0', 10),
+        opp_ht_rate: parseFloat($('oppHtRate').value || '0'),
         allow_synergy_swaps: $('allowSynergySwaps').checked,
         seed: parseInt($('seed').value || '42', 10)
       })

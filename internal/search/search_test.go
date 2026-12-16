@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"encoding/binary"
+	"math/rand"
 	"path/filepath"
 	"testing"
 	"time"
@@ -697,4 +698,241 @@ func TestLiveShadowStateISMCTS(t *testing.T) {
 	if chainRes.Simulations != 0 {
 		t.Fatalf("expected 0 shadow simulations on mid-chain SelectChainPrompt, got %d", chainRes.Simulations)
 	}
+}
+
+func TestShadowStateMP2NoPhantomBattlePhase(t *testing.T) {
+	syn := makeSyntheticLookup()
+	eng := NewEngine(nil, syn, Config{})
+	st := state.NewBoardState()
+	st.Turn = 3
+	st.TurnPlayer = 0
+	st.Phase = protocol.PhaseMain2
+	liveCtx := &LiveContext{
+		SelfMainDeck: []uint32{1362589, 423705},
+	}
+
+	// Main Phase 2 (canBP == false) on Turn 3 must NOT set DuelAttackFirstTurn.
+	rng := rand.New(rand.NewSource(42))
+	mp2Cfg := eng.buildShadowStateConfig(st, 0, 0, false, liveCtx, eng.oppFallbackPool, rng)
+	if (mp2Cfg.Flags & protocol.DuelAttackFirstTurn) != 0 {
+		t.Fatalf("Main Phase 2 shadow config must NOT set DuelAttackFirstTurn (flags=%#x)", mp2Cfg.Flags)
+	}
+
+	// Main Phase 1 (canBP == true) on Turn 3 MUST set DuelAttackFirstTurn.
+	st.Phase = protocol.PhaseMain1
+	mp1Cfg := eng.buildShadowStateConfig(st, 0, 0, true, liveCtx, eng.oppFallbackPool, rng)
+	if (mp1Cfg.Flags & protocol.DuelAttackFirstTurn) == 0 {
+		t.Fatalf("Main Phase 1 (canBP=true) shadow config must set DuelAttackFirstTurn (flags=%#x)", mp1Cfg.Flags)
+	}
+}
+
+func TestClearBoardLethalDetectionAndBattleOrdering(t *testing.T) {
+	syn := makeSyntheticLookup()
+
+	// Case A: Guaranteed lethal: 2000 + 2500 ATK vs 1800 ATK blocker and 2500 LP ((2000-1800) + 2500 = 2700 >= 2500)
+	st := state.NewBoardState()
+	st.Turn = 2
+	st.Phase = protocol.PhaseMain1
+	st.Players[0].LP = 8000
+	st.Players[1].LP = 2500
+	st.Players[0].MZone[0] = &state.CardInstance{Code: 1001, Attack: 2000, Position: protocol.PosFaceUpAttack, Public: true}
+	st.Players[0].MZone[1] = &state.CardInstance{Code: 1004, Attack: 2500, Position: protocol.PosFaceUpAttack, Public: true}
+	st.Players[1].MZone[0] = &state.CardInstance{Code: 1001, Attack: 1800, Position: protocol.PosFaceUpAttack, Public: true}
+
+	if !hasClearBoardLethal(st, 0, syn) {
+		t.Fatalf("expected hasClearBoardLethal=true for 2000+2500 ATK vs 1800 ATK and 2500 LP")
+	}
+
+	idlePrompt := &protocol.SelectIdleCmdPrompt{
+		PlayerID: 0,
+		Summonable: []protocol.IdleCard{
+			{Code: 2001, Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 0},
+		},
+		Activatables: []protocol.ActivatableCard{
+			{Code: 2001, Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 1},
+		},
+		CanBP: true,
+		CanEP: true,
+	}
+	scBP := ScorePromptAction(idlePrompt, protocol.EncodeCmdResponse(6, 0), st, syn)
+	scNS := ScorePromptAction(idlePrompt, protocol.EncodeCmdResponse(0, 0), st, syn)
+	scAct := ScorePromptAction(idlePrompt, protocol.EncodeCmdResponse(5, 0), st, syn)
+	if !(scBP == 18.0 && scBP > scNS && scBP > scAct) {
+		t.Fatalf("expected lethal BP (%.2f) to be 18.0 and outscore NS (%.2f) & Activate (%.2f)", scBP, scNS, scAct)
+	}
+
+	// Case B: Opponent has a face-down monster -> conservatively NOT guaranteed lethal
+	stFaceDown := state.NewBoardState()
+	*stFaceDown = *st
+	stFaceDown.Players[1].MZone[1] = &state.CardInstance{Code: 0, Position: protocol.PosFaceDownDefense, Public: false}
+	if hasClearBoardLethal(stFaceDown, 0, syn) {
+		t.Fatalf("expected hasClearBoardLethal=false when opponent controls a face-down monster")
+	}
+	scBPFaceDown := ScorePromptAction(idlePrompt, protocol.EncodeCmdResponse(6, 0), stFaceDown, syn)
+	if scBPFaceDown >= scAct {
+		t.Fatalf("expected Activate (%.2f) to outscore BP (%.2f) when opponent has face-down monster", scAct, scBPFaceDown)
+	}
+
+	// Case C: Opponent has a higher-ATK blocker (3000 ATK) -> NOT lethal
+	stBigBlocker := state.NewBoardState()
+	*stBigBlocker = *st
+	stBigBlocker.Players[1].MZone[0] = &state.CardInstance{Code: 4004, Attack: 3000, Position: protocol.PosFaceUpAttack, Public: true}
+	if hasClearBoardLethal(stBigBlocker, 0, syn) {
+		t.Fatalf("expected hasClearBoardLethal=false when opponent has 3000 ATK blocker against 2000/2500 ATK")
+	}
+
+	// Case D: SelectBattleCmdPrompt on open board prefers lowest-ATK direct attacker first
+	stOpen := state.NewBoardState()
+	stOpen.Players[1].LP = 4000
+	stOpen.Players[0].MZone[0] = &state.CardInstance{Code: 1001, Attack: 1500, Position: protocol.PosFaceUpAttack, Public: true}
+	stOpen.Players[0].MZone[1] = &state.CardInstance{Code: 4004, Attack: 3000, Position: protocol.PosFaceUpAttack, Public: true}
+	battlePrompt := &protocol.SelectBattleCmdPrompt{
+		PlayerID: 0,
+		Attackables: []protocol.AttackableCard{
+			{Code: 1001, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0, DirectAttackable: true},
+			{Code: 4004, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 1, DirectAttackable: true},
+		},
+		CanM2: true,
+		CanEP: true,
+	}
+	scLowDirect := ScorePromptAction(battlePrompt, protocol.EncodeCmdResponse(1, 0), stOpen, syn)
+	scHighDirect := ScorePromptAction(battlePrompt, protocol.EncodeCmdResponse(1, 1), stOpen, syn)
+	scM2 := ScorePromptAction(battlePrompt, protocol.EncodeCmdResponse(2, 0), stOpen, syn)
+	if !(scLowDirect > scHighDirect && scHighDirect > scM2) {
+		t.Fatalf("expected low-ATK direct (%.2f) > high-ATK direct (%.2f) > MP2 (%.2f)", scLowDirect, scHighDirect, scM2)
+	}
+}
+
+func TestMultiLevelISMCTSTreeDepthAndVirtualLossCleanup(t *testing.T) {
+	lookup := loadTestLookup(t)
+	cdb := filepath.Join("..", "..", "data", "cards.cdb")
+	scripts := filepath.Join("..", "..", "third_party", "scripts")
+
+	env, err := ocgcore.NewEnv(cdb, scripts)
+	if err != nil {
+		t.Fatalf("NewEnv: %v", err)
+	}
+	defer env.Close()
+
+	pool, err := ocgcore.NewWorkerPool(env, 4)
+	if err != nil {
+		t.Fatalf("NewWorkerPool: %v", err)
+	}
+	defer pool.Close()
+
+	deck := make([]uint32, 40)
+	deck[0] = 55144522 // Pot of Greed
+	deck[1] = 32807846 // ROTA
+	deck[2] = 1362589  // Photon Crusher
+	deck[3] = 423705   // Gearfried
+	deck[4] = 82732705 // Skill Drain
+	for i := 5; i < 40; i++ {
+		deck[i] = 1362589
+	}
+
+	eng := NewEngine(pool, lookup, Config{
+		ThinkBudget:     200 * time.Millisecond,
+		MaxRolloutDepth: 10,
+		MaxTreeDepth:    5,
+		MaxBranching:    8,
+		MaxCandidates:   6,
+	})
+
+	// 1. Replay mode multi-level tree check
+	replayCfg := ocgcore.DuelConfig{
+		Seed:      [4]uint64{10, 20, 30, 40},
+		Flags:     protocol.DuelModeMR5,
+		LP:        [2]uint32{8000, 8000},
+		StartHand: [2]uint32{5, 5},
+		DrawCount: [2]uint32{1, 1},
+		MainDeck:  [2][]uint32{deck, deck},
+	}
+	var firstPrompt protocol.Prompt
+	bsReplay := state.NewBoardState()
+	err = pool.Submit(context.Background(), func(ctx context.Context, e *ocgcore.Env) error {
+		d, err := e.NewDuel(replayCfg)
+		if err != nil {
+			return err
+		}
+		defer d.Close()
+		sr, err := d.Step()
+		if err != nil {
+			return err
+		}
+		_ = bsReplay.ApplyBatch(sr.Messages)
+		_ = bsReplay.SyncFromDuel(d)
+		pr, ok := extractLastPrompt(sr.Messages)
+		if !ok {
+			t.Fatalf("failed to extract initial prompt")
+		}
+		firstPrompt = pr
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("replay setup: %v", err)
+	}
+
+	resReplay, err := eng.ChooseAction(context.Background(), bsReplay, firstPrompt, &replayCfg, nil, nil)
+	if err != nil {
+		t.Fatalf("replay ChooseAction: %v", err)
+	}
+	eng.lastTreeMu.Lock()
+	replayRoot := eng.lastRoot
+	eng.lastTreeMu.Unlock()
+	rMaxDepth, rNodes, rInFlight := treeStats(replayRoot)
+	if resReplay.Simulations == 0 || rMaxDepth < 2 || rInFlight != 0 {
+		t.Fatalf("replay multi-level tree check failed: sims=%d maxDepth=%d nodes=%d nonZeroInFlight=%d",
+			resReplay.Simulations, rMaxDepth, rNodes, rInFlight)
+	}
+	t.Logf("Replay multi-level ISMCTS: %s (nodes=%d inFlight=%d)", resReplay.String(), rNodes, rInFlight)
+
+	// 2. Shadow-state live mode multi-level tree check
+	bsLive := state.NewBoardState()
+	bsLive.SelfPlayer = 0
+	bsLive.Turn = 3
+	bsLive.TurnPlayer = 0
+	bsLive.Phase = protocol.PhaseMain1
+	bsLive.Players[0].LP = 5000
+	bsLive.Players[1].LP = 4000
+	bsLive.Players[0].DeckCount = 25
+	bsLive.Players[1].DeckCount = 25
+	bsLive.Players[0].MZone[0] = &state.CardInstance{Code: 1362589, Attack: 2000, Position: protocol.PosFaceUpAttack, Public: true}
+	bsLive.Players[1].MZone[0] = &state.CardInstance{Code: 423705, Attack: 1800, Position: protocol.PosFaceUpAttack, Public: true}
+	bsLive.Players[0].Hand = []state.CardInstance{
+		{Code: 55144522, Position: protocol.PosFaceDown, Public: true},
+		{Code: 32807846, Position: protocol.PosFaceDown, Public: true},
+		{Code: 1362589, Position: protocol.PosFaceDown, Public: true},
+	}
+	bsLive.Players[1].Hand = []state.CardInstance{{Code: 0}, {Code: 0}}
+
+	livePrompt := &protocol.SelectIdleCmdPrompt{
+		PlayerID: 0,
+		Summonable: []protocol.IdleCard{
+			{Code: 1362589, Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 2},
+		},
+		Activatables: []protocol.ActivatableCard{
+			{Code: 32807846, Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 1},
+			{Code: 55144522, Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 0},
+		},
+		CanBP: true,
+		CanEP: true,
+	}
+	liveCtx := &LiveContext{
+		SelfMainDeck:  deck,
+		SelfExtraDeck: []uint32{84013237},
+	}
+
+	resShadow, err := eng.ChooseAction(context.Background(), bsLive, livePrompt, nil, nil, liveCtx)
+	if err != nil {
+		t.Fatalf("shadow ChooseAction: %v", err)
+	}
+	eng.lastTreeMu.Lock()
+	shadowRoot := eng.lastRoot
+	eng.lastTreeMu.Unlock()
+	sMaxDepth, sNodes, sInFlight := treeStats(shadowRoot)
+	if resShadow.Simulations == 0 || sMaxDepth < 2 || sInFlight != 0 {
+		t.Fatalf("shadow multi-level tree check failed: sims=%d maxDepth=%d nodes=%d nonZeroInFlight=%d",
+			resShadow.Simulations, sMaxDepth, sNodes, sInFlight)
+	}
+	t.Logf("Shadow multi-level ISMCTS: %s (nodes=%d inFlight=%d)", resShadow.String(), sNodes, sInFlight)
 }

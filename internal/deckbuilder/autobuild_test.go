@@ -283,6 +283,26 @@ func TestAutoBuildHeadlessTurn1Simulation(t *testing.T) {
 	}
 	t.Logf("Elfnote TCG Turn-1 Sim (8 hands): Playable=%.1f%% AvgScore=%.2f AvgMon=%.2f AvgBack=%.2f",
 		res.Sim.PlayableRate*100, res.Sim.AvgBoardScore, res.Sim.AvgMonsters, res.Sim.AvgBackrow)
+
+	// Verify AutoBuildDeck with Optimize=true + SimHands>0 wires pool into OptimizeRatios and reuses AfterSim.
+	resOpt, err := AutoBuildDeck(ctx, lookup, catalog, banlists, pool, AutoBuildConfig{
+		DeckType:       "Elfnote",
+		Format:         FormatTCG,
+		TargetMainSize: 40,
+		Optimize:       true,
+		Generations:    10,
+		SimHands:       8,
+		Seed:           2026,
+	})
+	if err != nil {
+		t.Fatalf("AutoBuildDeck + Optimize + Sim: %v", err)
+	}
+	if len(resOpt.ValidationIssues) != 0 {
+		t.Fatalf("unexpected validation issues: %v", resOpt.ValidationIssues)
+	}
+	if resOpt.OptResult == nil || resOpt.OptResult.AfterSim == nil || resOpt.Sim != resOpt.OptResult.AfterSim {
+		t.Fatalf("expected AutoBuildDeck to wire pool into OptimizeRatios and reuse OptResult.AfterSim")
+	}
 }
 
 func TestMasterDuelBanlistReleasedPoolAndAutoBuild(t *testing.T) {

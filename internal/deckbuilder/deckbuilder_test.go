@@ -383,3 +383,192 @@ func TestOptimizeRatiosTwoStageSimDeterministic(t *testing.T) {
 		res1.BeforeSim.PlayableRate*100, res1.AfterSim.PlayableRate*100,
 		res1.BeforeSim.AvgDeadCards, res1.AfterSim.AvgDeadCards)
 }
+
+func TestExtraDeckAuditAndLockConflicts(t *testing.T) {
+	idxPath := filepath.Join("..", "..", "data", "card_index.db")
+	lookup, err := search.LoadCardLookup(idxPath)
+	if err != nil {
+		t.Fatalf("LoadCardLookup: %v", err)
+	}
+
+	// Main Deck: only Lv4 LIGHT/EARTH non-Tuners + 3x Branded Fusion (RoleLocksExtraDeck).
+	// No Tuners, no FIRE monsters, no other Xyz in Extra.
+	deck := &Deck{
+		Name: "extra_audit_test",
+		Main: []uint32{
+			1362589, 1362589, 1362589, // Photon Crusher (Lv4 LIGHT non-Tuner)
+			423705, 423705, 423705, // Gearfried (Lv4 EARTH non-Tuner)
+			44362883, 44362883, 44362883, // 3x Branded Fusion (RoleLocksExtraDeck)
+		},
+		Extra: []uint32{
+			90448279, // AA-ZEUS (needs another Xyz or 2x Lv12)
+			44508094, // Stardust Dragon (Lv8 Synchro -> needs Tuner)
+			48815792, // Hiita the Fire Charmer (needs FIRE monster)
+			29301450, // S:P Little Knight (off-archetype staple vs 3x Extra-Deck lock)
+		},
+	}
+
+	audit := AuditExtraDeck(deck, lookup)
+	byCode := make(map[uint32]ExtraDeckAuditEntry, len(audit.Entries))
+	for _, e := range audit.Entries {
+		byCode[e.Code] = e
+	}
+	for _, wantUnsummonable := range []uint32{90448279, 44508094, 48815792} {
+		e, ok := byCode[wantUnsummonable]
+		if !ok {
+			t.Fatalf("missing audit entry for %d", wantUnsummonable)
+		}
+		if e.Summonable {
+			t.Errorf("expected %s (%d) to be flagged unsummonable", e.Name, e.Code)
+		}
+	}
+	foundLockWarn := false
+	for _, w := range audit.Warnings {
+		if strings.Contains(w, "Extra-Deck lock") {
+			foundLockWarn = true
+			break
+		}
+	}
+	if !foundLockWarn {
+		t.Fatalf("expected Extra-Deck lock conflict warning in %+v", audit.Warnings)
+	}
+
+	// Now add Number 39: Utopia (Rank 4 Xyz) and Rose, Warrior of Revenge (Lv4 FIRE Tuner):
+	// AA-ZEUS, Stardust Dragon, and Hiita must all become summonable!
+	deck.Main = append(deck.Main, 1557341)  // Rose, Warrior of Revenge (Lv4 FIRE Tuner)
+	deck.Extra = append(deck.Extra, 84013237) // Number 39: Utopia (Rank 4 Xyz)
+	audit2 := AuditExtraDeck(deck, lookup)
+	byCode2 := make(map[uint32]ExtraDeckAuditEntry, len(audit2.Entries))
+	for _, e := range audit2.Entries {
+		byCode2[e.Code] = e
+	}
+	for _, wantSummonable := range []uint32{90448279, 44508094, 48815792, 84013237} {
+		e := byCode2[wantSummonable]
+		if !e.Summonable {
+			t.Errorf("expected %s (%d) to be summonable after adding Utopia & FIRE Tuner, got reason=%q", e.Name, e.Code, e.Reason)
+		}
+	}
+}
+
+func TestDuplicateHOPTRateGarnetsAndSidePlan(t *testing.T) {
+	idxPath := filepath.Join("..", "..", "data", "card_index.db")
+	lookup, err := search.LoadCardLookup(idxPath)
+	if err != nil {
+		t.Fatalf("LoadCardLookup: %v", err)
+	}
+
+	// 40-card deck with 3x HOPT spells (Branded Fusion, Pot of Desires) + 2x Dark Magician (Garnet for Dragoon)
+	main := []uint32{
+		44362883, 44362883, 44362883, // 3x Branded Fusion (HOPT Spell)
+		35261759, 35261759, 35261759, // 3x Pot of Desires (HOPT Spell)
+		46986414, 46986414, // 2x Dark Magician (Garnet referenced by Red-Eyes Dark Dragoon)
+		12580477, 12580477, // 2x Raigeki (Board Breaker -> Going 1st Out)
+		82732705, 82732705, // 2x Skill Drain (Floodgate -> Going 2nd Out)
+		41420027, 41420027, // 2x Solemn Judgment (Trap -> Going 2nd Out)
+	}
+	for len(main) < 40 {
+		main = append(main, 1362589) // Photon Crusher filler
+	}
+	deck := &Deck{
+		Name:  "hopt_garnet_side_test",
+		Main:  main,
+		Extra: []uint32{37818794}, // Red-Eyes Dark Dragoon (lists Dark Magician)
+		Side: []uint32{
+			41420027,           // Solemn Judgment (Going 1st In)
+			18144506, 14532163, // Feather Duster, Lightning Storm (Going 2nd In)
+			14558127, 14558127, // Ash Blossom (Going 2nd In)
+		},
+	}
+
+	rep := AnalyzeDeck(deck, lookup)
+	if rep.GoingFirst5.DuplicateHOPTRate <= 0.05 {
+		t.Fatalf("expected DuplicateHOPTRate > 0.05 with 2x 3-of HOPT spells, got %.4f", rep.GoingFirst5.DuplicateHOPTRate)
+	}
+	if rep.GoingSecond6.DuplicateHOPTRate <= rep.GoingFirst5.DuplicateHOPTRate {
+		t.Fatalf("expected 6-card DuplicateHOPTRate (%.4f) > 5-card (%.4f)",
+			rep.GoingSecond6.DuplicateHOPTRate, rep.GoingFirst5.DuplicateHOPTRate)
+	}
+
+	foundDMGarnet := false
+	for _, g := range rep.Garnets {
+		if g.Code == 46986414 && g.Copies == 2 && len(g.ReferencedBy) > 0 {
+			foundDMGarnet = true
+			break
+		}
+	}
+	if !foundDMGarnet {
+		t.Fatalf("expected Dark Magician (46986414) detected as 2x Garnet referenced by Dragoon, got %+v", rep.Garnets)
+	}
+
+	if rep.SidePlan == nil || len(rep.SidePlan.GoingFirstIn) == 0 || len(rep.SidePlan.GoingSecondIn) == 0 {
+		t.Fatalf("expected populated Going 1st and Going 2nd SidePlan, got %+v", rep.SidePlan)
+	}
+}
+
+func TestSimulateTurn1HandTrapResilience(t *testing.T) {
+	idxPath := filepath.Join("..", "..", "data", "card_index.db")
+	cdbPath := filepath.Join("..", "..", "data", "cards.cdb")
+	scriptsDir := filepath.Join("..", "..", "third_party", "scripts")
+	if _, err := os.Stat(cdbPath); err != nil {
+		t.Skipf("cards.cdb unavailable: %v", err)
+	}
+
+	lookup, err := search.LoadCardLookup(idxPath)
+	if err != nil {
+		t.Fatalf("LoadCardLookup: %v", err)
+	}
+	env, err := ocgcore.NewEnv(cdbPath, scriptsDir)
+	if err != nil {
+		t.Fatalf("NewEnv: %v", err)
+	}
+	defer env.Close()
+	pool, err := ocgcore.NewWorkerPool(env, 4)
+	if err != nil {
+		t.Fatalf("NewWorkerPool: %v", err)
+	}
+	defer pool.Close()
+
+	// Deck with Ashable spells (ROTA, Pot of Greed, Upstart) + resilient Lv4 Normal Summons + Traps
+	deck := &Deck{
+		Name: "ht_resilience_test",
+		Main: []uint32{
+			32807846, 32807846, 32807846, // 3x ROTA (Ashable)
+			55144522, 55144522, 55144522, // 3x Pot of Greed (Ashable)
+			70368879, 70368879, 70368879, // 3x Upstart Goblin (Ashable)
+			81439173, 81439173, 81439173, // 3x Foolish Burial (Ashable)
+			1362589, 1362589, 1362589, // 3x Photon Crusher
+			423705, 423705, 423705, // 3x Gearfried
+			1557341, 1557341, 1557341, // 3x Rose
+			63977008, 63977008, 63977008, // 3x Junk Synchron
+			82732705, 82732705, 82732705, // 3x Skill Drain
+			41420027, 41420027, 41420027, // 3x Solemn Judgment
+			14558127, 14558127, 14558127, // 3x Ash Blossom
+			10045474, 10045474, 10045474, // 3x Infinite Impermanence
+			94192409, 94192409, 53582587, 53582587, // 4 Traps
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cfg := Turn1Config{Hands: 16, Seed: 2026, OppHandTrapRate: 1.0}
+	rep1, err := SimulateTurn1(ctx, deck, pool, lookup, cfg)
+	if err != nil {
+		t.Fatalf("SimulateTurn1 run 1: %v", err)
+	}
+	rep2, err := SimulateTurn1(ctx, deck, pool, lookup, cfg)
+	if err != nil {
+		t.Fatalf("SimulateTurn1 run 2: %v", err)
+	}
+	if rep1.HandsDisrupted == 0 {
+		t.Fatalf("expected opponent hand traps to disrupt at least 1 hand with OppHandTrapRate=1.0, got 0/%d", rep1.HandsSimulated)
+	}
+	if rep1.PlayThroughHTRate <= 0 {
+		t.Fatalf("expected positive PlayThroughHTRate on resilient deck, got %.2f (disrupted=%d)", rep1.PlayThroughHTRate, rep1.HandsDisrupted)
+	}
+	if rep1.HandsDisrupted != rep2.HandsDisrupted || rep1.PlayThroughHTRate != rep2.PlayThroughHTRate || rep1.AvgBoardScore != rep2.AvgBoardScore {
+		t.Fatalf("hand-trap resilience sim not deterministic: run1=%+v run2=%+v", rep1, rep2)
+	}
+	t.Logf("Hand-trap resilience (16 hands, rate=1.0): disrupted=%d playThrough=%.1f%% playable=%.1f%%",
+		rep1.HandsDisrupted, rep1.PlayThroughHTRate*100, rep1.PlayableRate*100)
+}

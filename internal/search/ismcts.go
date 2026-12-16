@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/rand"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +20,8 @@ import (
 type Config struct {
 	ThinkBudget     time.Duration
 	MaxRolloutDepth int
+	MaxTreeDepth    int
+	MaxBranching    int
 	ExplorationC    float64
 	MaxCandidates   int
 	Seed            uint64
@@ -29,6 +32,7 @@ type SearchResult struct {
 	Response    []byte
 	Score       float64
 	Simulations int
+	MaxDepth    int
 	Elapsed     time.Duration
 }
 
@@ -47,6 +51,8 @@ type Engine struct {
 	oppFallbackPool []uint32
 	oppMonsterPool  []uint32
 	oppSTPool       []uint32
+	lastTreeMu      sync.Mutex
+	lastRoot        *mctsNode
 }
 
 func NewEngine(pool *ocgcore.WorkerPool, lookup *CardLookup, cfg Config) *Engine {
@@ -55,6 +61,12 @@ func NewEngine(pool *ocgcore.WorkerPool, lookup *CardLookup, cfg Config) *Engine
 	}
 	if cfg.MaxRolloutDepth <= 0 {
 		cfg.MaxRolloutDepth = 16
+	}
+	if cfg.MaxTreeDepth <= 0 {
+		cfg.MaxTreeDepth = 6
+	}
+	if cfg.MaxBranching <= 0 {
+		cfg.MaxBranching = 10
 	}
 	if cfg.ExplorationC <= 0 {
 		cfg.ExplorationC = 1.414
@@ -81,17 +93,33 @@ type scoredAction struct {
 	prior float64
 }
 
-type armStat struct {
-	attempts int
-	visits   int
-	failures int
-	sumVal   float64
+type legalEdge struct {
+	key      string
+	execResp []byte
+	rootResp []byte
+	rawPrior float64
+	prob     float64
+}
+
+type mctsNode struct {
+	parent      *mctsNode
+	key         string
+	children    map[string]*mctsNode
+	player      uint8
+	visits      int
+	inFlight    int
+	availVisits int
+	failures    int
+	sumVal      float64
+	prior       float64
+	rawPrior    float64
+	sampleResp  []byte
 }
 
 // ChooseAction picks the highest-value legal response for prompt within ThinkBudget.
-// When replayCfg != nil and pool != nil, runs root-parallelized PUCT ISMCTS via deterministic Duel.Replay.
+// When replayCfg != nil and pool != nil, runs multi-level two-player ISMCTS via deterministic Duel.Replay.
 // When replayCfg == nil, pool != nil, and liveCtx != nil on an open-state Main Phase (SelectIdleCmdPrompt with
-// empty CurrentChain), runs root-parallelized shadow-state ISMCTS via env.NewDuelFromState.
+// empty CurrentChain), runs multi-level two-player shadow-state ISMCTS via env.NewDuelFromState.
 // Otherwise (e.g. mid-chain SelectChainPrompt or mid-resolution SelectCardPrompt), selects via tactical priors.
 func (e *Engine) ChooseAction(
 	ctx context.Context,
@@ -117,17 +145,17 @@ func (e *Engine) ChooseAction(
 		}, nil
 	}
 
-	// Score all legal actions with tactical heuristic priors.
-	cands := make([]scoredAction, len(resps))
-	for i, r := range resps {
-		cands[i] = scoredAction{
-			resp:  r,
-			prior: ScorePromptAction(prompt, r, st, e.lookup),
-		}
+	// Score and deduplicate root legal actions by canonical semantic key.
+	rootEdges := e.buildPromptEdgesFromResps(prompt, resps, st, e.cfg.MaxCandidates)
+	if len(rootEdges) == 0 {
+		return SearchResult{
+			Response: resps[0],
+			Elapsed:  time.Since(start),
+		}, nil
 	}
-	sort.SliceStable(cands, func(i, j int) bool {
-		return cands[i].prior > cands[j].prior
-	})
+	for i := range rootEdges {
+		rootEdges[i].rootResp = rootEdges[i].execResp
+	}
 
 	idlePrompt, isIdlePrompt := prompt.(*protocol.SelectIdleCmdPrompt)
 	useReplay := replayCfg != nil
@@ -136,31 +164,35 @@ func (e *Engine) ChooseAction(
 	// If no local simulation path is available or budget is tiny, return best heuristic action immediately.
 	if e.pool == nil || (!useReplay && !useShadow) || e.cfg.ThinkBudget < 5*time.Millisecond {
 		return SearchResult{
-			Response: cands[0].resp,
-			Score:    cands[0].prior,
+			Response: rootEdges[0].rootResp,
+			Score:    rootEdges[0].rawPrior,
 			Elapsed:  time.Since(start),
 		}, nil
 	}
-
-	// Keep top MaxCandidates actions for root ISMCTS expansion.
-	if len(cands) > e.cfg.MaxCandidates {
-		cands = cands[:e.cfg.MaxCandidates]
-	}
-
-	// Convert priors into normalized softmax probabilities for PUCT exploration.
-	priors := softmaxPriors(cands)
 
 	searchCtx, cancel := context.WithTimeout(ctx, e.cfg.ThinkBudget)
 	defer cancel()
 
 	var (
-		mu       sync.Mutex
-		stats    = make([]armStat, len(cands))
-		totalSim int
+		treeMu        sync.Mutex
+		totalSim      int
+		setupFailures int
 	)
 
 	perspective := prompt.Player() & 0x1
-	baseLogLen := len(actionLog)
+	rootPerspective := perspective
+	swap := uint8(0)
+	if useShadow {
+		swap = st.TurnPlayer & 0x1
+		rootPerspective = perspective ^ swap
+	}
+
+	root := &mctsNode{
+		key:      "root",
+		children: make(map[string]*mctsNode, len(rootEdges)),
+		player:   rootPerspective,
+	}
+
 	workers := 4
 	if e.cfg.ThinkBudget >= 150*time.Millisecond {
 		workers = 8
@@ -171,216 +203,465 @@ func (e *Engine) ChooseAction(
 		oppPool = liveCtx.OppFallbackPool
 	}
 
-	_ = e.pool.RunParallel(searchCtx, workers, func(wCtx context.Context, env *ocgcore.Env, workerIdx int) error {
+	// Pass parent ctx to RunParallel (not searchCtx) so ThinkBudget expiration lets every
+	// active worker finish its in-flight episode and release virtual losses cleanly before
+	// RunParallel returns.
+	_ = e.pool.RunParallel(ctx, workers, func(_ context.Context, env *ocgcore.Env, workerIdx int) error {
 		rng := rand.New(rand.NewSource(int64(e.cfg.Seed) + int64(workerIdx+1)*7919 + time.Now().UnixNano()))
-		var localLog [][]byte
-		if useReplay {
-			localLog = make([][]byte, baseLogLen+1)
-			copy(localLog, actionLog)
-		}
 
-		for simIdx := 0; wCtx.Err() == nil; simIdx++ {
-			// Select candidate arm via PUCT
-			mu.Lock()
-			armIdx := selectArmPUCT(stats, priors, totalSim, e.cfg.ExplorationC)
-			if armIdx >= 0 {
-				stats[armIdx].attempts++
-			}
-			mu.Unlock()
-			if armIdx < 0 {
+		for searchCtx.Err() == nil {
+			treeMu.Lock()
+			abort := totalSim == 0 && setupFailures >= 8
+			treeMu.Unlock()
+			if abort {
 				break
 			}
 
-			var (
-				val float64
-				ok  bool
+			didSetup := e.runTreeEpisode(
+				searchCtx,
+				env,
+				&treeMu,
+				root,
+				&totalSim,
+				rootEdges,
+				rootPerspective,
+				useReplay,
+				replayCfg,
+				actionLog,
+				st,
+				idlePrompt,
+				swap,
+				liveCtx,
+				oppPool,
+				decl,
+				rng,
 			)
-			if useReplay {
-				cfgCopy := *replayCfg
-				localLog[baseLogLen] = cands[armIdx].resp
-				val, ok = e.runRollout(wCtx, env, cfgCopy, localLog, perspective, rng)
-			} else {
-				val, ok = e.runShadowRollout(wCtx, env, st, idlePrompt, cands[armIdx].resp, liveCtx, oppPool, rng)
+			if !didSetup {
+				treeMu.Lock()
+				setupFailures++
+				treeMu.Unlock()
 			}
-			if !ok {
-				mu.Lock()
-				stats[armIdx].failures++
-				mu.Unlock()
-				continue
-			}
-
-			mu.Lock()
-			stats[armIdx].visits++
-			stats[armIdx].sumVal += val
-			totalSim++
-			mu.Unlock()
 		}
 		return nil
 	})
 
-	// Pick best arm by combined normalized MCTS mean + small prior tie-breaker.
-	bestIdx := 0
-	bestScore := math.Inf(-1)
+	treeMu.Lock()
+	e.lastTreeMu.Lock()
+	e.lastRoot = root
+	e.lastTreeMu.Unlock()
+
 	if totalSim == 0 {
+		treeMu.Unlock()
 		return SearchResult{
-			Response: cands[0].resp,
-			Score:    cands[0].prior,
+			Response: rootEdges[0].rootResp,
+			Score:    rootEdges[0].rawPrior,
 			Elapsed:  time.Since(start),
 		}, nil
 	}
-	for i := range cands {
-		if stats[i].visits == 0 {
+
+	// Robust child selection: highest visits, tie-breaking by mean + 0.05*prior.
+	bestVisits := -1
+	bestTieScore := math.Inf(-1)
+	bestResp := rootEdges[0].rootResp
+	for _, re := range rootEdges {
+		ch := root.children[re.key]
+		if ch == nil || ch.visits == 0 {
 			continue
 		}
-		mean := stats[i].sumVal / float64(stats[i].visits)
-		combined := mean + 0.05*cands[i].prior
-		if combined > bestScore {
-			bestScore = combined
-			bestIdx = i
+		mean := ch.sumVal / float64(ch.visits)
+		tieScore := mean + 0.05*ch.rawPrior
+		if ch.visits > bestVisits || (ch.visits == bestVisits && tieScore > bestTieScore) {
+			bestVisits = ch.visits
+			bestTieScore = tieScore
+			bestResp = ch.sampleResp
 		}
 	}
 
+	maxDepth, _, _ := treeStats(root)
+	sims := totalSim
+	treeMu.Unlock()
 	return SearchResult{
-		Response:    cands[bestIdx].resp,
-		Score:       bestScore,
-		Simulations: totalSim,
+		Response:    bestResp,
+		Score:       bestTieScore,
+		Simulations: sims,
+		MaxDepth:    maxDepth,
 		Elapsed:     time.Since(start),
 	}, nil
 }
 
-func (e *Engine) runRollout(
+func (e *Engine) runTreeEpisode(
 	ctx context.Context,
 	env *ocgcore.Env,
-	cfg ocgcore.DuelConfig,
-	prefixLog [][]byte,
-	perspective uint8,
-	rng *rand.Rand,
-) (float64, bool) {
-	duel, err := env.NewDuel(cfg)
-	if err != nil {
-		return 0, false
-	}
-	defer duel.Close()
-
-	res, err := duel.Replay(prefixLog)
-	if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
-		return 0, false
-	}
-
-	simState := state.NewBoardState()
-	_ = simState.ApplyBatch(res.Messages)
-
-	return e.finishRollout(ctx, duel, simState, res, perspective, rng)
-}
-
-func (e *Engine) runShadowRollout(
-	ctx context.Context,
-	env *ocgcore.Env,
+	treeMu *sync.Mutex,
+	root *mctsNode,
+	totalSim *int,
+	rootEdges []legalEdge,
+	rootPerspective uint8,
+	useReplay bool,
+	replayCfg *ocgcore.DuelConfig,
+	actionLog [][]byte,
 	st *state.BoardState,
-	livePrompt *protocol.SelectIdleCmdPrompt,
-	liveResp []byte,
+	idlePrompt *protocol.SelectIdleCmdPrompt,
+	swap uint8,
 	liveCtx *LiveContext,
 	oppPool []uint32,
+	decl []protocol.DeclarableCard,
 	rng *rand.Rand,
-) (float64, bool) {
-	me := livePrompt.Player() & 0x1
-	swap := st.TurnPlayer & 0x1
-	shadowPerspective := me ^ swap
+) bool {
+	var (
+		duel            *ocgcore.Duel
+		res             ocgcore.StepResult
+		err             error
+		simState        = state.NewBoardState()
+		depth0Edges     []legalEdge
+	)
 
-	sCfg := e.buildShadowStateConfig(st, me, swap, livePrompt.CanBP, liveCtx, oppPool, rng)
-	duel, err := env.NewDuelFromState(sCfg)
-	if err != nil {
-		return 0, false
-	}
-	defer duel.Close()
-
-	simState := state.NewBoardState()
-	res, err := duel.Step()
-	if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
-		return 0, false
-	}
-	_ = simState.ApplyBatch(res.Messages)
-
-	var decl []protocol.DeclarableCard
-	if e.lookup != nil {
-		decl = e.lookup.Declarable
-	}
-
-	// Step past any optional Draw/Standby triggers until we reach Main Phase 1 SelectIdleCmdPrompt.
-	var shadowIdle *protocol.SelectIdleCmdPrompt
-	for pre := 0; pre < 8; pre++ {
-		if ctx.Err() != nil {
-			return 0, false
+	if useReplay {
+		duel, err = env.NewDuel(*replayCfg)
+		if err != nil {
+			return false
 		}
-		if res.Status != ocgcore.StatusAwaiting {
-			return 0, false
+		defer duel.Close()
+
+		res, err = duel.Replay(actionLog)
+		if err != nil || res.Status != ocgcore.StatusAwaiting {
+			return false
 		}
-		pr, ok := extractLastPrompt(res.Messages)
+		_ = simState.ApplyBatch(res.Messages)
+		_ = simState.SyncFromDuel(duel)
+		depth0Edges = rootEdges
+	} else {
+		me := idlePrompt.Player() & 0x1
+		sCfg := e.buildShadowStateConfig(st, me, swap, idlePrompt.CanBP, liveCtx, oppPool, rng)
+		duel, err = env.NewDuelFromState(sCfg)
+		if err != nil {
+			return false
+		}
+		defer duel.Close()
+
+		res, err = duel.Step()
+		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
+			return false
+		}
+		_ = simState.ApplyBatch(res.Messages)
+
+		// Step past any optional Draw/Standby prompts until reaching Main Phase 1 SelectIdleCmdPrompt.
+		var shadowIdle *protocol.SelectIdleCmdPrompt
+		for pre := 0; pre < 8; pre++ {
+			if ctx.Err() != nil || res.Status != ocgcore.StatusAwaiting {
+				return false
+			}
+			pr, ok := extractLastPrompt(res.Messages)
+			if !ok {
+				return false
+			}
+			if idle, isIdle := pr.(*protocol.SelectIdleCmdPrompt); isIdle {
+				shadowIdle = idle
+				break
+			}
+			var preResp []byte
+			switch p := pr.(type) {
+			case *protocol.SelectChainPrompt:
+				if !p.Forced {
+					preResp = protocol.EncodeI32Response(-1)
+				}
+			case *protocol.SelectEffectYNPrompt:
+				preResp = protocol.EncodeI32Response(0)
+			case *protocol.SelectYesNoPrompt:
+				preResp = protocol.EncodeI32Response(0)
+			}
+			if preResp == nil {
+				resps, lerr := protocol.LegalResponses(pr, decl)
+				if lerr != nil || len(resps) == 0 {
+					return false
+				}
+				preResp = resps[0]
+			}
+			if err := duel.Respond(preResp); err != nil {
+				return false
+			}
+			res, err = duel.Step()
+			if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
+				return false
+			}
+			_ = simState.ApplyBatch(res.Messages)
+		}
+		if shadowIdle == nil {
+			return false
+		}
+		_ = simState.SyncFromDuel(duel)
+
+		// Map root live edges onto this shadow determinization's valid responses.
+		depth0Edges = make([]legalEdge, 0, len(rootEdges))
+		for _, re := range rootEdges {
+			if sResp, ok := matchShadowIdleResponse(idlePrompt, re.rootResp, shadowIdle, swap); ok {
+				edge := re
+				edge.execResp = sResp
+				depth0Edges = append(depth0Edges, edge)
+			}
+		}
+		if len(depth0Edges) == 0 {
+			return false
+		}
+	}
+
+	visited := make([]*mctsNode, 0, e.cfg.MaxTreeDepth)
+	completed := false
+	episodeVal := 0.0
+
+	defer func() {
+		if len(visited) == 0 {
+			return
+		}
+		treeMu.Lock()
+		if completed {
+			root.visits++
+			root.sumVal += episodeVal
+			for _, n := range visited {
+				n.inFlight--
+				n.visits++
+				n.sumVal += episodeVal
+			}
+			*totalSim++
+		} else {
+			for _, n := range visited {
+				n.inFlight--
+			}
+			visited[len(visited)-1].failures++
+		}
+		treeMu.Unlock()
+	}()
+
+	curNode := root
+	for depth := 0; depth < e.cfg.MaxTreeDepth; depth++ {
+		var (
+			curPlayer uint8
+			edges     []legalEdge
+		)
+		if depth == 0 {
+			curPlayer = rootPerspective
+			edges = depth0Edges
+		} else {
+			if ctx.Err() != nil {
+				_ = simState.SyncFromDuel(duel)
+				episodeVal = ScoreBoard(simState, rootPerspective, e.lookup)
+				completed = true
+				return true
+			}
+			if res.Status == ocgcore.StatusEnd {
+				simState.Winner = int8(res.Winner)
+				simState.WinReason = res.WinReason
+				episodeVal = ScoreBoard(simState, rootPerspective, e.lookup)
+				completed = true
+				return true
+			}
+			if res.Status != ocgcore.StatusAwaiting {
+				return true
+			}
+			pr, ok := extractLastPrompt(res.Messages)
+			if !ok {
+				return true
+			}
+			curPlayer = pr.Player() & 0x1
+			resps, lerr := protocol.LegalResponses(pr, decl)
+			if lerr != nil || len(resps) == 0 {
+				return true
+			}
+			edges = e.buildPromptEdgesFromResps(pr, resps, simState, e.cfg.MaxBranching)
+			if len(edges) == 0 {
+				return true
+			}
+		}
+
+		child, chosen, expanded, ok := selectOrExpandChild(treeMu, curNode, curPlayer, edges, rootPerspective, e.cfg.ExplorationC)
 		if !ok {
-			return 0, false
+			return true
 		}
-		if idle, isIdle := pr.(*protocol.SelectIdleCmdPrompt); isIdle {
-			shadowIdle = idle
-			break
-		}
-		var preResp []byte
-		switch p := pr.(type) {
-		case *protocol.SelectChainPrompt:
-			if !p.Forced {
-				preResp = protocol.EncodeI32Response(-1)
-			}
-		case *protocol.SelectEffectYNPrompt:
-			preResp = protocol.EncodeI32Response(0)
-		case *protocol.SelectYesNoPrompt:
-			preResp = protocol.EncodeI32Response(0)
-		}
-		if preResp == nil {
-			resps, err := protocol.LegalResponses(pr, decl)
-			if err != nil || len(resps) == 0 {
-				return 0, false
-			}
-			preResp = resps[0]
-		}
-		if err := duel.Respond(preResp); err != nil {
-			return 0, false
+		visited = append(visited, child)
+		curNode = child
+
+		if err := duel.Respond(chosen.execResp); err != nil {
+			return true
 		}
 		res, err = duel.Step()
 		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
-			return 0, false
+			return true
 		}
 		_ = simState.ApplyBatch(res.Messages)
-	}
-	if shadowIdle == nil {
-		return 0, false
+		if !useReplay && depth == 0 && res.Status == ocgcore.StatusAwaiting {
+			_ = simState.SyncFromDuel(duel)
+		}
+
+		if expanded {
+			break
+		}
 	}
 
-	shadowResp, matched := matchShadowIdleResponse(livePrompt, liveResp, shadowIdle, swap)
-	if !matched {
-		return 0, false
+	remRollout := e.cfg.MaxRolloutDepth - len(visited)
+	if remRollout < 2 {
+		remRollout = 2
 	}
-
-	if err := duel.Respond(shadowResp); err != nil {
-		return 0, false
+	val, ok := e.finishRolloutWithDepth(ctx, duel, simState, res, rootPerspective, remRollout, rng)
+	if ok {
+		episodeVal = val
+		completed = true
 	}
-	res, err = duel.Step()
-	if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
-		return 0, false
-	}
-	_ = simState.ApplyBatch(res.Messages)
-	// Hydrate reconstructed zones into simState so tactical rollout heuristics see the full shadow field.
-	if res.Status == ocgcore.StatusAwaiting {
-		_ = simState.SyncFromDuel(duel)
-	}
-
-	return e.finishRollout(ctx, duel, simState, res, shadowPerspective, rng)
+	return true
 }
 
-func (e *Engine) finishRollout(
+func (e *Engine) buildPromptEdgesFromResps(
+	pr protocol.Prompt,
+	resps [][]byte,
+	st *state.BoardState,
+	limit int,
+) []legalEdge {
+	type rawCand struct {
+		key   string
+		resp  []byte
+		prior float64
+	}
+	scored := make([]rawCand, 0, len(resps))
+	for _, r := range resps {
+		scored = append(scored, rawCand{
+			key:   canonicalActionKey(pr, r),
+			resp:  r,
+			prior: ScorePromptAction(pr, r, st, e.lookup),
+		})
+	}
+	sort.SliceStable(scored, func(i, j int) bool {
+		return scored[i].prior > scored[j].prior
+	})
+
+	dedup := make([]rawCand, 0, len(scored))
+	seen := make(map[string]bool, len(scored))
+	for _, c := range scored {
+		if seen[c.key] {
+			continue
+		}
+		seen[c.key] = true
+		dedup = append(dedup, c)
+		if limit > 0 && len(dedup) >= limit {
+			break
+		}
+	}
+
+	sa := make([]scoredAction, len(dedup))
+	for i, c := range dedup {
+		sa[i] = scoredAction{resp: c.resp, prior: c.prior}
+	}
+	probs := softmaxPriors(sa)
+
+	edges := make([]legalEdge, len(dedup))
+	for i, c := range dedup {
+		edges[i] = legalEdge{
+			key:      c.key,
+			execResp: c.resp,
+			rawPrior: c.prior,
+			prob:     probs[i],
+		}
+	}
+	return edges
+}
+
+func normalizeQ(q float64) float64 {
+	if q >= 5000.0 {
+		return 1.0
+	}
+	if q <= -5000.0 {
+		return -1.0
+	}
+	return 0.85 * math.Tanh(q/30.0)
+}
+
+func selectOrExpandChild(
+	treeMu *sync.Mutex,
+	curNode *mctsNode,
+	curPlayer uint8,
+	edges []legalEdge,
+	rootPerspective uint8,
+	c float64,
+) (*mctsNode, legalEdge, bool, bool) {
+	treeMu.Lock()
+	defer treeMu.Unlock()
+
+	curNode.player = curPlayer
+	if curNode.children == nil {
+		curNode.children = make(map[string]*mctsNode, len(edges))
+	}
+
+	// Increment ISMCTS availability counts for all existing children legal in this determinization.
+	for _, e := range edges {
+		if ch, exists := curNode.children[e.key]; exists {
+			ch.availVisits++
+		}
+	}
+
+	// Expand highest-prior unexpanded legal edge first.
+	for _, e := range edges {
+		if _, exists := curNode.children[e.key]; !exists {
+			sample := e.rootResp
+			if len(sample) == 0 {
+				sample = e.execResp
+			}
+			ch := &mctsNode{
+				parent:      curNode,
+				key:         e.key,
+				player:      curPlayer,
+				inFlight:    1,
+				availVisits: 1,
+				prior:       e.prob,
+				rawPrior:    e.rawPrior,
+				sampleResp:  sample,
+			}
+			curNode.children[e.key] = ch
+			return ch, e, true, true
+		}
+	}
+
+	// All legal edges are expanded: pick best legal child by two-player ISMCTS PUCT with virtual loss.
+	var (
+		bestChild *mctsNode
+		bestEdge  legalEdge
+		bestU     = math.Inf(-1)
+	)
+	for _, e := range edges {
+		ch := curNode.children[e.key]
+		if ch == nil || (ch.visits == 0 && ch.failures >= 2) {
+			continue
+		}
+		qNorm := 0.0
+		if ch.visits > 0 {
+			qNorm = normalizeQ(ch.sumVal / float64(ch.visits))
+			if curPlayer != rootPerspective {
+				qNorm = -qNorm
+			}
+		}
+		effectiveQ := 0.0
+		if denom := ch.visits + ch.inFlight; denom > 0 {
+			effectiveQ = (qNorm*float64(ch.visits) - 1.0*float64(ch.inFlight)) / float64(denom)
+		}
+		explore := c * ch.prior * math.Sqrt(float64(ch.availVisits+1)) / float64(1+ch.visits+ch.inFlight)
+		u := effectiveQ + explore
+		if u > bestU {
+			bestU = u
+			bestChild = ch
+			bestEdge = e
+		}
+	}
+	if bestChild == nil {
+		return nil, legalEdge{}, false, false
+	}
+	bestChild.inFlight++
+	return bestChild, bestEdge, false, true
+}
+
+func (e *Engine) finishRolloutWithDepth(
 	ctx context.Context,
 	duel *ocgcore.Duel,
 	simState *state.BoardState,
 	res ocgcore.StepResult,
 	perspective uint8,
+	maxDepth int,
 	rng *rand.Rand,
 ) (float64, bool) {
 	var decl []protocol.DeclarableCard
@@ -388,7 +669,7 @@ func (e *Engine) finishRollout(
 		decl = e.lookup.Declarable
 	}
 
-	for depth := 0; depth < e.cfg.MaxRolloutDepth; depth++ {
+	for depth := 0; depth < maxDepth; depth++ {
 		if ctx.Err() != nil {
 			break
 		}
@@ -442,6 +723,214 @@ func (e *Engine) finishRollout(
 		_ = simState.SyncFromDuel(duel)
 	}
 	return ScoreBoard(simState, perspective, e.lookup), true
+}
+
+// canonicalActionKey maps a prompt + response to a semantic key that stays stable across
+// shadow determinizations even when prompt list indices shift.
+func canonicalActionKey(p protocol.Prompt, resp []byte) string {
+	switch pr := p.(type) {
+	case *protocol.SelectIdleCmdPrompt:
+		if len(resp) < 4 {
+			return "idle:invalid"
+		}
+		v := binary.LittleEndian.Uint32(resp[:4])
+		cmdType := v & 0xffff
+		idx := int(v >> 16)
+		switch cmdType {
+		case 0:
+			if idx < len(pr.Summonable) {
+				c := pr.Summonable[idx]
+				return fmt.Sprintf("idle:0:%d:%d:%d:0", c.Code, c.Location, c.Sequence)
+			}
+		case 1:
+			if idx < len(pr.SpSummonable) {
+				c := pr.SpSummonable[idx]
+				return fmt.Sprintf("idle:1:%d:%d:%d:0", c.Code, c.Location, c.Sequence)
+			}
+		case 2:
+			if idx < len(pr.Reposable) {
+				c := pr.Reposable[idx]
+				return fmt.Sprintf("idle:2:%d:%d:%d:0", c.Code, c.Location, c.Sequence)
+			}
+		case 3:
+			if idx < len(pr.MSetable) {
+				c := pr.MSetable[idx]
+				return fmt.Sprintf("idle:3:%d:%d:%d:0", c.Code, c.Location, c.Sequence)
+			}
+		case 4:
+			if idx < len(pr.SSetable) {
+				c := pr.SSetable[idx]
+				return fmt.Sprintf("idle:4:%d:%d:%d:0", c.Code, c.Location, c.Sequence)
+			}
+		case 5:
+			if idx < len(pr.Activatables) {
+				c := pr.Activatables[idx]
+				return fmt.Sprintf("idle:5:%d:%d:%d:%d", c.Code, c.Location, c.Sequence, c.Desc)
+			}
+		case 6, 7, 8:
+			return fmt.Sprintf("idle:%d", cmdType)
+		}
+
+	case *protocol.SelectBattleCmdPrompt:
+		if len(resp) < 4 {
+			return "battle:invalid"
+		}
+		v := binary.LittleEndian.Uint32(resp[:4])
+		cmdType := v & 0xffff
+		idx := int(v >> 16)
+		switch cmdType {
+		case 0:
+			if idx < len(pr.Activatables) {
+				c := pr.Activatables[idx]
+				return fmt.Sprintf("battle:0:%d:%d:%d", c.Code, c.Sequence, c.Desc)
+			}
+		case 1:
+			if idx < len(pr.Attackables) {
+				c := pr.Attackables[idx]
+				return fmt.Sprintf("battle:1:%d:%d", c.Code, c.Sequence)
+			}
+		case 2, 3:
+			return fmt.Sprintf("battle:%d", cmdType)
+		}
+
+	case *protocol.SelectChainPrompt:
+		if len(resp) < 4 {
+			return "chain:invalid"
+		}
+		choice := int32(binary.LittleEndian.Uint32(resp[:4]))
+		if choice < 0 {
+			return "chain:pass"
+		}
+		if int(choice) < len(pr.Chains) {
+			c := pr.Chains[choice]
+			return fmt.Sprintf("chain:%d:%d:%d:%d", c.Code, c.Loc.Location, c.Loc.Sequence, c.Desc)
+		}
+
+	case *protocol.SelectCardPrompt:
+		if len(resp) == 4 && int32(binary.LittleEndian.Uint32(resp[:4])) == -1 {
+			return "card:cancel"
+		}
+		if len(resp) >= 8 {
+			cnt := int(binary.LittleEndian.Uint32(resp[4:8]))
+			tokens := make([]string, 0, cnt)
+			for i := 0; i < cnt && 8+4*(i+1) <= len(resp); i++ {
+				idx := int(binary.LittleEndian.Uint32(resp[8+4*i : 12+4*i]))
+				if idx < 0 || idx >= len(pr.Cards) {
+					continue
+				}
+				item := pr.Cards[idx]
+				seq := uint32(0)
+				if (uint32(item.Loc.Location) & protocol.LocationOnField) != 0 {
+					seq = item.Loc.Sequence
+				}
+				tokens = append(tokens, fmt.Sprintf("%d@%d:%d:%d", item.Code, item.Loc.Controller&0x1, item.Loc.Location, seq))
+			}
+			sort.Strings(tokens)
+			return "card:" + strings.Join(tokens, ",")
+		}
+
+	case *protocol.SelectTributePrompt:
+		if len(resp) == 4 && int32(binary.LittleEndian.Uint32(resp[:4])) == -1 {
+			return "tribute:cancel"
+		}
+		if len(resp) >= 8 {
+			cnt := int(binary.LittleEndian.Uint32(resp[4:8]))
+			tokens := make([]string, 0, cnt)
+			for i := 0; i < cnt && 8+4*(i+1) <= len(resp); i++ {
+				idx := int(binary.LittleEndian.Uint32(resp[8+4*i : 12+4*i]))
+				if idx < 0 || idx >= len(pr.Cards) {
+					continue
+				}
+				item := pr.Cards[idx]
+				tokens = append(tokens, fmt.Sprintf("%d@%d:%d:%d", item.Code, item.Controller&0x1, item.Location, item.Sequence))
+			}
+			sort.Strings(tokens)
+			return "tribute:" + strings.Join(tokens, ",")
+		}
+
+	case *protocol.SelectSumPrompt:
+		if len(resp) >= 8 {
+			cnt := int(binary.LittleEndian.Uint32(resp[4:8]))
+			tokens := make([]string, 0, cnt)
+			for i := 0; i < cnt && 8+4*(i+1) <= len(resp); i++ {
+				idx := int(binary.LittleEndian.Uint32(resp[8+4*i : 12+4*i]))
+				if idx < 0 || idx >= len(pr.SelectCards) {
+					continue
+				}
+				item := pr.SelectCards[idx]
+				tokens = append(tokens, fmt.Sprintf("%d@%d:%d", item.Code, item.Loc.Controller&0x1, item.Loc.Location))
+			}
+			sort.Strings(tokens)
+			return "sum:" + strings.Join(tokens, ",")
+		}
+
+	case *protocol.SelectUnselectCardPrompt:
+		if len(resp) == 4 && int32(binary.LittleEndian.Uint32(resp[:4])) == -1 {
+			if pr.Finishable {
+				return "unselect:finish"
+			}
+			return "unselect:cancel"
+		}
+		if len(resp) >= 8 {
+			idx := int(int32(binary.LittleEndian.Uint32(resp[4:8])))
+			if idx >= 0 && idx < len(pr.SelectCards) {
+				item := pr.SelectCards[idx]
+				return fmt.Sprintf("unselect:sel:%d@%d:%d", item.Code, item.Loc.Controller&0x1, item.Loc.Location)
+			}
+			uIdx := idx - len(pr.SelectCards)
+			if uIdx >= 0 && uIdx < len(pr.UnselectCards) {
+				item := pr.UnselectCards[uIdx]
+				return fmt.Sprintf("unselect:unsel:%d@%d:%d", item.Code, item.Loc.Controller&0x1, item.Loc.Location)
+			}
+		}
+
+	case *protocol.SelectPositionPrompt:
+		if len(resp) >= 4 {
+			return fmt.Sprintf("pos:%d", binary.LittleEndian.Uint32(resp[:4]))
+		}
+
+	case *protocol.SelectEffectYNPrompt:
+		if len(resp) >= 4 {
+			return fmt.Sprintf("effyn:%d:%d", pr.Code, int32(binary.LittleEndian.Uint32(resp[:4])))
+		}
+
+	case *protocol.SelectYesNoPrompt:
+		if len(resp) >= 4 {
+			return fmt.Sprintf("yn:%d", int32(binary.LittleEndian.Uint32(resp[:4])))
+		}
+
+	case *protocol.SelectOptionPrompt:
+		if len(resp) >= 4 {
+			idx := int(int32(binary.LittleEndian.Uint32(resp[:4])))
+			if idx >= 0 && idx < len(pr.Options) {
+				return fmt.Sprintf("opt:%d", pr.Options[idx])
+			}
+			return fmt.Sprintf("optidx:%d", idx)
+		}
+	}
+
+	return fmt.Sprintf("raw:%d:%x", p.MsgType(), resp)
+}
+
+func treeStats(root *mctsNode) (maxVisitedDepth int, totalNodes int, nonZeroInFlight int) {
+	if root == nil {
+		return 0, 0, 0
+	}
+	var walk func(n *mctsNode, depth int)
+	walk = func(n *mctsNode, depth int) {
+		totalNodes++
+		if n.inFlight != 0 {
+			nonZeroInFlight++
+		}
+		if n.visits > 0 && depth > maxVisitedDepth {
+			maxVisitedDepth = depth
+		}
+		for _, ch := range n.children {
+			walk(ch, depth+1)
+		}
+	}
+	walk(root, 0)
+	return maxVisitedDepth, totalNodes, nonZeroInFlight
 }
 
 func extractLastPrompt(messages []byte) (protocol.Prompt, bool) {
@@ -579,7 +1068,7 @@ func (e *Engine) buildShadowStateConfig(
 	rng *rand.Rand,
 ) ocgcore.StateConfig {
 	flags := protocol.DuelModeMR5
-	if st.Turn > 1 || canBP {
+	if canBP {
 		flags |= protocol.DuelAttackFirstTurn
 	}
 
@@ -965,36 +1454,7 @@ func softmaxPriors(cands []scoredAction) []float64 {
 	return priors
 }
 
-func selectArmPUCT(stats []armStat, priors []float64, total int, c float64) int {
-	// Visit every candidate at least once first (using attempts so unmatchable shadow arms don't starve search).
-	for i := range stats {
-		if stats[i].attempts == 0 {
-			return i
-		}
-	}
-	sqrtN := math.Sqrt(float64(total + 1))
-	bestIdx := -1
-	bestU := math.Inf(-1)
-	for i := range stats {
-		if stats[i].visits == 0 && stats[i].failures >= 2 {
-			continue
-		}
-		q := 0.0
-		if stats[i].visits > 0 {
-			q = stats[i].sumVal / float64(stats[i].visits)
-		}
-		// Scale Q smoothly into [-1, 1] via tanh so exploration term stays balanced across board scores
-		qNorm := math.Tanh(q / 25.0)
-		u := qNorm + c*priors[i]*sqrtN/float64(1+stats[i].visits)
-		if u > bestU {
-			bestU = u
-			bestIdx = i
-		}
-	}
-	return bestIdx
-}
-
 // String summary helper for logging.
 func (r SearchResult) String() string {
-	return fmt.Sprintf("sims=%d score=%.2f elapsed=%s", r.Simulations, r.Score, r.Elapsed.Round(time.Millisecond))
+	return fmt.Sprintf("sims=%d depth=%d score=%.2f elapsed=%s", r.Simulations, r.MaxDepth, r.Score, r.Elapsed.Round(time.Millisecond))
 }

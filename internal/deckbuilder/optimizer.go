@@ -21,6 +21,7 @@ type OptConfig struct {
 	Generations          int      // defaults to 35
 	SimHands             int      // if > 0 and pool != nil, evaluates top finalists with headless Turn-1 sim
 	SimFinalists         int      // defaults to 6 (used when SimHands > 0 && pool != nil)
+	OppHandTrapRate      float64  // optional opponent hand-trap rate passed to SimulateTurn1 (0.0..1.0)
 	AllowSynergySwaps    bool     // expand candidate pool with synergy-backed Main Deck cards
 	MaxSynergyCandidates int      // defaults to 12 when AllowSynergySwaps is true
 	Seed                 uint64
@@ -64,9 +65,15 @@ func EvaluateDeckFitness(rep DeckReport) float64 {
 	score += g2.AtLeast1Starter * 12.0
 	score += rep.SynergyDensity * 15.0
 
-	// Penalize bricks and overly bloated decks (>40 cards reduce draw consistency unless justified)
+	// Penalize bricks, HOPT duplicate hands, extra Garnet copies, and bloated decks (>40 cards)
 	score -= g1.BrickHand * 45.0
 	score -= g1.AtLeast2HandTraps * 6.0 // slight penalty for flooding too many handtraps at expense of engine
+	score -= g1.DuplicateHOPTRate * 10.0
+	for _, g := range rep.Garnets {
+		if g.Copies > 1 {
+			score -= float64(g.Copies-1) * 4.5
+		}
+	}
 	if rep.MainSize > 40 {
 		score -= float64(rep.MainSize-40) * 0.45
 	}
@@ -193,10 +200,16 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 	numUnique := len(uniqueCards)
 
 	maxCaps := make([]int, numUnique)
+	gaMaxCaps := make([]int, numUnique)
+	garnetSet := make(map[uint32]bool, len(beforeRep.Garnets))
+	for _, g := range beforeRep.Garnets {
+		garnetSet[g.Code] = true
+	}
 	aliasKeys := make([]uint32, numUnique)
 	aliasGroups := make(map[uint32][]int)
 	for i, code := range uniqueCards {
 		maxCaps[i] = cardMaxCap(code)
+		gaMaxCaps[i] = maxCaps[i]
 		key := code
 		if cd := lookup.Get(code); cd != nil {
 			key = cardAliasKey(cd)
@@ -210,6 +223,24 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 	targetSize := cfg.TargetMainSize
 	if targetSize > maxPossible {
 		targetSize = maxPossible
+	}
+
+	// Soft-cap detected Garnets to 1x during the analytical GA so the GA avoids bumping Garnets
+	// above 1x unless Turn-1 simulation proves 2x is better (only when enough non-garnet pool exists).
+	if len(garnetSet) > 0 {
+		nonGarnetCap := maxPossible
+		for i, code := range uniqueCards {
+			if garnetSet[code] && gaMaxCaps[i] > 1 {
+				nonGarnetCap -= (gaMaxCaps[i] - 1)
+			}
+		}
+		if nonGarnetCap >= targetSize {
+			for i, code := range uniqueCards {
+				if garnetSet[code] && gaMaxCaps[i] > 1 {
+					gaMaxCaps[i] = 1
+				}
+			}
+		}
 	}
 
 	// Repair Extra & Side copies if a banlist is active
@@ -268,7 +299,7 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 	}
 
 	canIncrement := func(g []int, idx int) bool {
-		if maxCaps[idx] <= 0 || g[idx] >= maxCaps[idx] {
+		if gaMaxCaps[idx] <= 0 || g[idx] >= gaMaxCaps[idx] {
 			return false
 		}
 		key := aliasKeys[idx]
@@ -499,7 +530,12 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 				5.0*sim.AvgDeadCards
 		}
 
-		sBefore, err := SimulateTurn1(ctx, base, pool, lookup, Turn1Config{Hands: cfg.SimHands, Seed: cfg.Seed})
+		simCfg := Turn1Config{
+			Hands:           cfg.SimHands,
+			Seed:            cfg.Seed,
+			OppHandTrapRate: cfg.OppHandTrapRate,
+		}
+		sBefore, err := SimulateTurn1(ctx, base, pool, lookup, simCfg)
 		if err != nil {
 			return OptResult{}, err
 		}
@@ -544,7 +580,7 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 				sim = sBefore
 			} else {
 				var serr error
-				sim, serr = SimulateTurn1(ctx, dk, pool, lookup, Turn1Config{Hands: cfg.SimHands, Seed: cfg.Seed})
+				sim, serr = SimulateTurn1(ctx, dk, pool, lookup, simCfg)
 				if serr != nil {
 					return OptResult{}, serr
 				}
@@ -593,7 +629,7 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 				polDeck := genomeToDeck(polG)
 				polRep := AnalyzeDeck(polDeck, lookup)
 				polAnalytical := EvaluateDeckFitness(polRep)
-				polSim, serr := SimulateTurn1(ctx, polDeck, pool, lookup, Turn1Config{Hands: cfg.SimHands, Seed: cfg.Seed})
+				polSim, serr := SimulateTurn1(ctx, polDeck, pool, lookup, simCfg)
 				if serr != nil {
 					return OptResult{}, serr
 				}

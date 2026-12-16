@@ -17,9 +17,10 @@ import (
 
 // Turn1Config controls headless Turn-1 test-hand simulations.
 type Turn1Config struct {
-	Hands        int
-	Seed         uint64
-	MaxDecisions int
+	Hands           int
+	Seed            uint64
+	MaxDecisions    int
+	OppHandTrapRate float64 // Probability [0..1] that the passive opponent opens 1-2 standard hand traps (0 = pure goldfish)
 }
 
 // DeadCardStat reports how often a card remained unused in hand at the end of Turn 1.
@@ -33,30 +34,35 @@ type DeadCardStat struct {
 
 // HandSample summarizes one simulated opening 5-card Turn-1 test hand.
 type HandSample struct {
-	HandCodes     []uint32 `json:"hand_codes"`
-	HandNames     []string `json:"hand_names"`
-	DeadHandCodes []uint32 `json:"dead_hand_codes,omitempty"`
-	ActionsTaken  int      `json:"actions_taken"`
-	EndMonsters   int      `json:"end_monsters"`
-	EndBackrow    int      `json:"end_backrow"`
-	Disruptions   int      `json:"disruptions"`
-	Bosses        int      `json:"bosses"`
-	EndBoardScore float64  `json:"end_board_score"`
-	Playable      bool     `json:"playable"`
+	HandCodes       []uint32 `json:"hand_codes"`
+	HandNames       []string `json:"hand_names"`
+	DeadHandCodes   []uint32 `json:"dead_hand_codes,omitempty"`
+	ActionsTaken    int      `json:"actions_taken"`
+	EndMonsters     int      `json:"end_monsters"`
+	EndBackrow      int      `json:"end_backrow"`
+	Disruptions     int      `json:"disruptions"`
+	Bosses          int      `json:"bosses"`
+	EndBoardScore   float64  `json:"end_board_score"`
+	Playable        bool     `json:"playable"`
+	OppDisrupted    bool     `json:"opp_disrupted,omitempty"`
+	PlayedThroughHT bool     `json:"played_through_ht,omitempty"`
 }
 
 // Turn1Report aggregates headless Turn-1 simulation statistics across N hands.
 type Turn1Report struct {
-	HandsSimulated int            `json:"hands_simulated"`
-	PlayableRate   float64        `json:"playable_rate"`
-	AvgBoardScore  float64        `json:"avg_board_score"`
-	AvgMonsters    float64        `json:"avg_monsters"`
-	AvgBackrow     float64        `json:"avg_backrow"`
-	AvgDisruptions float64        `json:"avg_disruptions"`
-	AvgBossSummons float64        `json:"avg_boss_summons"`
-	AvgDeadCards   float64        `json:"avg_dead_cards"`
-	TopDeadCards   []DeadCardStat `json:"top_dead_cards,omitempty"`
-	SampleHands    []HandSample   `json:"sample_hands"`
+	HandsSimulated    int            `json:"hands_simulated"`
+	PlayableRate      float64        `json:"playable_rate"`
+	AvgBoardScore     float64        `json:"avg_board_score"`
+	AvgMonsters       float64        `json:"avg_monsters"`
+	AvgBackrow        float64        `json:"avg_backrow"`
+	AvgDisruptions    float64        `json:"avg_disruptions"`
+	AvgBossSummons    float64        `json:"avg_boss_summons"`
+	AvgDeadCards      float64        `json:"avg_dead_cards"`
+	OppHandTrapRate   float64        `json:"opp_handtrap_rate,omitempty"`
+	HandsDisrupted    int            `json:"hands_disrupted,omitempty"`
+	PlayThroughHTRate float64        `json:"play_through_ht_rate,omitempty"`
+	TopDeadCards      []DeadCardStat `json:"top_dead_cards,omitempty"`
+	SampleHands       []HandSample   `json:"sample_hands"`
 }
 
 func isBrickCard(cd *carddb.CardRecord) bool {
@@ -91,11 +97,24 @@ func SimulateTurn1(ctx context.Context, d *Deck, pool *ocgcore.WorkerPool, looku
 		cfg.Seed = 0x1337c0de
 	}
 
+	oppHTRate := cfg.OppHandTrapRate
+	if oppHTRate < 0 {
+		oppHTRate = 0
+	}
+	if oppHTRate > 1 {
+		oppHTRate = 1
+	}
+
 	// Passive vanilla opponent deck so Turn-1 combos resolve without opponent chain delays.
 	oppDeck := make([]uint32, 40)
 	for i := range oppDeck {
 		oppDeck[i] = 89631139 // Blue-Eyes White Dragon (vanilla Lv8, zero Turn-0 handtraps)
 	}
+	// Disruption-enabled opponent deck: opens Ash Blossom (14558127) + Infinite Impermanence (10045474) in top 5.
+	oppHTDeck := make([]uint32, 40)
+	copy(oppHTDeck, oppDeck)
+	oppHTDeck[0] = 14558127 // Ash Blossom & Joyous Spring
+	oppHTDeck[1] = 10045474 // Infinite Impermanence
 
 	var decl []protocol.DeclarableCard
 	if lookup != nil {
@@ -128,13 +147,20 @@ func SimulateTurn1(ctx context.Context, d *Deck, pool *ocgcore.WorkerPool, looku
 			}
 		}
 
+		hasOppHT := oppHTRate > 0 && rng.Float64() < oppHTRate
+		p1Deck := oppDeck
+		if hasOppHT {
+			p1Deck = oppHTDeck
+		}
+		oppDisruptionsUsed := 0
+
 		dCfg := ocgcore.DuelConfig{
 			Seed:      [4]uint64{seedVal ^ 1, seedVal ^ 2, seedVal ^ 3, seedVal ^ 4},
 			Flags:     protocol.DuelModeMR5,
 			LP:        [2]uint32{8000, 8000},
 			StartHand: [2]uint32{5, 5},
 			DrawCount: [2]uint32{1, 1},
-			MainDeck:  [2][]uint32{mainCopy, oppDeck},
+			MainDeck:  [2][]uint32{mainCopy, p1Deck},
 			ExtraDeck: [2][]uint32{d.Extra, nil},
 		}
 
@@ -188,8 +214,41 @@ func SimulateTurn1(ctx context.Context, d *Deck, pool *ocgcore.WorkerPool, looku
 
 			var choice []byte
 			if pr.Player() == 1 {
-				// Opponent always passes
-				choice = resps[len(resps)-1]
+				if hasOppHT {
+					if chainPr, isChain := pr.(*protocol.SelectChainPrompt); isChain {
+						if oppDisruptionsUsed == 0 {
+							best := math.Inf(-1)
+							for _, r := range resps {
+								sc := search.ScorePromptAction(pr, r, bs, lookup)
+								if sc > best {
+									best = sc
+									choice = r
+								}
+							}
+							if len(choice) >= 4 && int32(binary.LittleEndian.Uint32(choice[:4])) >= 0 {
+								oppDisruptionsUsed++
+								sample.OppDisrupted = true
+							}
+						} else if !chainPr.Forced {
+							choice = protocol.EncodeI32Response(-1)
+						} else {
+							choice = resps[len(resps)-1]
+						}
+					} else {
+						// Resolve follow-up prompts (e.g. Infinite Impermanence targeting) smartly.
+						best := math.Inf(-1)
+						for _, r := range resps {
+							sc := search.ScorePromptAction(pr, r, bs, lookup)
+							if sc > best {
+								best = sc
+								choice = r
+							}
+						}
+					}
+				} else {
+					// Pure goldfish: opponent always passes.
+					choice = resps[len(resps)-1]
+				}
 			} else {
 				best := math.Inf(-1)
 				for _, r := range resps {
@@ -261,6 +320,9 @@ func SimulateTurn1(ctx context.Context, d *Deck, pool *ocgcore.WorkerPool, looku
 
 		sample.EndBoardScore = search.ScoreBoard(bs, 0, lookup)
 		sample.Playable = sample.ActionsTaken > 0 && (sample.EndMonsters > 0 || sample.EndBackrow > 0)
+		if sample.OppDisrupted {
+			sample.PlayedThroughHT = sample.EndMonsters > 0 || sample.Disruptions > 0
+		}
 
 		mu.Lock()
 		results[idx] = sample
@@ -277,6 +339,7 @@ func SimulateTurn1(ctx context.Context, d *Deck, pool *ocgcore.WorkerPool, looku
 		return rep, nil
 	}
 	var sumScore, sumMon, sumBack, sumDis, sumBoss, sumPlay, sumDead float64
+	var disruptedHands, playedThroughHands int
 	deadHandsByCode := make(map[uint32]int)
 	for i := 0; i < completed; i++ {
 		r := results[i]
@@ -288,6 +351,12 @@ func SimulateTurn1(ctx context.Context, d *Deck, pool *ocgcore.WorkerPool, looku
 		sumDead += float64(len(r.DeadHandCodes))
 		if r.Playable {
 			sumPlay++
+		}
+		if r.OppDisrupted {
+			disruptedHands++
+			if r.PlayedThroughHT {
+				playedThroughHands++
+			}
 		}
 		if len(r.DeadHandCodes) > 0 {
 			seen := make(map[uint32]bool, len(r.DeadHandCodes))
@@ -307,6 +376,11 @@ func SimulateTurn1(ctx context.Context, d *Deck, pool *ocgcore.WorkerPool, looku
 	rep.AvgDisruptions = sumDis / fN
 	rep.AvgBossSummons = sumBoss / fN
 	rep.AvgDeadCards = sumDead / fN
+	rep.OppHandTrapRate = oppHTRate
+	rep.HandsDisrupted = disruptedHands
+	if disruptedHands > 0 {
+		rep.PlayThroughHTRate = float64(playedThroughHands) / float64(disruptedHands)
+	}
 
 	if len(deadHandsByCode) > 0 {
 		stats := make([]DeadCardStat, 0, len(deadHandsByCode))

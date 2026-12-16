@@ -23,6 +23,7 @@ type AutoBuildConfig struct {
 	Optimize        bool     // Run banlist-aware GA ratio optimization after assembly
 	Generations     int      // GA generations when Optimize is true (default 30)
 	SimHands        int      // Optional headless Turn-1 simulation hands (0 to skip)
+	OppHandTrapRate float64  // Optional opponent hand-trap disruption rate (0.0..1.0)
 	Seed            uint64   // Deterministic seed
 }
 
@@ -223,18 +224,21 @@ func AutoBuildDeck(
 		}
 	}
 
-	// Optional banlist-aware GA + hill-climbing ratio optimization
+	// Optional banlist-aware GA + hill-climbing ratio optimization (with synergy swaps & two-stage Turn-1 sim)
 	var optRes *OptResult
 	if cfg.Optimize {
 		gens := cfg.Generations
 		if gens < 5 {
 			gens = 30
 		}
-		res, err := OptimizeRatios(ctx, deck, nil, lookup, OptConfig{
-			TargetMainSize: targetMain,
-			Generations:    gens,
-			Seed:           cfg.Seed,
-			Banlist:        bl,
+		res, err := OptimizeRatios(ctx, deck, pool, lookup, OptConfig{
+			TargetMainSize:    targetMain,
+			Generations:       gens,
+			SimHands:          cfg.SimHands,
+			OppHandTrapRate:   cfg.OppHandTrapRate,
+			AllowSynergySwaps: true,
+			Seed:              cfg.Seed,
+			Banlist:           bl,
 		})
 		if err != nil {
 			return AutoBuildResult{}, err
@@ -249,10 +253,14 @@ func AutoBuildDeck(
 	rep := AnalyzeDeck(deck, lookup)
 
 	var simRep *Turn1Report
-	if cfg.SimHands > 0 && pool != nil {
+	if optRes != nil && optRes.AfterSim != nil {
+		// Reuse OptimizeRatios's Turn-1 simulation instead of running SimulateTurn1 twice.
+		simRep = optRes.AfterSim
+	} else if cfg.SimHands > 0 && pool != nil {
 		s, err := SimulateTurn1(ctx, deck, pool, lookup, Turn1Config{
-			Hands: cfg.SimHands,
-			Seed:  cfg.Seed,
+			Hands:           cfg.SimHands,
+			Seed:            cfg.Seed,
+			OppHandTrapRate: cfg.OppHandTrapRate,
 		})
 		if err != nil {
 			return AutoBuildResult{}, err
@@ -432,9 +440,20 @@ func buildFromCatalogEntry(
 		}
 	}
 	if len(deck.Extra) < targetExtra {
+		ac := buildMainDeckAuditContext(deck.Main, lookup)
 		for _, code := range formatExtraStaples(bl) {
 			if len(deck.Extra) >= targetExtra {
 				break
+			}
+			cd := lookup.Get(code)
+			if cd == nil {
+				continue
+			}
+			if ok, _ := canSummonExtraCard(cd, &ac, deck.Extra, lookup); !ok {
+				continue
+			}
+			if ac.lockExtraCount >= 3 && !ac.sharesArchetypeOrSynergy(cd, lookup) {
+				continue
 			}
 			addCard(&deck.Extra, targetExtra, code, 1, false)
 		}
@@ -690,9 +709,20 @@ func buildFromDynamicArchetype(
 		}
 		add(&deck.Extra, targetExtra, sc.code, sc.want)
 	}
+	ac := buildMainDeckAuditContext(deck.Main, lookup)
 	for _, code := range formatExtraStaples(bl) {
 		if len(deck.Extra) >= targetExtra {
 			break
+		}
+		cd := lookup.Get(code)
+		if cd == nil {
+			continue
+		}
+		if ok, _ := canSummonExtraCard(cd, &ac, deck.Extra, lookup); !ok {
+			continue
+		}
+		if ac.lockExtraCount >= 3 && !ac.sharesArchetypeOrSynergy(cd, lookup) {
+			continue
 		}
 		add(&deck.Extra, targetExtra, code, 1)
 	}

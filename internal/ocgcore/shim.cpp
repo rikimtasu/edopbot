@@ -432,6 +432,123 @@ ShimDuel* shim_duel_create(const ShimEnv* env, const ShimDuelConfig* cfg) {
     return d;
 }
 
+ShimDuel* shim_duel_create_from_state(const ShimEnv* env, const ShimStateConfig* cfg) {
+    if (!env || !cfg || !env->last_error.empty()) {
+        return nullptr;
+    }
+
+    auto* d = new (std::nothrow) ShimDuel();
+    if (!d) {
+        return nullptr;
+    }
+    d->env = env;
+    d->msg_buf.reserve(4096);
+
+    OCG_DuelOptions opts{};
+    for (int i = 0; i < 4; ++i) {
+        opts.seed[i] = cfg->seed[i];
+    }
+    splitmix_seed(opts.seed);
+
+    opts.flags = cfg->flags != 0 ? cfg->flags : static_cast<uint64_t>(DUEL_MODE_MR5);
+    // startingDrawCount = 0 so OCG_StartDuel does not alter reconstructed hands.
+    // drawCountPerTurn = 1 so Turn 2+ draws normally (DUEL_MODE_MR5 skips Turn 1 draw).
+    opts.team1.startingLP = cfg->lp[0] != 0 ? cfg->lp[0] : 8000u;
+    opts.team1.startingDrawCount = 0u;
+    opts.team1.drawCountPerTurn = 1u;
+
+    opts.team2.startingLP = cfg->lp[1] != 0 ? cfg->lp[1] : 8000u;
+    opts.team2.startingDrawCount = 0u;
+    opts.team2.drawCountPerTurn = 1u;
+
+    opts.cardReader = shim_card_reader;
+    opts.payload1 = const_cast<ShimEnv*>(env);
+    opts.scriptReader = shim_script_reader;
+    opts.payload2 = const_cast<ShimEnv*>(env);
+    opts.logHandler = shim_log_handler;
+    opts.payload3 = d;
+    opts.cardReaderDone = nullptr;
+    opts.payload4 = nullptr;
+    opts.enableUnsafeLibraries = 0;
+
+    OCG_Duel raw = nullptr;
+    const int rc = OCG_CreateDuel(&raw, &opts);
+    if (rc != OCG_DUEL_CREATION_SUCCESS || !raw) {
+        delete d;
+        return nullptr;
+    }
+    d->handle = raw;
+
+    // Bootstrap global EDOPro Lua scripts before inserting cards.
+    if (!shim_script_reader(const_cast<ShimEnv*>(env), raw, "constant.lua") ||
+        !shim_script_reader(const_cast<ShimEnv*>(env), raw, "utility.lua")) {
+        OCG_DestroyDuel(raw);
+        delete d;
+        return nullptr;
+    }
+
+    if (cfg->cards && cfg->card_count > 0) {
+        // 1. Insert LOCATION_DECK and LOCATION_EXTRA in reverse order so index 0 is top of deck.
+        for (int64_t i = static_cast<int64_t>(cfg->card_count) - 1; i >= 0; --i) {
+            const ShimPlacedCard& pc = cfg->cards[i];
+            if (pc.code == 0 || env->cards.find(pc.code) == env->cards.end()) {
+                continue;
+            }
+            if (pc.loc != LOCATION_DECK && pc.loc != LOCATION_EXTRA) {
+                continue;
+            }
+            OCG_NewCardInfo info{};
+            info.team = pc.owner & 0x1u;
+            info.duelist = 0;
+            info.code = pc.code;
+            info.con = pc.con & 0x1u;
+            info.loc = pc.loc;
+            info.seq = 0;
+            info.pos = pc.pos != 0 ? pc.pos : POS_FACEDOWN_DEFENSE;
+            OCG_DuelNewCard(raw, &info);
+        }
+
+        // 2. Insert MZone, SZone, Hand, Grave, Removed in forward order with exact coordinates.
+        for (uint32_t i = 0; i < cfg->card_count; ++i) {
+            const ShimPlacedCard& pc = cfg->cards[i];
+            if (pc.code == 0 || env->cards.find(pc.code) == env->cards.end()) {
+                continue;
+            }
+            if (pc.loc == LOCATION_DECK || pc.loc == LOCATION_EXTRA) {
+                continue;
+            }
+            if (pc.loc == LOCATION_MZONE && pc.seq >= 7) {
+                continue;
+            }
+            if (pc.loc == LOCATION_SZONE && pc.seq >= 8) {
+                continue;
+            }
+            uint32_t pos = pc.pos;
+            if (pos == 0) {
+                if (pc.loc == LOCATION_MZONE) {
+                    pos = POS_FACEUP_ATTACK;
+                } else if (pc.loc == LOCATION_HAND) {
+                    pos = POS_FACEDOWN;
+                } else {
+                    pos = POS_FACEUP;
+                }
+            }
+            OCG_NewCardInfo info{};
+            info.team = pc.owner & 0x1u;
+            info.duelist = 0;
+            info.code = pc.code;
+            info.con = pc.con & 0x1u;
+            info.loc = pc.loc;
+            info.seq = pc.seq;
+            info.pos = pos;
+            OCG_DuelNewCard(raw, &info);
+        }
+    }
+
+    OCG_StartDuel(raw);
+    return d;
+}
+
 void shim_duel_destroy(ShimDuel* duel) {
     if (!duel) {
         return;

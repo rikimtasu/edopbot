@@ -5,19 +5,26 @@ import (
 	"math"
 	"math/rand"
 	"sort"
+	"strconv"
+	"strings"
 
+	"edopbot/internal/carddb"
 	"edopbot/internal/ocgcore"
+	"edopbot/internal/protocol"
 	"edopbot/internal/search"
 )
 
 // OptConfig controls the seeded GA + Hill-Climbing ratio optimizer.
 type OptConfig struct {
-	TargetMainSize int      // defaults to 40 (clamped to [40, 60])
-	PopulationSize int      // defaults to 40
-	Generations    int      // defaults to 35
-	SimHands       int      // if > 0 and pool != nil, evaluates top candidates with headless Turn-1 sim
-	Seed           uint64
-	Banlist        *Banlist // optional TCG/OCG banlist enforced during optimization
+	TargetMainSize       int      // defaults to 40 (clamped to [40, 60])
+	PopulationSize       int      // defaults to 40
+	Generations          int      // defaults to 35
+	SimHands             int      // if > 0 and pool != nil, evaluates top finalists with headless Turn-1 sim
+	SimFinalists         int      // defaults to 6 (used when SimHands > 0 && pool != nil)
+	AllowSynergySwaps    bool     // expand candidate pool with synergy-backed Main Deck cards
+	MaxSynergyCandidates int      // defaults to 12 when AllowSynergySwaps is true
+	Seed                 uint64
+	Banlist              *Banlist // optional TCG/OCG/MD banlist enforced during optimization
 }
 
 // RatioDiff records one card copy-count change from Base to Optimized.
@@ -81,11 +88,19 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 	if cfg.Generations < 5 {
 		cfg.Generations = 35
 	}
+	if cfg.MaxSynergyCandidates <= 0 {
+		cfg.MaxSynergyCandidates = 12
+	}
+	if cfg.SimFinalists <= 0 {
+		cfg.SimFinalists = 6
+	}
 	if cfg.Seed == 0 {
 		cfg.Seed = 0x2026ed0b
 	}
 
 	rng := rand.New(rand.NewSource(int64(cfg.Seed)))
+	beforeRep := AnalyzeDeck(base, lookup)
+	beforeFit := EvaluateDeckFitness(beforeRep)
 
 	// Extract unique card pool + initial counts from base.Main, respecting Banlist limits.
 	baseCounts := make(map[uint32]int)
@@ -155,6 +170,18 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 				break
 			}
 			if seenUnique[code] || cardMaxCap(code) == 0 {
+				continue
+			}
+			seenUnique[code] = true
+			uniqueCards = append(uniqueCards, code)
+		}
+	}
+
+	// Expand uniqueCards with top synergy-backed Main Deck candidates (baseCounts[code] == 0).
+	if cfg.AllowSynergySwaps && lookup != nil {
+		synCands := selectSynergyCandidates(base, beforeRep, seenUnique, cardMaxCap, lookup, cfg.MaxSynergyCandidates)
+		for _, code := range synCands {
+			if seenUnique[code] {
 				continue
 			}
 			seenUnique[code] = true
@@ -338,8 +365,6 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 		initG[i] = c
 	}
 
-	beforeRep := AnalyzeDeck(base, lookup)
-	beforeFit := EvaluateDeckFitness(beforeRep)
 	baseIllegal := cfg.Banlist != nil && cfg.Banlist.Format != FormatNone && len(ValidateWithBanlist(base, lookup, cfg.Banlist)) > 0
 
 	// Initialize population: exact base genome (repaired to banlist) + mutated variants
@@ -455,18 +480,159 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 		}
 	}
 
-	// Never regress below the starting base deck if base was already legal & optimal
-	var afterDeck *Deck
-	var afterRep DeckReport
-	var afterFit float64
-	if bestFit >= beforeFit || baseIllegal {
-		afterDeck = genomeToDeck(bestG)
-		afterRep = AnalyzeDeck(afterDeck, lookup)
-		afterFit = bestFit
+	// Stage 2: Two-stage evaluation with headless Turn-1 simulation when SimHands > 0 && pool != nil.
+	var (
+		afterDeck     *Deck
+		afterRep      DeckReport
+		afterFit      float64
+		outBeforeFit  = beforeFit
+		beforeSimPtr  *Turn1Report
+		afterSimPtr   *Turn1Report
+	)
+
+	if cfg.SimHands > 0 && pool != nil {
+		combinedTrueFitness := func(analyticalFit float64, sim Turn1Report) float64 {
+			return analyticalFit +
+				20.0*sim.PlayableRate +
+				2.0*sim.AvgBoardScore +
+				4.5*sim.AvgDisruptions -
+				5.0*sim.AvgDeadCards
+		}
+
+		sBefore, err := SimulateTurn1(ctx, base, pool, lookup, Turn1Config{Hands: cfg.SimHands, Seed: cfg.Seed})
+		if err != nil {
+			return OptResult{}, err
+		}
+		beforeSimPtr = &sBefore
+		beforeTrueFit := combinedTrueFitness(beforeFit, sBefore)
+		outBeforeFit = beforeTrueFit
+
+		// Collect up to cfg.SimFinalists unique top genomes (always including hill-climber bestG and repaired base g0).
+		finalists := make([]indiv, 0, cfg.SimFinalists)
+		seenG := make(map[string]bool, cfg.SimFinalists)
+		addFinalist := func(g []int, fit float64) {
+			if len(finalists) >= cfg.SimFinalists {
+				return
+			}
+			k := genomeKey(g)
+			if seenG[k] {
+				return
+			}
+			seenG[k] = true
+			finalists = append(finalists, indiv{g: append([]int(nil), g...), fit: fit})
+		}
+		addFinalist(bestG, bestFit)
+		addFinalist(g0, evalGenome(g0))
+		for _, ind := range pop {
+			if len(finalists) >= cfg.SimFinalists {
+				break
+			}
+			addFinalist(ind.g, ind.fit)
+		}
+
+		var (
+			bestFinalG       []int
+			bestFinalDeck    *Deck
+			bestFinalRep     DeckReport
+			bestFinalSim     Turn1Report
+			bestFinalTrueFit = math.Inf(-1)
+		)
+		for _, fin := range finalists {
+			dk := genomeToDeck(fin.g)
+			var sim Turn1Report
+			if sameCardMultiset(base.Main, dk.Main) && sameCardMultiset(base.Extra, dk.Extra) {
+				sim = sBefore
+			} else {
+				var serr error
+				sim, serr = SimulateTurn1(ctx, dk, pool, lookup, Turn1Config{Hands: cfg.SimHands, Seed: cfg.Seed})
+				if serr != nil {
+					return OptResult{}, serr
+				}
+			}
+			tFit := combinedTrueFitness(fin.fit, sim)
+			if tFit > bestFinalTrueFit {
+				bestFinalTrueFit = tFit
+				bestFinalG = append([]int(nil), fin.g...)
+				bestFinalDeck = dk
+				bestFinalRep = AnalyzeDeck(dk, lookup)
+				bestFinalSim = sim
+			}
+		}
+
+		// Targeted dead-card polish check: if TopDeadCards[0] has DeadRate >= 0.35, test cutting 1 copy
+		// into the best legal Starter/Extender candidate on the same seed and keep only if trueFit improves.
+		if len(bestFinalSim.TopDeadCards) > 0 && bestFinalSim.TopDeadCards[0].DeadRate >= 0.35 && len(bestFinalG) == numUnique {
+			deadCode := bestFinalSim.TopDeadCards[0].Code
+			cutIdx := -1
+			for i, code := range uniqueCards {
+				if code == deadCode && bestFinalG[i] > 0 {
+					cutIdx = i
+					break
+				}
+			}
+			addIdx := -1
+			bestAddScore := math.Inf(-1)
+			for j, code := range uniqueCards {
+				if j == cutIdx || !canIncrement(bestFinalG, j) {
+					continue
+				}
+				cd := lookup.Get(code)
+				if cd == nil || (!cd.RoleMask.Has(carddb.RoleStarter) && !cd.RoleMask.Has(carddb.RoleExtender)) {
+					continue
+				}
+				sc := cd.Scores[carddb.IdxStarter]*3.0 + cd.Scores[carddb.IdxExtender]*2.0 + cd.Scores[carddb.IdxDrawPower]*1.5
+				if sc > bestAddScore {
+					bestAddScore = sc
+					addIdx = j
+				}
+			}
+			if cutIdx >= 0 && addIdx >= 0 {
+				polG := append([]int(nil), bestFinalG...)
+				polG[cutIdx]--
+				polG[addIdx]++
+				polDeck := genomeToDeck(polG)
+				polRep := AnalyzeDeck(polDeck, lookup)
+				polAnalytical := EvaluateDeckFitness(polRep)
+				polSim, serr := SimulateTurn1(ctx, polDeck, pool, lookup, Turn1Config{Hands: cfg.SimHands, Seed: cfg.Seed})
+				if serr != nil {
+					return OptResult{}, serr
+				}
+				polTrueFit := combinedTrueFitness(polAnalytical, polSim)
+				if polTrueFit > bestFinalTrueFit {
+					bestFinalG = polG
+					bestFinalDeck = polDeck
+					bestFinalRep = polRep
+					bestFinalSim = polSim
+					bestFinalTrueFit = polTrueFit
+				}
+			}
+		}
+
+		// Never regress below the starting base deck if base was already legal.
+		if bestFinalDeck != nil && (bestFinalTrueFit >= beforeTrueFit || baseIllegal) {
+			afterDeck = bestFinalDeck
+			afterRep = bestFinalRep
+			afterFit = bestFinalTrueFit
+			simCopy := bestFinalSim
+			afterSimPtr = &simCopy
+		} else {
+			afterDeck = base.Clone()
+			afterRep = beforeRep
+			afterFit = beforeTrueFit
+			simCopy := sBefore
+			afterSimPtr = &simCopy
+		}
 	} else {
-		afterDeck = base.Clone()
-		afterRep = beforeRep
-		afterFit = beforeFit
+		// Pure analytical mode (SimHands == 0 or pool == nil)
+		if bestFit >= beforeFit || baseIllegal {
+			afterDeck = genomeToDeck(bestG)
+			afterRep = AnalyzeDeck(afterDeck, lookup)
+			afterFit = bestFit
+		} else {
+			afterDeck = base.Clone()
+			afterRep = beforeRep
+			afterFit = beforeFit
+		}
 	}
 
 	res := OptResult{
@@ -474,7 +640,9 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 		AfterDeck:     afterDeck,
 		BeforeReport:  beforeRep,
 		AfterReport:   afterRep,
-		BeforeFitness: math.Round(beforeFit*100) / 100,
+		BeforeSim:     beforeSimPtr,
+		AfterSim:      afterSimPtr,
+		BeforeFitness: math.Round(outBeforeFit*100) / 100,
 		AfterFitness:  math.Round(afterFit*100) / 100,
 		History:       history,
 	}
@@ -501,19 +669,187 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 		}
 	}
 
-	// Optional headless Turn-1 simulation validation before & after
-	if cfg.SimHands > 0 && pool != nil {
-		sBefore, err := SimulateTurn1(ctx, base, pool, lookup, Turn1Config{Hands: cfg.SimHands, Seed: cfg.Seed})
-		if err != nil {
-			return OptResult{}, err
-		}
-		sAfter, err := SimulateTurn1(ctx, afterDeck, pool, lookup, Turn1Config{Hands: cfg.SimHands, Seed: cfg.Seed})
-		if err != nil {
-			return OptResult{}, err
-		}
-		res.BeforeSim = &sBefore
-		res.AfterSim = &sAfter
+	return res, nil
+}
+
+func selectSynergyCandidates(
+	base *Deck,
+	beforeRep DeckReport,
+	seenUnique map[uint32]bool,
+	cardMaxCap func(uint32) int,
+	lookup *search.CardLookup,
+	maxCands int,
+) []uint32 {
+	if lookup == nil || maxCands <= 0 {
+		return nil
 	}
 
-	return res, nil
+	baseCards := make(map[uint32]bool, len(base.Main)+len(base.Extra))
+	baseAliases := make(map[uint32]bool, len(base.Main))
+	baseSetcodes := make(map[uint16]bool)
+	for _, code := range base.Main {
+		baseCards[code] = true
+		if cd := lookup.Get(code); cd != nil {
+			baseAliases[cardAliasKey(cd)] = true
+			for _, sc := range cd.Setcodes {
+				if sc != 0 {
+					baseSetcodes[sc] = true
+				}
+			}
+		}
+	}
+	for _, code := range base.Extra {
+		baseCards[code] = true
+		if cd := lookup.Get(code); cd != nil {
+			for _, sc := range cd.Setcodes {
+				if sc != 0 {
+					baseSetcodes[sc] = true
+				}
+			}
+		}
+	}
+
+	// Precompute inbound synergy weights from base.Main and base.Extra.
+	inSyn := make(map[uint32]float64)
+	for src := range baseCards {
+		for dst, w := range lookup.SynergyAdj[src] {
+			if !baseCards[dst] {
+				inSyn[dst] += w
+			}
+		}
+	}
+
+	needStarter := beforeRep.GoingFirst5.AtLeast1Starter < 0.80
+	needHT := beforeRep.GoingFirst5.AtLeast1HandTrap < 0.70
+
+	type scoredCand struct {
+		code  uint32
+		alias uint32
+		score float64
+	}
+	var cands []scoredCand
+	for code, cd := range lookup.Cards {
+		if cd == nil || seenUnique[code] || cd.Alias != 0 {
+			continue
+		}
+		if isExtraCard(cd) || (cd.Type&protocol.TypeToken) != 0 {
+			continue
+		}
+		if cd.OT != 0 && (cd.OT&0x3) == 0 {
+			continue
+		}
+		if cardMaxCap(code) <= 0 {
+			continue
+		}
+		aliasKey := cardAliasKey(cd)
+		if baseAliases[aliasKey] {
+			continue
+		}
+		if isBrickCard(cd) && inSyn[code] < 0.99 {
+			continue
+		}
+
+		synScore := inSyn[code]
+		for dst, w := range lookup.SynergyAdj[code] {
+			if baseCards[dst] {
+				synScore += w
+			}
+		}
+
+		sharesSetcode := false
+		for _, sc := range cd.Setcodes {
+			if sc == 0 {
+				continue
+			}
+			for bsc := range baseSetcodes {
+				if carddb.MatchesSetcode(sc, bsc) || carddb.MatchesSetcode(bsc, sc) {
+					sharesSetcode = true
+					break
+				}
+			}
+			if sharesSetcode {
+				break
+			}
+		}
+
+		gapBonus := 0.0
+		fillsGap := false
+		if needStarter && cd.RoleMask.Has(carddb.RoleStarter) {
+			gapBonus += 3.5 * cd.Scores[carddb.IdxStarter]
+			fillsGap = true
+		}
+		if needHT && cd.RoleMask.Has(carddb.RoleHandTrap) {
+			gapBonus += 3.0 * cd.Scores[carddb.IdxHandTrap]
+			fillsGap = true
+		}
+		if cd.RoleMask.Has(carddb.RoleExtender) {
+			gapBonus += 1.2 * cd.Scores[carddb.IdxExtender]
+		}
+		if cd.RoleMask.Has(carddb.RoleDrawPower) {
+			gapBonus += 1.5 * cd.Scores[carddb.IdxDrawPower]
+		}
+
+		if synScore <= 0 && !sharesSetcode && !fillsGap {
+			continue
+		}
+
+		total := synScore*3.0 + gapBonus
+		if sharesSetcode {
+			total += 2.5
+		}
+		if synScore > 0 || sharesSetcode {
+			total += 1.5
+		}
+		cands = append(cands, scoredCand{code: code, alias: aliasKey, score: total})
+	}
+
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].score != cands[j].score {
+			return cands[i].score > cands[j].score
+		}
+		return cands[i].code < cands[j].code
+	})
+
+	out := make([]uint32, 0, maxCands)
+	usedAlias := make(map[uint32]bool, maxCands)
+	for _, c := range cands {
+		if usedAlias[c.alias] {
+			continue
+		}
+		usedAlias[c.alias] = true
+		out = append(out, c.code)
+		if len(out) >= maxCands {
+			break
+		}
+	}
+	return out
+}
+
+func genomeKey(g []int) string {
+	var b strings.Builder
+	b.Grow(len(g) * 2)
+	for i, v := range g {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.Itoa(v))
+	}
+	return b.String()
+}
+
+func sameCardMultiset(a, b []uint32) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	counts := make(map[uint32]int, len(a))
+	for _, c := range a {
+		counts[c]++
+	}
+	for _, c := range b {
+		counts[c]--
+		if counts[c] < 0 {
+			return false
+		}
+	}
+	return true
 }

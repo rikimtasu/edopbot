@@ -359,6 +359,7 @@
     <div class="drawer-body">
       <div id="fullOddsGrid" class="kpi-grid"></div>
       <div id="simGrid" class="kpi-grid" style="margin-top:12px"></div>
+      <div id="deadCardsBox" style="margin-top:12px"></div>
       <div id="sampleHands"></div>
     </div>
   </details>
@@ -388,6 +389,7 @@
         <label>GA Generations<input id="gens" type="number" value="35" min="5" max="200" onchange="syncSettingsMeta()"></label>
         <label>RNG Seed<input id="seed" type="number" value="42" min="1" onchange="syncSettingsMeta()"></label>
         <label class="inline" style="margin-bottom:8px"><input id="autoOpt" type="checkbox" checked onchange="syncSettingsMeta()"> GA Ratio Polish on Auto-Build</label>
+        <label class="inline" style="margin-bottom:8px"><input id="allowSynergySwaps" type="checkbox" checked onchange="syncSettingsMeta()"> Allow Synergy Swaps</label>
       </div>
       <div id="banlistInfo" style="margin-top:10px; font-size:12px; color:var(--muted)"></div>
       <div class="row" style="margin-top:12px; align-items:center">
@@ -408,7 +410,8 @@ function syncSettingsMeta() {
   const sz = $('targetSize').value || '40';
   const sim = $('simHands').value || '0';
   const opt = $('autoOpt').checked ? 'GA Polish On' : 'GA Polish Off';
-  $('settingsMeta').textContent = `Main ${sz} · ${opt} · ${sim} Sim Hands`;
+  const syn = $('allowSynergySwaps').checked ? 'Synergy Swaps On' : 'Synergy Swaps Off';
+  $('settingsMeta').textContent = `Main ${sz} · ${opt} · ${syn} · ${sim} Sim Hands`;
 }
 
 async function loadMeta(fmt) {
@@ -598,14 +601,29 @@ function renderReport(rep, sim) {
       ['Avg Monsters', sim.avg_monsters.toFixed(2), ''],
       ['Avg Backrow', sim.avg_backrow.toFixed(2), ''],
       ['Avg Disrupts', sim.avg_disruptions.toFixed(2), ''],
+      ['Avg Dead Cards', (sim.avg_dead_cards || 0).toFixed(2), (sim.avg_dead_cards || 0) <= 1.0 ? 'ok' : 'warn'],
     ].map(([k, v, cls]) => `<div class="stat"><div class="k">${k}</div><div class="v ${cls}">${v}</div></div>`).join('');
 
+    const deadList = sim.top_dead_cards || [];
+    if (deadList.length > 0) {
+      $('deadCardsBox').innerHTML =
+        `<div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:6px;text-transform:uppercase">Top Dead-in-Hand Cards (End of Turn 1)</div>` +
+        `<table><thead><tr><th>Card</th><th>Dead Hands</th><th>Dead %</th></tr></thead><tbody>` +
+        deadList.map(dc =>
+          `<tr><td>${escHtml(dc.name || dc.code)}${dc.is_brick ? ' <span class="pill" style="border-color:var(--bad);color:var(--bad)">BRICK</span>' : ''}</td><td>${dc.dead_hands} / ${sim.hands_simulated}</td><td class="${dc.dead_rate >= 0.35 ? 'bad' : 'warn'}">${pct(dc.dead_rate)}</td></tr>`
+        ).join('') +
+        `</tbody></table>`;
+    } else {
+      $('deadCardsBox').innerHTML = '';
+    }
+
     const samples = (sim.sample_hands || []).map((h, i) =>
-      `#${i + 1} [${h.playable ? 'OK' : 'BRICK'} score=${h.end_board_score.toFixed(1)} mon=${h.end_monsters} back=${h.end_backrow} dis=${h.disruptions}]: ${(h.hand_names || []).join(', ')}`
+      `#${i + 1} [${h.playable ? 'OK' : 'BRICK'} score=${h.end_board_score.toFixed(1)} mon=${h.end_monsters} back=${h.end_backrow} dis=${h.disruptions} dead=${(h.dead_hand_codes || []).length}]: ${(h.hand_names || []).join(', ')}`
     ).join('\n');
     $('sampleHands').innerHTML = samples ? `<pre>${escHtml(samples)}</pre>` : '';
   } else {
     $('simGrid').innerHTML = '<div style="font-size:12px;color:var(--muted)">Set Sim Hands &gt; 0 in Advanced Settings to run Turn-1 simulations.</div>';
+    $('deadCardsBox').innerHTML = '';
     $('sampleHands').innerHTML = '';
   }
 }
@@ -620,9 +638,11 @@ function renderDiffs(optRes, elapsed) {
   const diffs = optRes.diffs || [];
   drawer.classList.remove('hidden');
   $('diffMeta').textContent = `${diffs.length} change${diffs.length === 1 ? '' : 's'} · Fitness ${optRes.before_fitness.toFixed(2)} → ${optRes.after_fitness.toFixed(2)} (${elapsed})`;
-  $('diffBody').innerHTML = diffs.map(d =>
-    `<tr><td>${escHtml(d.name || d.code)}</td><td>${d.before}</td><td class="${d.after > d.before ? 'ok' : 'bad'}">${d.after}</td></tr>`
-  ).join('') || '<tr><td colspan="3">Already at local optimum.</td></tr>';
+  $('diffBody').innerHTML = diffs.map(d => {
+    const isNew = d.before === 0 && d.after > 0;
+    const badge = isNew ? ' <span class="pill" style="border-color:var(--ok);color:var(--ok)">NEW SYNERGY</span>' : '';
+    return `<tr><td>${escHtml(d.name || d.code)}${badge}</td><td>${d.before}</td><td class="${d.after > d.before ? 'ok' : 'bad'}">${d.after}</td></tr>`;
+  }).join('') || '<tr><td colspan="3">Already at local optimum.</td></tr>';
 }
 
 async function runAutoBuild() {
@@ -715,6 +735,7 @@ async function runOptimize() {
         target_main_size: parseInt($('targetSize').value || '40', 10),
         generations: parseInt($('gens').value || '35', 10),
         sim_hands: parseInt($('simHands').value || '0', 10),
+        allow_synergy_swaps: $('allowSynergySwaps').checked,
         seed: parseInt($('seed').value || '42', 10)
       })
     });

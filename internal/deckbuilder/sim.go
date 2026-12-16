@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"math"
 	"math/rand"
+	"sort"
 	"sync"
 
 	"edopbot/internal/carddb"
@@ -21,10 +22,20 @@ type Turn1Config struct {
 	MaxDecisions int
 }
 
+// DeadCardStat reports how often a card remained unused in hand at the end of Turn 1.
+type DeadCardStat struct {
+	Code      uint32  `json:"code"`
+	Name      string  `json:"name"`
+	DeadHands int     `json:"dead_hands"`
+	DeadRate  float64 `json:"dead_rate"`
+	IsBrick   bool    `json:"is_brick"`
+}
+
 // HandSample summarizes one simulated opening 5-card Turn-1 test hand.
 type HandSample struct {
 	HandCodes     []uint32 `json:"hand_codes"`
 	HandNames     []string `json:"hand_names"`
+	DeadHandCodes []uint32 `json:"dead_hand_codes,omitempty"`
 	ActionsTaken  int      `json:"actions_taken"`
 	EndMonsters   int      `json:"end_monsters"`
 	EndBackrow    int      `json:"end_backrow"`
@@ -36,14 +47,36 @@ type HandSample struct {
 
 // Turn1Report aggregates headless Turn-1 simulation statistics across N hands.
 type Turn1Report struct {
-	HandsSimulated  int          `json:"hands_simulated"`
-	PlayableRate    float64      `json:"playable_rate"`
-	AvgBoardScore   float64      `json:"avg_board_score"`
-	AvgMonsters     float64      `json:"avg_monsters"`
-	AvgBackrow      float64      `json:"avg_backrow"`
-	AvgDisruptions  float64      `json:"avg_disruptions"`
-	AvgBossSummons  float64      `json:"avg_boss_summons"`
-	SampleHands     []HandSample `json:"sample_hands"`
+	HandsSimulated int            `json:"hands_simulated"`
+	PlayableRate   float64        `json:"playable_rate"`
+	AvgBoardScore  float64        `json:"avg_board_score"`
+	AvgMonsters    float64        `json:"avg_monsters"`
+	AvgBackrow     float64        `json:"avg_backrow"`
+	AvgDisruptions float64        `json:"avg_disruptions"`
+	AvgBossSummons float64        `json:"avg_boss_summons"`
+	AvgDeadCards   float64        `json:"avg_dead_cards"`
+	TopDeadCards   []DeadCardStat `json:"top_dead_cards,omitempty"`
+	SampleHands    []HandSample   `json:"sample_hands"`
+}
+
+func isBrickCard(cd *carddb.CardRecord) bool {
+	if cd == nil {
+		return true
+	}
+	isStarter := cd.RoleMask.Has(carddb.RoleStarter)
+	isDraw := cd.RoleMask.Has(carddb.RoleDrawPower)
+	isHT := cd.RoleMask.Has(carddb.RoleHandTrap)
+	isLowMonster := (cd.Type&protocol.TypeMonster) != 0 &&
+		(cd.Type&(protocol.TypeRitual|protocol.TypeSpSummon)) == 0 &&
+		cd.Level <= 4 && !isHT
+	if isStarter || isDraw || isLowMonster {
+		return false
+	}
+	return !isHT &&
+		!cd.RoleMask.Has(carddb.RoleBoardBreaker) &&
+		!cd.RoleMask.Has(carddb.RoleExtender) &&
+		!cd.RoleMask.Has(carddb.RoleFloodgate) &&
+		!cd.RoleMask.Has(carddb.RoleQuickDisruption)
 }
 
 // SimulateTurn1 runs N seeded Turn-1 solo test hands in parallel via ocgcore.WorkerPool.
@@ -213,8 +246,16 @@ func SimulateTurn1(ctx context.Context, d *Deck, pool *ocgcore.WorkerPool, looku
 			}
 		}
 		for _, h := range p0.Hand {
-			if cd := lookup.Get(h.Code); cd != nil && cd.RoleMask.Has(carddb.RoleHandTrap) {
+			cd := lookup.Get(h.Code)
+			if cd != nil && cd.RoleMask.Has(carddb.RoleHandTrap) {
 				sample.Disruptions++
+			}
+			// Exclude cards intentionally kept in hand as live disruption (HandTrap or QuickDisruption).
+			if cd != nil && (cd.RoleMask.Has(carddb.RoleHandTrap) || cd.RoleMask.Has(carddb.RoleQuickDisruption)) {
+				continue
+			}
+			if h.Code != 0 {
+				sample.DeadHandCodes = append(sample.DeadHandCodes, h.Code)
 			}
 		}
 
@@ -235,7 +276,8 @@ func SimulateTurn1(ctx context.Context, d *Deck, pool *ocgcore.WorkerPool, looku
 	if completed == 0 {
 		return rep, nil
 	}
-	var sumScore, sumMon, sumBack, sumDis, sumBoss, sumPlay float64
+	var sumScore, sumMon, sumBack, sumDis, sumBoss, sumPlay, sumDead float64
+	deadHandsByCode := make(map[uint32]int)
 	for i := 0; i < completed; i++ {
 		r := results[i]
 		sumScore += r.EndBoardScore
@@ -243,8 +285,18 @@ func SimulateTurn1(ctx context.Context, d *Deck, pool *ocgcore.WorkerPool, looku
 		sumBack += float64(r.EndBackrow)
 		sumDis += float64(r.Disruptions)
 		sumBoss += float64(r.Bosses)
+		sumDead += float64(len(r.DeadHandCodes))
 		if r.Playable {
 			sumPlay++
+		}
+		if len(r.DeadHandCodes) > 0 {
+			seen := make(map[uint32]bool, len(r.DeadHandCodes))
+			for _, code := range r.DeadHandCodes {
+				if !seen[code] {
+					seen[code] = true
+					deadHandsByCode[code]++
+				}
+			}
 		}
 	}
 	fN := float64(completed)
@@ -254,6 +306,39 @@ func SimulateTurn1(ctx context.Context, d *Deck, pool *ocgcore.WorkerPool, looku
 	rep.AvgBackrow = sumBack / fN
 	rep.AvgDisruptions = sumDis / fN
 	rep.AvgBossSummons = sumBoss / fN
+	rep.AvgDeadCards = sumDead / fN
+
+	if len(deadHandsByCode) > 0 {
+		stats := make([]DeadCardStat, 0, len(deadHandsByCode))
+		for code, cnt := range deadHandsByCode {
+			cd := lookup.Get(code)
+			name := ""
+			if cd != nil {
+				name = cd.Name
+			}
+			stats = append(stats, DeadCardStat{
+				Code:      code,
+				Name:      name,
+				DeadHands: cnt,
+				DeadRate:  float64(cnt) / fN,
+				IsBrick:   isBrickCard(cd),
+			})
+		}
+		sort.Slice(stats, func(i, j int) bool {
+			if stats[i].DeadRate != stats[j].DeadRate {
+				return stats[i].DeadRate > stats[j].DeadRate
+			}
+			if stats[i].DeadHands != stats[j].DeadHands {
+				return stats[i].DeadHands > stats[j].DeadHands
+			}
+			return stats[i].Code < stats[j].Code
+		})
+		if len(stats) > 10 {
+			stats = stats[:10]
+		}
+		rep.TopDeadCards = stats
+	}
+
 	sampleN := 8
 	if completed < sampleN {
 		sampleN = completed

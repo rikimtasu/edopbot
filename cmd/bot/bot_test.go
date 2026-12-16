@@ -65,6 +65,11 @@ func TestFullLiveTCPDuelWithOCGCore(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	liveCtx := &search.LiveContext{
+		SelfMainDeck:  deck.Main,
+		SelfExtraDeck: deck.Extra,
+	}
+
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	for i := 0; i < 2; i++ {
@@ -83,7 +88,7 @@ func TestFullLiveTCPDuelWithOCGCore(t *testing.T) {
 				PreferFirst: true,
 				AutoRematch: false,
 				WaitForHost: false,
-			}, engine, false)
+			}, engine, liveCtx, false)
 		}(i)
 	}
 	wg.Wait()

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -389,5 +390,179 @@ func TestPoolContextCancellation(t *testing.T) {
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestNewDuelFromStateMidGame(t *testing.T) {
+	cdb, scripts := testPaths(t)
+	env, err := NewEnv(cdb, scripts)
+	if err != nil {
+		t.Fatalf("NewEnv: %v", err)
+	}
+	defer env.Close()
+
+	pool, err := NewWorkerPool(env, 1)
+	if err != nil {
+		t.Fatalf("NewWorkerPool: %v", err)
+	}
+	defer pool.Close()
+
+	err = pool.Submit(context.Background(), func(ctx context.Context, e *Env) error {
+		cfg := StateConfig{
+			Seed:       [4]uint64{101, 202, 303, 404},
+			Flags:      protocol.DuelModeMR5 | protocol.DuelAttackFirstTurn,
+			LP:         [2]uint32{4500, 6000},
+			TurnPlayer: 0,
+			Cards: []PlacedCard{
+				// Seat 0 MZone[0]: Photon Crusher (2000 ATK)
+				{Code: 1362589, Owner: 0, Con: 0, Loc: protocol.LocationMZone, Seq: 0, Pos: protocol.PosFaceUpAttack},
+				// Seat 1 MZone[1]: Gearfried the Iron Knight (1800 ATK)
+				{Code: 423705, Owner: 1, Con: 1, Loc: protocol.LocationMZone, Seq: 1, Pos: protocol.PosFaceUpAttack},
+				// Seat 0 Hand: Pot of Greed, ROTA, Monster Reborn
+				{Code: 55144522, Owner: 0, Con: 0, Loc: protocol.LocationHand, Seq: 0, Pos: protocol.PosFaceDown},
+				{Code: 32807846, Owner: 0, Con: 0, Loc: protocol.LocationHand, Seq: 1, Pos: protocol.PosFaceDown},
+				{Code: 83764718, Owner: 0, Con: 0, Loc: protocol.LocationHand, Seq: 2, Pos: protocol.PosFaceDown},
+				// Seat 0 GY: Gearfried the Iron Knight
+				{Code: 423705, Owner: 0, Con: 0, Loc: protocol.LocationGrave, Seq: 0, Pos: protocol.PosFaceUp},
+				// Seat 0 Deck (index 0 = top of deck -> 1362589, then 423705)
+				{Code: 1362589, Owner: 0, Con: 0, Loc: protocol.LocationDeck, Seq: 0, Pos: protocol.PosFaceDownDefense},
+				{Code: 423705, Owner: 0, Con: 0, Loc: protocol.LocationDeck, Seq: 0, Pos: protocol.PosFaceDownDefense},
+				{Code: 1362589, Owner: 0, Con: 0, Loc: protocol.LocationDeck, Seq: 0, Pos: protocol.PosFaceDownDefense},
+				{Code: 423705, Owner: 0, Con: 0, Loc: protocol.LocationDeck, Seq: 0, Pos: protocol.PosFaceDownDefense},
+				// Seat 1 Deck
+				{Code: 423705, Owner: 1, Con: 1, Loc: protocol.LocationDeck, Seq: 0, Pos: protocol.PosFaceDownDefense},
+				{Code: 1362589, Owner: 1, Con: 1, Loc: protocol.LocationDeck, Seq: 0, Pos: protocol.PosFaceDownDefense},
+				{Code: 423705, Owner: 1, Con: 1, Loc: protocol.LocationDeck, Seq: 0, Pos: protocol.PosFaceDownDefense},
+			},
+		}
+
+		duel, err := e.NewDuelFromState(cfg)
+		if err != nil {
+			return fmt.Errorf("NewDuelFromState: %w", err)
+		}
+		defer duel.Close()
+
+		res, err := duel.Step()
+		if err != nil {
+			return fmt.Errorf("Step: %w", err)
+		}
+		if res.Status != StatusAwaiting || res.LastMsgType != protocol.MsgSelectIdleCmd {
+			return fmt.Errorf("expected StatusAwaiting + MsgSelectIdleCmd, got status=%d lastMsg=%d", res.Status, res.LastMsgType)
+		}
+
+		frames, err := protocol.SplitCoreBatch(res.Messages)
+		if err != nil {
+			return err
+		}
+		var idle *protocol.SelectIdleCmdPrompt
+		for i := len(frames) - 1; i >= 0; i-- {
+			if frames[i].Type == protocol.MsgSelectIdleCmd {
+				pr, err := protocol.ParsePrompt(frames[i])
+				if err != nil {
+					return err
+				}
+				idle = pr.(*protocol.SelectIdleCmdPrompt)
+				break
+			}
+		}
+		if idle == nil {
+			return errors.New("SelectIdleCmdPrompt not found")
+		}
+		if !idle.CanBP {
+			return errors.New("expected legal Battle Phase with DUEL_ATTACK_FIRST_TURN")
+		}
+
+		// Verify Pot of Greed (55144522), ROTA (32807846), and Monster Reborn (83764718) are all activatable.
+		seenAct := make(map[uint32]int)
+		for i, a := range idle.Activatables {
+			seenAct[a.Code] = i
+		}
+		for _, want := range []uint32{55144522, 32807846, 83764718} {
+			if _, ok := seenAct[want]; !ok {
+				return fmt.Errorf("expected card %d in Activatables, got %+v", want, idle.Activatables)
+			}
+		}
+
+		// Verify reconstructed LP and zones via queries.
+		fieldBuf, err := duel.QueryField()
+		if err != nil || len(fieldBuf) < 8 {
+			return fmt.Errorf("QueryField failed: len=%d err=%v", len(fieldBuf), err)
+		}
+		lp0 := binary.LittleEndian.Uint32(fieldBuf[4:8])
+		if lp0 != 4500 {
+			return fmt.Errorf("expected Seat 0 LP 4500, got %d", lp0)
+		}
+
+		qFlags := protocol.QueryCode | protocol.QueryPosition
+		hand0, err := duel.QueryLocation(0, protocol.LocationHand, qFlags)
+		if err != nil || len(hand0) != 3 {
+			return fmt.Errorf("expected 3 cards in Seat 0 hand, got %d (err=%v)", len(hand0), err)
+		}
+		mz0, err := duel.QueryLocation(0, protocol.LocationMZone, qFlags)
+		if err != nil || len(mz0) == 0 || mz0[0].Empty || mz0[0].Code != 1362589 {
+			return fmt.Errorf("expected Photon Crusher in Seat 0 MZone[0], got %+v (err=%v)", mz0, err)
+		}
+		mz1, err := duel.QueryLocation(1, protocol.LocationMZone, qFlags)
+		if err != nil || len(mz1) < 2 || mz1[1].Empty || mz1[1].Code != 423705 {
+			return fmt.Errorf("expected Gearfried in Seat 1 MZone[1], got %+v (err=%v)", mz1, err)
+		}
+		gy0, err := duel.QueryLocation(0, protocol.LocationGrave, qFlags)
+		if err != nil || len(gy0) != 1 || gy0[0].Code != 423705 {
+			return fmt.Errorf("expected Gearfried in Seat 0 GY, got %+v (err=%v)", gy0, err)
+		}
+
+		// Activate Pot of Greed and verify clean step + top-of-deck draw order (no StatusRetry).
+		if err := duel.Respond(protocol.EncodeCmdResponse(5, uint16(seenAct[55144522]))); err != nil {
+			return err
+		}
+		res2, err := duel.Step()
+		if err != nil {
+			return err
+		}
+		if res2.Status == StatusRetry || res2.Status == StatusError {
+			return fmt.Errorf("unexpected status after Pot of Greed: %d", res2.Status)
+		}
+		// Advance past any SelectPlace/SelectChain prompt until Pot of Greed resolves back to SelectIdleCmd.
+		for step := 0; step < 4 && res2.Status == StatusAwaiting && res2.LastMsgType != protocol.MsgSelectIdleCmd; step++ {
+			frames2, err := protocol.SplitCoreBatch(res2.Messages)
+			if err != nil {
+				return err
+			}
+			var nextPr protocol.Prompt
+			for i := len(frames2) - 1; i >= 0; i-- {
+				if protocol.IsPromptMsgType(frames2[i].Type) {
+					nextPr, err = protocol.ParsePrompt(frames2[i])
+					if err != nil {
+						return err
+					}
+					break
+				}
+			}
+			if nextPr == nil {
+				break
+			}
+			resps, err := protocol.LegalResponses(nextPr, nil)
+			if err != nil || len(resps) == 0 {
+				return fmt.Errorf("LegalResponses(%d): %v", nextPr.MsgType(), err)
+			}
+			if err := duel.Respond(resps[0]); err != nil {
+				return err
+			}
+			res2, err = duel.Step()
+			if err != nil || res2.Status == StatusRetry || res2.Status == StatusError {
+				return fmt.Errorf("step %d after Pot of Greed failed: status=%d lastMsg=%d err=%v", step, res2.Status, res2.LastMsgType, err)
+			}
+		}
+		handAfter, err := duel.QueryLocation(0, protocol.LocationHand, qFlags)
+		if err != nil || len(handAfter) != 4 {
+			return fmt.Errorf("expected 4 cards in hand after Pot of Greed (status=%d lastMsg=%d), got %d (err=%v)", res2.Status, res2.LastMsgType, len(handAfter), err)
+		}
+		if handAfter[2].Code != 1362589 || handAfter[3].Code != 423705 {
+			return fmt.Errorf("expected top-of-deck draw order [1362589, 423705], got [%d, %d]", handAfter[2].Code, handAfter[3].Code)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("TestNewDuelFromStateMidGame failed: %v", err)
 	}
 }

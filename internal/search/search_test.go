@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"edopbot/internal/carddb"
 	"edopbot/internal/ocgcore"
 	"edopbot/internal/protocol"
 	"edopbot/internal/state"
@@ -129,7 +130,7 @@ func TestParallelISMCTSOnRealDuel(t *testing.T) {
 		ThinkBudget:     120 * time.Millisecond,
 		MaxRolloutDepth: 10,
 	})
-	res, err := eng.ChooseAction(context.Background(), bs, firstPrompt, &cfg, nil)
+	res, err := eng.ChooseAction(context.Background(), bs, firstPrompt, &cfg, nil, nil)
 	if err != nil {
 		t.Fatalf("ChooseAction: %v", err)
 	}
@@ -142,4 +143,558 @@ func TestParallelISMCTSOnRealDuel(t *testing.T) {
 		t.Fatalf("ISMCTS chose End Phase on a loaded opening hand (res=%s)", res.String())
 	}
 	t.Logf("ISMCTS Turn-1 choice: cmdType=%d (%s)", cmdType, res.String())
+}
+
+func makeSyntheticLookup() *CardLookup {
+	cards := map[uint32]*carddb.CardRecord{
+		// Vanilla brick (Normal Monster, 1000 ATK, no roles)
+		1001: {
+			ID:   1001,
+			Name: "Vanilla Brick",
+			Type: protocol.TypeMonster | protocol.TypeNormal,
+			ATK:  1000,
+			DEF:  1000,
+		},
+		// GY Floater (triggers in GY, low ATK)
+		1002: {
+			ID:       1002,
+			Name:     "GY Floater",
+			Type:     protocol.TypeMonster | protocol.TypeEffect,
+			ATK:      800,
+			DEF:      800,
+			RoleMask: carddb.RoleGYResource,
+			Scores:   [carddb.NumRoles]float64{carddb.IdxGYResource: 0.90},
+		},
+		// Token (expendable)
+		1003: {
+			ID:   1003,
+			Name: "Sheep Token",
+			Type: protocol.TypeMonster | protocol.TypeNormal | protocol.TypeToken,
+			ATK:  0,
+			DEF:  0,
+		},
+		// Low-ATK extender
+		1004: {
+			ID:       1004,
+			Name:     "Small Extender",
+			Type:     protocol.TypeMonster | protocol.TypeEffect,
+			ATK:      1000,
+			DEF:      500,
+			RoleMask: carddb.RoleExtender,
+			Scores:   [carddb.NumRoles]float64{carddb.IdxExtender: 0.70},
+		},
+		// Starter
+		2001: {
+			ID:       2001,
+			Name:     "Combo Starter",
+			Type:     protocol.TypeSpell,
+			RoleMask: carddb.RoleStarter,
+			Scores:   [carddb.NumRoles]float64{carddb.IdxStarter: 0.90},
+		},
+		// Board Breaker
+		2002: {
+			ID:       2002,
+			Name:     "Board Wipe",
+			Type:     protocol.TypeSpell,
+			RoleMask: carddb.RoleBoardBreaker,
+			Scores:   [carddb.NumRoles]float64{carddb.IdxBoardBreaker: 0.95},
+		},
+		// Low-value bait spell
+		2003: {
+			ID:   2003,
+			Name: "Sparks Bait",
+			Type: protocol.TypeSpell,
+		},
+		// HandTrap (Ash-like)
+		3001: {
+			ID:       3001,
+			Name:     "Hand Trap Negate",
+			Type:     protocol.TypeMonster | protocol.TypeEffect | protocol.TypeTuner,
+			ATK:      0,
+			DEF:      1800,
+			RoleMask: carddb.RoleHandTrap | carddb.RoleNegate | carddb.RoleQuickDisruption,
+			Scores: [carddb.NumRoles]float64{
+				carddb.IdxHandTrap:        0.90,
+				carddb.IdxNegate:          0.85,
+				carddb.IdxQuickDisruption: 0.80,
+			},
+		},
+		// OmniNegate Boss (Baronne-like)
+		4001: {
+			ID:       4001,
+			Name:     "Omni Boss",
+			Type:     protocol.TypeMonster | protocol.TypeEffect | protocol.TypeSynchro,
+			ATK:      3000,
+			DEF:      2400,
+			RoleMask: carddb.RoleOmniNegate | carddb.RoleNegate | carddb.RoleQuickDisruption | carddb.RoleBossPayoff,
+			Scores: [carddb.NumRoles]float64{
+				carddb.IdxOmniNegate:      0.95,
+				carddb.IdxNegate:          0.90,
+				carddb.IdxQuickDisruption: 0.85,
+				carddb.IdxBossPayoff:      0.90,
+			},
+		},
+		// Pure Floodgate (Skill Drain-like)
+		4002: {
+			ID:       4002,
+			Name:     "Continuous Floodgate",
+			Type:     protocol.TypeTrap | protocol.TypeContinuous,
+			RoleMask: carddb.RoleFloodgate,
+			Scores:   [carddb.NumRoles]float64{carddb.IdxFloodgate: 0.95},
+		},
+		// Pure BossPayoff (3000 ATK)
+		4003: {
+			ID:       4003,
+			Name:     "Beatstick Boss",
+			Type:     protocol.TypeMonster | protocol.TypeEffect | protocol.TypeFusion,
+			ATK:      3000,
+			DEF:      2500,
+			RoleMask: carddb.RoleBossPayoff,
+			Scores:   [carddb.NumRoles]float64{carddb.IdxBossPayoff: 0.90},
+		},
+		// High-ATK vanilla (3000 ATK)
+		4004: {
+			ID:   4004,
+			Name: "Blue-Eyes Vanilla",
+			Type: protocol.TypeMonster | protocol.TypeNormal,
+			ATK:  3000,
+			DEF:  2500,
+		},
+	}
+	return &CardLookup{Cards: cards}
+}
+
+func TestSelectCardCostVsBenefitInversion(t *testing.T) {
+	syn := makeSyntheticLookup()
+	realLookup := loadTestLookup(t)
+
+	// 1. HINTMSG_DISCARD from own hand: prefer GY floater > vanilla brick > Starter > Ash > Boss
+	st := state.NewBoardState()
+	st.LastSelectHint[0] = protocol.HintMsgDiscard
+	discardPrompt := &protocol.SelectCardPrompt{
+		PlayerID: 0,
+		Min:      1,
+		Max:      1,
+		Cards: []protocol.SelectCardItem{
+			{Code: 4001, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 0}}, // Omni Boss
+			{Code: 3001, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 1}}, // HandTrap
+			{Code: 2001, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 2}}, // Starter
+			{Code: 1001, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 3}}, // Vanilla brick
+			{Code: 1002, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 4}}, // GY Floater
+		},
+	}
+	sBoss := ScorePromptAction(discardPrompt, protocol.EncodeCardListResponse([]uint32{0}), st, syn)
+	sAsh := ScorePromptAction(discardPrompt, protocol.EncodeCardListResponse([]uint32{1}), st, syn)
+	sStarter := ScorePromptAction(discardPrompt, protocol.EncodeCardListResponse([]uint32{2}), st, syn)
+	sVanilla := ScorePromptAction(discardPrompt, protocol.EncodeCardListResponse([]uint32{3}), st, syn)
+	sFloater := ScorePromptAction(discardPrompt, protocol.EncodeCardListResponse([]uint32{4}), st, syn)
+	if !(sFloater > sVanilla && sVanilla > sStarter && sStarter > sAsh && sAsh > sBoss) {
+		t.Fatalf("HINTMSG_DISCARD order wrong: floater=%.2f vanilla=%.2f starter=%.2f ash=%.2f boss=%.2f",
+			sFloater, sVanilla, sStarter, sAsh, sBoss)
+	}
+
+	// Verify with real card_index.db cards too: vanilla Normal Monster (Celtic Guardian 91152256) vs Ash Blossom (14558127) vs ROTA (32807846) vs Baronne (84815190)
+	realDiscard := &protocol.SelectCardPrompt{
+		PlayerID: 0,
+		Min:      1,
+		Max:      1,
+		Cards: []protocol.SelectCardItem{
+			{Code: 14558127, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand)}}, // Ash Blossom
+			{Code: 32807846, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand)}}, // ROTA
+			{Code: 84815190, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand)}}, // Baronne
+			{Code: 91152256, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand)}}, // Celtic Guardian (vanilla)
+		},
+	}
+	if realLookup.Get(91152256) == nil {
+		t.Fatalf("expected Celtic Guardian (91152256) in card_index.db")
+	}
+	rAsh := ScorePromptAction(realDiscard, protocol.EncodeCardListResponse([]uint32{0}), st, realLookup)
+	rROTA := ScorePromptAction(realDiscard, protocol.EncodeCardListResponse([]uint32{1}), st, realLookup)
+	rBaronne := ScorePromptAction(realDiscard, protocol.EncodeCardListResponse([]uint32{2}), st, realLookup)
+	rVanilla := ScorePromptAction(realDiscard, protocol.EncodeCardListResponse([]uint32{3}), st, realLookup)
+	if !(rVanilla > rROTA && rVanilla > rAsh && rVanilla > rBaronne) {
+		t.Fatalf("real card HINTMSG_DISCARD should prefer vanilla over ROTA/Ash/Baronne: vanilla=%.2f rota=%.2f ash=%.2f baronne=%.2f",
+			rVanilla, rROTA, rAsh, rBaronne)
+	}
+
+	// 2. Fallback when LastSelectHint == 0 from own Hand defaults to cost minimization
+	st.LastSelectHint[0] = 0
+	sVanillaNoHint := ScorePromptAction(discardPrompt, protocol.EncodeCardListResponse([]uint32{3}), st, syn)
+	sBossNoHint := ScorePromptAction(discardPrompt, protocol.EncodeCardListResponse([]uint32{0}), st, syn)
+	if sVanillaNoHint <= sBossNoHint {
+		t.Fatalf("hand selection with hint=0 should prefer minimizing cost: vanilla=%.2f <= boss=%.2f", sVanillaNoHint, sBossNoHint)
+	}
+
+	// 3. HINTMSG_ATOHAND from own Deck: prefer Starter over vanilla brick
+	st.LastSelectHint[0] = protocol.HintMsgAToHand
+	searchPrompt := &protocol.SelectCardPrompt{
+		PlayerID: 0,
+		Min:      1,
+		Max:      1,
+		Cards: []protocol.SelectCardItem{
+			{Code: 1001, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationDeck), Sequence: 0}}, // Vanilla brick
+			{Code: 2001, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationDeck), Sequence: 1}}, // Starter
+		},
+	}
+	sBrickSearch := ScorePromptAction(searchPrompt, protocol.EncodeCardListResponse([]uint32{0}), st, syn)
+	sStarterSearch := ScorePromptAction(searchPrompt, protocol.EncodeCardListResponse([]uint32{1}), st, syn)
+	if sStarterSearch <= sBrickSearch {
+		t.Fatalf("HINTMSG_ATOHAND from Deck should prefer Starter over brick: starter=%.2f <= brick=%.2f", sStarterSearch, sBrickSearch)
+	}
+
+	// 4. Opponent removal (HINTMSG_DESTROY): OmniNegate > Floodgate > BossPayoff > highest ATK > own card
+	st.LastSelectHint[0] = protocol.HintMsgDestroy
+	destroyPrompt := &protocol.SelectCardPrompt{
+		PlayerID: 0,
+		Min:      1,
+		Max:      1,
+		Cards: []protocol.SelectCardItem{
+			{Code: 4001, Loc: protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 0}}, // Opp OmniNegate
+			{Code: 4002, Loc: protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationSZone), Sequence: 0}}, // Opp Floodgate
+			{Code: 4003, Loc: protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 1}}, // Opp BossPayoff
+			{Code: 4004, Loc: protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 2}}, // Opp 3000 ATK vanilla
+			{Code: 1001, Loc: protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 3}}, // Opp 1000 ATK vanilla
+			{Code: 1002, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0}}, // Own GY Floater
+		},
+	}
+	dOmni := ScorePromptAction(destroyPrompt, protocol.EncodeCardListResponse([]uint32{0}), st, syn)
+	dFlood := ScorePromptAction(destroyPrompt, protocol.EncodeCardListResponse([]uint32{1}), st, syn)
+	dBoss := ScorePromptAction(destroyPrompt, protocol.EncodeCardListResponse([]uint32{2}), st, syn)
+	dHighATK := ScorePromptAction(destroyPrompt, protocol.EncodeCardListResponse([]uint32{3}), st, syn)
+	dLowATK := ScorePromptAction(destroyPrompt, protocol.EncodeCardListResponse([]uint32{4}), st, syn)
+	dOwn := ScorePromptAction(destroyPrompt, protocol.EncodeCardListResponse([]uint32{5}), st, syn)
+	if !(dOmni > dFlood && dFlood > dBoss && dBoss > dHighATK && dHighATK > dLowATK && dLowATK > dOwn) {
+		t.Fatalf("HINTMSG_DESTROY threat ordering wrong: omni=%.2f flood=%.2f boss=%.2f hiATK=%.2f loATK=%.2f own=%.2f",
+			dOmni, dFlood, dBoss, dHighATK, dLowATK, dOwn)
+	}
+}
+
+func TestThreatWeightedChainNegation(t *testing.T) {
+	syn := makeSyntheticLookup()
+	realLookup := loadTestLookup(t)
+
+	// Test both HandTrap (Ash-like) and OmniNegate (Baronne-like)
+	for _, tc := range []struct {
+		name      string
+		negCode   uint32
+		lookup    *CardLookup
+		starter   uint32
+		breaker   uint32
+		bait      uint32
+	}{
+		{name: "synthetic-handtrap", negCode: 3001, lookup: syn, starter: 2001, breaker: 2002, bait: 2003},
+		{name: "synthetic-omninegate", negCode: 4001, lookup: syn, starter: 2001, breaker: 2002, bait: 2003},
+		{name: "real-ash", negCode: 14558127, lookup: realLookup, starter: 32807846, breaker: 12580477, bait: 76103675},     // Sparks (76103675)
+		{name: "real-baronne", negCode: 84815190, lookup: realLookup, starter: 32807846, breaker: 12580477, bait: 76103675}, // Sparks (76103675)
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompt := &protocol.SelectChainPrompt{
+				PlayerID: 0,
+				Chains: []protocol.ChainItem{
+					{Code: tc.negCode, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand)}},
+				},
+			}
+			st := state.NewBoardState()
+			passOpp := ScorePromptAction(prompt, protocol.EncodeI32Response(-1), st, tc.lookup)
+
+			// Opponent activates Starter
+			st.CurrentChain = []state.ChainLink{{Code: tc.starter, Controller: 1}}
+			scStarter := ScorePromptAction(prompt, protocol.EncodeI32Response(0), st, tc.lookup)
+
+			// Opponent activates BoardBreaker
+			st.CurrentChain = []state.ChainLink{{Code: tc.breaker, Controller: 1}}
+			scBreaker := ScorePromptAction(prompt, protocol.EncodeI32Response(0), st, tc.lookup)
+
+			// Opponent activates low-impact bait
+			st.CurrentChain = []state.ChainLink{{Code: tc.bait, Controller: 1}}
+			scBait := ScorePromptAction(prompt, protocol.EncodeI32Response(0), st, tc.lookup)
+
+			if scStarter <= passOpp || scBreaker <= passOpp {
+				t.Fatalf("expected negate > pass(%.2f) on high threats: starter=%.2f breaker=%.2f", passOpp, scStarter, scBreaker)
+			}
+			if scStarter <= scBait || scBreaker <= scBait {
+				t.Fatalf("expected starter(%.2f)/breaker(%.2f) > bait(%.2f)", scStarter, scBreaker, scBait)
+			}
+			if scBait >= passOpp {
+				t.Fatalf("expected limited negate on bait (%.2f) < pass (%.2f)", scBait, passOpp)
+			}
+
+			// Own chain link -> must NEVER negate own effect
+			st.CurrentChain = []state.ChainLink{{Code: tc.starter, Controller: 0}}
+			scSelf := ScorePromptAction(prompt, protocol.EncodeI32Response(0), st, tc.lookup)
+			passSelf := ScorePromptAction(prompt, protocol.EncodeI32Response(-1), st, tc.lookup)
+			if scSelf >= passSelf || scSelf >= 0 {
+				t.Fatalf("must never negate own chain link: self=%.2f pass=%.2f", scSelf, passSelf)
+			}
+		})
+	}
+}
+
+func TestSelectTributeSumAndUnselectCardScoring(t *testing.T) {
+	syn := makeSyntheticLookup()
+	st := state.NewBoardState()
+
+	// 1. SelectTributePrompt: opponent monster > own GY floater / Token > own vanilla > own Boss/OmniNegate
+	tribPrompt := &protocol.SelectTributePrompt{
+		PlayerID: 0,
+		Min:      1,
+		Max:      1,
+		Cards: []protocol.TributeCardItem{
+			{Code: 4001, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0, ReleaseParam: 1}, // Own Omni Boss
+			{Code: 1001, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 1, ReleaseParam: 1}, // Own Vanilla
+			{Code: 1002, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 2, ReleaseParam: 1}, // Own GY Floater
+			{Code: 1001, Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 0, ReleaseParam: 1}, // Opp Vanilla
+			{Code: 4001, Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 1, ReleaseParam: 1}, // Opp Omni Boss
+		},
+	}
+	tOwnBoss := ScorePromptAction(tribPrompt, protocol.EncodeCardListResponse([]uint32{0}), st, syn)
+	tOwnVanilla := ScorePromptAction(tribPrompt, protocol.EncodeCardListResponse([]uint32{1}), st, syn)
+	tOwnFloater := ScorePromptAction(tribPrompt, protocol.EncodeCardListResponse([]uint32{2}), st, syn)
+	tOppVanilla := ScorePromptAction(tribPrompt, protocol.EncodeCardListResponse([]uint32{3}), st, syn)
+	tOppBoss := ScorePromptAction(tribPrompt, protocol.EncodeCardListResponse([]uint32{4}), st, syn)
+	if !(tOppBoss > tOppVanilla && tOppVanilla > tOwnFloater && tOwnFloater > tOwnVanilla && tOwnVanilla > tOwnBoss) {
+		t.Fatalf("SelectTribute order wrong: oppBoss=%.2f oppVan=%.2f ownFloat=%.2f ownVan=%.2f ownBoss=%.2f",
+			tOppBoss, tOppVanilla, tOwnFloater, tOwnVanilla, tOwnBoss)
+	}
+
+	// 2. SelectSumPrompt: preserve Boss/OmniNegate, prefer Tokens/GY-resource, avoid overpaying extra cards
+	sumPrompt := &protocol.SelectSumPrompt{
+		PlayerID:   0,
+		SelectMode: 0,
+		TargetSum:  8,
+		Min:        1,
+		Max:        2,
+		SelectCards: []protocol.SumCardItem{
+			{Code: 4001, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0}, SumParam: 8}, // Own Omni Boss (Lv 8)
+			{Code: 1002, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 1}, SumParam: 8}, // Own GY Floater (Lv 8)
+			{Code: 1003, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 2}, SumParam: 4}, // Own Token (Lv 4)
+			{Code: 1004, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 3}, SumParam: 4}, // Own Extender (Lv 4)
+		},
+	}
+	sumBoss := ScorePromptAction(sumPrompt, protocol.EncodeCardListResponse([]uint32{0}), st, syn)
+	sumFloater1 := ScorePromptAction(sumPrompt, protocol.EncodeCardListResponse([]uint32{1}), st, syn)
+	sumTwoLow := ScorePromptAction(sumPrompt, protocol.EncodeCardListResponse([]uint32{2, 3}), st, syn)
+	if !(sumFloater1 > sumTwoLow && sumTwoLow > sumBoss) {
+		t.Fatalf("SelectSum order wrong: singleFloater=%.2f twoLow=%.2f singleBoss=%.2f", sumFloater1, sumTwoLow, sumBoss)
+	}
+
+	// 3. SelectUnselectCardPrompt:
+	// Case A: Cost/material hint with Finishable=false -> prefer GY floater/Token over Boss/OmniNegate
+	st.LastSelectHint[0] = protocol.HintMsgLMaterial
+	unselectCost := &protocol.SelectUnselectCardPrompt{
+		PlayerID:   0,
+		Finishable: false,
+		Cancelable: true,
+		Min:        1,
+		Max:        2,
+		SelectCards: []protocol.SelectCardItem{
+			{Code: 4001, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0}}, // Own Omni Boss
+			{Code: 1002, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 1}}, // Own GY Floater
+			{Code: 1003, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 2}}, // Own Token
+		},
+	}
+	uBoss := ScorePromptAction(unselectCost, protocol.EncodeUnselectCardResponse(0), st, syn)
+	uFloater := ScorePromptAction(unselectCost, protocol.EncodeUnselectCardResponse(1), st, syn)
+	uToken := ScorePromptAction(unselectCost, protocol.EncodeUnselectCardResponse(2), st, syn)
+	if !(uFloater > uBoss && uToken > uBoss) {
+		t.Fatalf("SelectUnselectCard material preference wrong: floater=%.2f token=%.2f boss=%.2f", uFloater, uToken, uBoss)
+	}
+
+	// Case B: Once Finishable=true on a cost/own-removal hint, prefer finishing (-1) over paying more cards or unselecting
+	unselectFinish := &protocol.SelectUnselectCardPrompt{
+		PlayerID:   0,
+		Finishable: true,
+		Cancelable: false,
+		Min:        1,
+		Max:        2,
+		SelectCards: []protocol.SelectCardItem{
+			{Code: 1001, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0}},
+		},
+		UnselectCards: []protocol.SelectCardItem{
+			{Code: 1002, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 1}},
+		},
+	}
+	uFinish := ScorePromptAction(unselectFinish, protocol.EncodeI32Response(-1), st, syn)
+	uSelectMore := ScorePromptAction(unselectFinish, protocol.EncodeUnselectCardResponse(0), st, syn)
+	uUnselect := ScorePromptAction(unselectFinish, protocol.EncodeUnselectCardResponse(1), st, syn)
+	if !(uFinish > uSelectMore && uFinish > uUnselect) {
+		t.Fatalf("SelectUnselectCard should finish when Finishable=true on cost hint: finish=%.2f more=%.2f unselect=%.2f",
+			uFinish, uSelectMore, uUnselect)
+	}
+
+	// Case C: Finishable=true on beneficial HINTMSG_ATOHAND -> prefer selecting Starter over finishing (-1)
+	st.LastSelectHint[0] = protocol.HintMsgAToHand
+	unselectBenefit := &protocol.SelectUnselectCardPrompt{
+		PlayerID:   0,
+		Finishable: true,
+		Min:        1,
+		Max:        2,
+		SelectCards: []protocol.SelectCardItem{
+			{Code: 2001, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationDeck), Sequence: 0}},
+		},
+	}
+	uBenFinish := ScorePromptAction(unselectBenefit, protocol.EncodeI32Response(-1), st, syn)
+	uBenStarter := ScorePromptAction(unselectBenefit, protocol.EncodeUnselectCardResponse(0), st, syn)
+	if uBenStarter <= uBenFinish {
+		t.Fatalf("SelectUnselectCard beneficial search should pick Starter over finish: starter=%.2f <= finish=%.2f",
+			uBenStarter, uBenFinish)
+	}
+}
+
+func TestMatchShadowIdleResponse(t *testing.T) {
+	// Live prompt for TurnPlayer=1 (swap=1), with actions in a different order than shadowPrompt (where TurnPlayer=0).
+	livePrompt := &protocol.SelectIdleCmdPrompt{
+		PlayerID: 1,
+		Summonable: []protocol.IdleCard{
+			{Code: 1362589, Controller: 1, Location: uint8(protocol.LocationHand), Sequence: 2},
+		},
+		Activatables: []protocol.ActivatableCard{
+			{Code: 32807846, Controller: 1, Location: uint8(protocol.LocationHand), Sequence: 0, Desc: 0},
+			{Code: 55144522, Controller: 1, Location: uint8(protocol.LocationHand), Sequence: 1, Desc: 0},
+			{Code: 99999999, Controller: 1, Location: uint8(protocol.LocationGrave), Sequence: 0, Desc: 123}, // Unmatchable
+		},
+		CanBP: true,
+		CanEP: true,
+	}
+	shadowPrompt := &protocol.SelectIdleCmdPrompt{
+		PlayerID: 0,
+		Summonable: []protocol.IdleCard{
+			{Code: 423705, Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 0},
+			{Code: 1362589, Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 2},
+		},
+		Activatables: []protocol.ActivatableCard{
+			{Code: 55144522, Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 1, Desc: 0},
+			{Code: 32807846, Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 0, Desc: 0},
+		},
+		CanBP: true,
+		CanEP: true,
+	}
+
+	// Summon index 0 in live -> index 1 in shadow
+	got, ok := matchShadowIdleResponse(livePrompt, protocol.EncodeCmdResponse(0, 0), shadowPrompt, 1)
+	if !ok || binary.LittleEndian.Uint32(got) != binary.LittleEndian.Uint32(protocol.EncodeCmdResponse(0, 1)) {
+		t.Fatalf("expected summon remapped to idx 1, got ok=%v resp=%x", ok, got)
+	}
+	// Activate index 0 (ROTA) in live -> index 1 in shadow
+	got, ok = matchShadowIdleResponse(livePrompt, protocol.EncodeCmdResponse(5, 0), shadowPrompt, 1)
+	if !ok || binary.LittleEndian.Uint32(got) != binary.LittleEndian.Uint32(protocol.EncodeCmdResponse(5, 1)) {
+		t.Fatalf("expected activate ROTA remapped to idx 1, got ok=%v resp=%x", ok, got)
+	}
+	// Unmatchable action returns false cleanly
+	if _, ok := matchShadowIdleResponse(livePrompt, protocol.EncodeCmdResponse(5, 2), shadowPrompt, 1); ok {
+		t.Fatalf("expected unmatchable action to return ok=false")
+	}
+	// Battle Phase and End Phase map cleanly
+	if got, ok := matchShadowIdleResponse(livePrompt, protocol.EncodeCmdResponse(6, 0), shadowPrompt, 1); !ok || binary.LittleEndian.Uint32(got)&0xffff != 6 {
+		t.Fatalf("expected CanBP match, got ok=%v resp=%x", ok, got)
+	}
+	if got, ok := matchShadowIdleResponse(livePrompt, protocol.EncodeCmdResponse(7, 0), shadowPrompt, 1); !ok || binary.LittleEndian.Uint32(got)&0xffff != 7 {
+		t.Fatalf("expected CanEP match, got ok=%v resp=%x", ok, got)
+	}
+}
+
+func TestLiveShadowStateISMCTS(t *testing.T) {
+	lookup := loadTestLookup(t)
+	cdb := filepath.Join("..", "..", "data", "cards.cdb")
+	scripts := filepath.Join("..", "..", "third_party", "scripts")
+
+	env, err := ocgcore.NewEnv(cdb, scripts)
+	if err != nil {
+		t.Fatalf("NewEnv: %v", err)
+	}
+	defer env.Close()
+
+	pool, err := ocgcore.NewWorkerPool(env, 4)
+	if err != nil {
+		t.Fatalf("NewWorkerPool: %v", err)
+	}
+	defer pool.Close()
+
+	deck := make([]uint32, 40)
+	deck[0] = 55144522 // Pot of Greed
+	deck[1] = 32807846 // ROTA
+	deck[2] = 83764718 // Monster Reborn
+	for i := 3; i < 22; i++ {
+		deck[i] = 1362589 // Photon Crusher (2000 ATK Warrior)
+	}
+	for i := 22; i < 40; i++ {
+		deck[i] = 423705 // Gearfried (1800 ATK Warrior)
+	}
+	liveCtx := &LiveContext{
+		SelfMainDeck:  deck,
+		SelfExtraDeck: []uint32{84013237}, // Number 39: Utopia
+	}
+
+	eng := NewEngine(pool, lookup, Config{
+		ThinkBudget:     150 * time.Millisecond,
+		MaxRolloutDepth: 8,
+	})
+
+	// Test both TurnPlayer=0 and TurnPlayer=1 (verifies 0<->1 perspective swap in shadow duel).
+	for _, turnPlayer := range []uint8{0, 1} {
+		opp := 1 - turnPlayer
+		bs := state.NewBoardState()
+		bs.SelfPlayer = turnPlayer
+		bs.Turn = 3
+		bs.TurnPlayer = turnPlayer
+		bs.Phase = protocol.PhaseMain1
+		bs.Players[turnPlayer].LP = 5000
+		bs.Players[opp].LP = 4000
+		bs.Players[turnPlayer].DeckCount = 25
+		bs.Players[opp].DeckCount = 28
+		bs.Players[turnPlayer].MZone[0] = &state.CardInstance{Code: 1362589, Attack: 2000, Position: protocol.PosFaceUpAttack, Public: true}
+		bs.Players[opp].MZone[0] = &state.CardInstance{Code: 423705, Attack: 1800, Position: protocol.PosFaceUpAttack, Public: true}
+		bs.Players[turnPlayer].Hand = []state.CardInstance{
+			{Code: 55144522, Position: protocol.PosFaceDown, Public: true},
+			{Code: 32807846, Position: protocol.PosFaceDown, Public: true},
+			{Code: 1362589, Position: protocol.PosFaceDown, Public: true},
+		}
+		// Unseen opponent hand cards (Code == 0) must be determinized cleanly without choking ocgcore.
+		bs.Players[opp].Hand = []state.CardInstance{{Code: 0}, {Code: 0}}
+		bs.Players[turnPlayer].Grave = []state.CardInstance{{Code: 423705, Position: protocol.PosFaceUp, Public: true}}
+
+		// Intentionally reverse Activatables order vs hand order to verify matchShadowIdleResponse remapping.
+		livePrompt := &protocol.SelectIdleCmdPrompt{
+			PlayerID: turnPlayer,
+			Summonable: []protocol.IdleCard{
+				{Code: 1362589, Controller: turnPlayer, Location: uint8(protocol.LocationHand), Sequence: 2},
+			},
+			Activatables: []protocol.ActivatableCard{
+				{Code: 32807846, Controller: turnPlayer, Location: uint8(protocol.LocationHand), Sequence: 1},
+				{Code: 55144522, Controller: turnPlayer, Location: uint8(protocol.LocationHand), Sequence: 0},
+			},
+			CanBP: true,
+			CanEP: true,
+		}
+
+		res, err := eng.ChooseAction(context.Background(), bs, livePrompt, nil, nil, liveCtx)
+		if err != nil {
+			t.Fatalf("TurnPlayer=%d ChooseAction shadow ISMCTS error: %v", turnPlayer, err)
+		}
+		if res.Simulations == 0 {
+			t.Fatalf("TurnPlayer=%d expected >0 shadow ISMCTS simulations with replayCfg==nil & liveCtx!=nil, got 0", turnPlayer)
+		}
+		cmdType := binary.LittleEndian.Uint32(res.Response[:4]) & 0xffff
+		if cmdType == 7 {
+			t.Fatalf("TurnPlayer=%d shadow ISMCTS unexpectedly passed to End Phase (%s)", turnPlayer, res.String())
+		}
+		t.Logf("Shadow ISMCTS (TurnPlayer=%d): cmdType=%d (%s)", turnPlayer, cmdType, res.String())
+	}
+
+	// Mid-chain SelectChainPrompt must cleanly fall back to heuristic priors (Simulations == 0).
+	chainState := state.NewBoardState()
+	chainState.CurrentChain = []state.ChainLink{{Code: 32807846, Controller: 1}}
+	chainPrompt := &protocol.SelectChainPrompt{
+		PlayerID: 0,
+		Chains: []protocol.ChainItem{
+			{Code: 14558127, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand)}},
+		},
+	}
+	chainRes, err := eng.ChooseAction(context.Background(), chainState, chainPrompt, nil, nil, liveCtx)
+	if err != nil {
+		t.Fatalf("SelectChainPrompt fallback error: %v", err)
+	}
+	if chainRes.Simulations != 0 {
+		t.Fatalf("expected 0 shadow simulations on mid-chain SelectChainPrompt, got %d", chainRes.Simulations)
+	}
 }

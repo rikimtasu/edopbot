@@ -50,15 +50,17 @@ type ChainLink struct {
 
 // BoardState tracks visible duel state from either live EDOPro TCP messages or headless ocgcore.
 type BoardState struct {
-	SelfPlayer   uint8
-	Turn         int
-	TurnPlayer   uint8
-	Phase        uint16
-	Players      [2]PlayerState
-	CurrentChain []ChainLink
-	Winner       int8 // -1 ongoing, 0/1 player win, 2 draw
-	WinReason    uint8
-	ActionLog    [][]byte
+	SelfPlayer     uint8
+	Turn           int
+	TurnPlayer     uint8
+	Phase          uint16
+	Players        [2]PlayerState
+	CurrentChain   []ChainLink
+	LastHintType   uint8
+	LastSelectHint [2]uint64
+	Winner         int8 // -1 ongoing, 0/1 player win, 2 draw
+	WinReason      uint8
+	ActionLog      [][]byte
 }
 
 func NewBoardState() *BoardState {
@@ -76,6 +78,8 @@ func (bs *BoardState) Reset() {
 	bs.TurnPlayer = 0
 	bs.Phase = 0
 	bs.CurrentChain = nil
+	bs.LastHintType = 0
+	bs.LastSelectHint = [2]uint64{}
 	bs.Winner = -1
 	bs.WinReason = 0
 	bs.ActionLog = nil
@@ -107,6 +111,18 @@ func (bs *BoardState) ApplyBatch(batch []byte) error {
 func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 	b := msg.Body
 	switch msg.Type {
+	case protocol.MsgHint:
+		// u8 hintType, u8 player, u64 data = 10 bytes
+		if len(b) >= 10 {
+			hintType := b[0]
+			player := b[1] & 0x1
+			data := binary.LittleEndian.Uint64(b[2:10])
+			bs.LastHintType = hintType
+			if hintType == protocol.HintSelectMsg {
+				bs.LastSelectHint[player] = data
+			}
+		}
+
 	case protocol.MsgStart:
 		if len(b) >= 17 {
 			bs.Reset()
@@ -132,6 +148,8 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 		if len(b) >= 1 {
 			bs.Turn++
 			bs.TurnPlayer = b[0] & 0x1
+			bs.LastHintType = 0
+			bs.LastSelectHint = [2]uint64{}
 		}
 
 	case protocol.MsgNewPhase:

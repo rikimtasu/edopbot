@@ -354,14 +354,15 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			return 0
 		}
 		choice := int32(binary.LittleEndian.Uint32(resp[:4]))
+		var topLink *state.ChainLink
 		topIsOpponent := false
 		if st != nil && len(st.CurrentChain) > 0 {
-			top := st.CurrentChain[len(st.CurrentChain)-1]
-			topIsOpponent = top.Controller == opp
+			topLink = &st.CurrentChain[len(st.CurrentChain)-1]
+			topIsOpponent = (topLink.Controller & 0x1) == opp
 		}
 		if choice < 0 {
 			// Pass chain: good if top chain link is our own card!
-			if st != nil && len(st.CurrentChain) > 0 && !topIsOpponent {
+			if topLink != nil && !topIsOpponent {
 				return 8.0
 			}
 			return 2.0
@@ -374,12 +375,19 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			}
 			isDisrupt := cd.RoleMask.Has(carddb.RoleNegate) || cd.RoleMask.Has(carddb.RoleOmniNegate) || cd.RoleMask.Has(carddb.RoleHandTrap) || cd.RoleMask.Has(carddb.RoleQuickDisruption)
 			if isDisrupt {
-				if topIsOpponent {
-					return 9.5 + cd.Scores[carddb.IdxOmniNegate]*2.0 + cd.Scores[carddb.IdxNegate]*1.5
-				}
-				if st != nil && len(st.CurrentChain) > 0 && !topIsOpponent {
+				if topLink != nil && !topIsOpponent {
 					// Never negate our own effect!
 					return -8.0
+				}
+				if topIsOpponent {
+					topCard := lookup.Get(topLink.Code)
+					threat := chainLinkThreat(topCard)
+					isLimitedNegate := cd.RoleMask.Has(carddb.RoleHandTrap) || cd.RoleMask.Has(carddb.RoleOmniNegate)
+					if isLimitedNegate && threat < 0.35 {
+						// Hold limited HandTrap / OmniNegate against low-value or bait effects (below Pass = 2.0).
+						return 0.5 + threat*3.0
+					}
+					return 2.5 + threat*7.5 + cd.Scores[carddb.IdxOmniNegate]*1.5 + cd.Scores[carddb.IdxNegate]*1.0
 				}
 				if st != nil && st.TurnPlayer == opp && (oppMonsters > 0 || countSZone(st.Players[opp]) > 0) {
 					return 6.5
@@ -443,38 +451,375 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 		}
 		if len(resp) >= 8 {
 			cnt := int(binary.LittleEndian.Uint32(resp[4:8]))
-			sc := 2.0
+			hint := uint64(0)
+			if st != nil {
+				hint = st.LastSelectHint[me]
+			}
+			sc := 10.0
 			for i := 0; i < cnt && 8+4*(i+1) <= len(resp); i++ {
 				idx := int(binary.LittleEndian.Uint32(resp[8+4*i : 12+4*i]))
-				if idx >= len(pr.Cards) {
+				if idx < 0 || idx >= len(pr.Cards) {
+					continue
+				}
+				sc += scoreSelectItemDelta(pr.Cards[idx], me, opp, hint, st, lookup)
+			}
+			return sc
+		}
+
+	case *protocol.SelectTributePrompt:
+		if len(resp) == 4 && int32(binary.LittleEndian.Uint32(resp[:4])) == -1 {
+			return 0.5
+		}
+		if len(resp) >= 8 {
+			cnt := int(binary.LittleEndian.Uint32(resp[4:8]))
+			sc := 10.0
+			for i := 0; i < cnt && 8+4*(i+1) <= len(resp); i++ {
+				idx := int(binary.LittleEndian.Uint32(resp[8+4*i : 12+4*i]))
+				if idx < 0 || idx >= len(pr.Cards) {
 					continue
 				}
 				item := pr.Cards[idx]
-				cd := lookup.Get(item.Code)
-				val := 1.0
-				if cd != nil {
-					val = 1.0 + float64(cd.ATK)/1200.0 + cd.Scores[carddb.IdxBossPayoff]*2.5 + cd.Scores[carddb.IdxStarter]*2.0 + cd.Scores[carddb.IdxOmniNegate]*2.5 + cd.Scores[carddb.IdxNegate]*1.5
-				}
-				// Targeting opponent cards on field -> pick highest threat!
-				if item.Loc.Controller == opp && (uint32(item.Loc.Location)&protocol.LocationOnField) != 0 {
-					sc += val * 1.6
-				} else if item.Loc.Controller == me && uint32(item.Loc.Location) == protocol.LocationDeck {
-					// Searching our own deck -> pick Starter/Extender/Boss/HandTrap
-					if cd != nil {
-						sc += cd.Scores[carddb.IdxStarter]*3.0 + cd.Scores[carddb.IdxExtender]*2.2 + cd.Scores[carddb.IdxHandTrap]*1.8 + float64(cd.ATK)/1500.0
-					}
-				} else if item.Loc.Controller == me && uint32(item.Loc.Location) == protocol.LocationGrave {
-					// Reviving/recovering from our GY -> pick highest value monster
-					sc += val
+				ctrl := item.Controller & 0x1
+				if ctrl == opp {
+					sc += 8.0 + opponentThreatValue(item.Code, ctrl, item.Location, item.Sequence, st, lookup)
 				} else {
-					sc += val * 0.5
+					sc -= ownSacrificeCost(item.Code, ctrl, item.Location, item.Sequence, protocol.HintMsgRelease, st, lookup)
 				}
 			}
 			return sc
 		}
+
+	case *protocol.SelectSumPrompt:
+		if len(resp) >= 8 {
+			cnt := int(binary.LittleEndian.Uint32(resp[4:8]))
+			hint := protocol.HintMsgSMaterial
+			if st != nil && st.LastSelectHint[me] != 0 {
+				hint = st.LastSelectHint[me]
+			}
+			sc := 10.0
+			var totalSum uint32
+			for _, m := range pr.MustCards {
+				totalSum += minSumParam(m.SumParam)
+			}
+			for i := 0; i < cnt && 8+4*(i+1) <= len(resp); i++ {
+				idx := int(binary.LittleEndian.Uint32(resp[8+4*i : 12+4*i]))
+				if idx < 0 || idx >= len(pr.SelectCards) {
+					continue
+				}
+				item := pr.SelectCards[idx]
+				totalSum += minSumParam(item.SumParam)
+				ctrl := item.Loc.Controller & 0x1
+				if ctrl == opp {
+					sc += 8.0 + opponentThreatValue(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, st, lookup)
+				} else {
+					sc -= ownSacrificeCost(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, hint, st, lookup)
+				}
+			}
+			target := pr.TargetSum & 0xffff
+			if totalSum > target {
+				sc -= float64(totalSum-target) * 0.15
+			}
+			return sc
+		}
+
+	case *protocol.SelectUnselectCardPrompt:
+		if len(resp) == 4 && int32(binary.LittleEndian.Uint32(resp[:4])) == -1 {
+			if pr.Finishable {
+				return 1.0
+			}
+			return -10.0
+		}
+		if len(resp) >= 8 {
+			idx := int(int32(binary.LittleEndian.Uint32(resp[4:8])))
+			hint := uint64(0)
+			if st != nil {
+				hint = st.LastSelectHint[me]
+			}
+			if idx >= 0 && idx < len(pr.SelectCards) {
+				return scoreSelectItemDelta(pr.SelectCards[idx], me, opp, hint, st, lookup)
+			}
+			uIdx := idx - len(pr.SelectCards)
+			if uIdx >= 0 && uIdx < len(pr.UnselectCards) {
+				// Strongly discourage unselecting to prevent select/unselect loops;
+				// use a tiny tie-breaker so unselecting a worse pick is preferred if forced.
+				undo := scoreSelectItemDelta(pr.UnselectCards[uIdx], me, opp, hint, st, lookup)
+				return -40.0 - 0.01*undo
+			}
+		}
 	}
 
 	return 1.0
+}
+
+func isCostOrRemovalHint(hint uint64) bool {
+	switch hint {
+	case protocol.HintMsgRelease,
+		protocol.HintMsgDiscard,
+		protocol.HintMsgDestroy,
+		protocol.HintMsgRemove,
+		protocol.HintMsgToGrave,
+		protocol.HintMsgToDeck,
+		protocol.HintMsgFMaterial,
+		protocol.HintMsgSMaterial,
+		protocol.HintMsgXMaterial,
+		protocol.HintMsgRemoveXyz,
+		protocol.HintMsgDesReplace,
+		protocol.HintMsgConfirm,
+		protocol.HintMsgTribute,
+		protocol.HintMsgDeattachFrom,
+		protocol.HintMsgLMaterial,
+		protocol.HintMsgNegate,
+		protocol.HintMsgRToGrave:
+		return true
+	default:
+		return false
+	}
+}
+
+func isBeneficialHint(hint uint64) bool {
+	switch hint {
+	case protocol.HintMsgRToHand,
+		protocol.HintMsgAToHand,
+		protocol.HintMsgSummon,
+		protocol.HintMsgSpSummon,
+		protocol.HintMsgSet,
+		protocol.HintMsgFaceUp,
+		protocol.HintMsgEquip,
+		protocol.HintMsgControl,
+		protocol.HintMsgFaceUpAttack,
+		protocol.HintMsgFaceUpDefense,
+		protocol.HintMsgToField:
+		return true
+	default:
+		return false
+	}
+}
+
+func isGYBoundHint(hint uint64) bool {
+	switch hint {
+	case protocol.HintMsgRemove,
+		protocol.HintMsgToDeck,
+		protocol.HintMsgConfirm:
+		return false
+	default:
+		return true
+	}
+}
+
+func cardRetentionValue(code uint32, con, loc uint8, seq uint32, st *state.BoardState, lookup *CardLookup) float64 {
+	cd := lookup.Get(code)
+	atk := float64(0)
+	cardType := uint32(0)
+	if st != nil && uint32(loc) == protocol.LocationMZone && seq < 7 {
+		if m := st.Players[con&0x1].MZone[seq]; m != nil {
+			if m.Attack > 0 {
+				atk = float64(m.Attack)
+			}
+			cardType = m.Type
+		}
+	}
+	if cd != nil {
+		if atk == 0 && cd.ATK > 0 {
+			atk = float64(cd.ATK)
+		}
+		if cardType == 0 {
+			cardType = cd.Type
+		}
+	}
+	ret := 0.5 + atk/1200.0
+	if cd != nil {
+		ret += cd.Scores[carddb.IdxOmniNegate]*5.0 +
+			cd.Scores[carddb.IdxBossPayoff]*4.5 +
+			cd.Scores[carddb.IdxStarter]*4.0 +
+			cd.Scores[carddb.IdxHandTrap]*3.5 +
+			cd.Scores[carddb.IdxNegate]*3.0 +
+			cd.Scores[carddb.IdxDrawPower]*3.0 +
+			cd.Scores[carddb.IdxBoardBreaker]*2.5 +
+			cd.Scores[carddb.IdxFloodgate]*2.5 +
+			cd.Scores[carddb.IdxExtender]*2.0 +
+			cd.Scores[carddb.IdxQuickDisruption]*2.0
+		if cd.RoleMask == 0 && (cd.Type&protocol.TypeNormal) != 0 {
+			ret *= 0.6
+		}
+	}
+	if (cardType & protocol.TypeToken) != 0 {
+		ret *= 0.25
+	}
+	return ret
+}
+
+func ownSacrificeCost(code uint32, con, loc uint8, seq uint32, hint uint64, st *state.BoardState, lookup *CardLookup) float64 {
+	cd := lookup.Get(code)
+	ret := cardRetentionValue(code, con, loc, seq, st, lookup)
+	cost := 3.5 + ret
+	isToken := false
+	if cd != nil {
+		if isGYBoundHint(hint) {
+			cost -= cd.Scores[carddb.IdxGYResource] * 3.0
+		} else {
+			cost -= cd.Scores[carddb.IdxGYResource] * 0.5
+		}
+		if (cd.Type & protocol.TypeToken) != 0 {
+			isToken = true
+		}
+	} else if st != nil && uint32(loc) == protocol.LocationMZone && seq < 7 {
+		if m := st.Players[con&0x1].MZone[seq]; m != nil && (m.Type&protocol.TypeToken) != 0 {
+			isToken = true
+		}
+	}
+	if isToken {
+		cost -= 1.2
+	}
+	return cost
+}
+
+func opponentThreatValue(code uint32, con, loc uint8, seq uint32, st *state.BoardState, lookup *CardLookup) float64 {
+	cd := lookup.Get(code)
+	atk := float64(0)
+	if st != nil && uint32(loc) == protocol.LocationMZone && seq < 7 {
+		if m := st.Players[con&0x1].MZone[seq]; m != nil && m.Attack > 0 {
+			atk = float64(m.Attack)
+		}
+	}
+	if atk == 0 && cd != nil && cd.ATK > 0 {
+		atk = float64(cd.ATK)
+	}
+	val := 1.5 + atk/1500.0
+	if cd != nil {
+		val += cd.Scores[carddb.IdxOmniNegate]*7.5 +
+			cd.Scores[carddb.IdxFloodgate]*6.5 +
+			cd.Scores[carddb.IdxBossPayoff]*3.8 +
+			cd.Scores[carddb.IdxNegate]*3.0 +
+			cd.Scores[carddb.IdxQuickDisruption]*2.5 +
+			cd.Scores[carddb.IdxStarter]*2.0 +
+			cd.Scores[carddb.IdxExtender]*1.2
+		if uint32(loc) == protocol.LocationGrave {
+			val += cd.Scores[carddb.IdxGYResource] * 2.5
+		}
+	}
+	if (uint32(loc) & protocol.LocationOnField) != 0 {
+		val *= 1.4
+	}
+	return val
+}
+
+func cardAcquireValue(cd *carddb.CardRecord, loc uint8, hint uint64) float64 {
+	if cd == nil {
+		return 1.5
+	}
+	atk := float64(0)
+	if cd.ATK > 0 {
+		atk = float64(cd.ATK)
+	}
+	switch hint {
+	case protocol.HintMsgSpSummon, protocol.HintMsgSummon, protocol.HintMsgToField,
+		protocol.HintMsgFaceUp, protocol.HintMsgFaceUpAttack, protocol.HintMsgFaceUpDefense:
+		return 1.5 +
+			cd.Scores[carddb.IdxOmniNegate]*4.5 +
+			cd.Scores[carddb.IdxBossPayoff]*4.0 +
+			cd.Scores[carddb.IdxStarter]*3.2 +
+			cd.Scores[carddb.IdxFloodgate]*3.0 +
+			cd.Scores[carddb.IdxExtender]*2.5 +
+			cd.Scores[carddb.IdxNegate]*2.5 +
+			atk/1200.0
+	case protocol.HintMsgSet:
+		return 1.5 +
+			cd.Scores[carddb.IdxOmniNegate]*3.5 +
+			cd.Scores[carddb.IdxNegate]*3.0 +
+			cd.Scores[carddb.IdxFloodgate]*3.0 +
+			cd.Scores[carddb.IdxQuickDisruption]*2.5 +
+			cd.Scores[carddb.IdxStarter]*2.0 +
+			cd.Scores[carddb.IdxBoardBreaker]*2.0
+	default:
+		val := 1.5 +
+			cd.Scores[carddb.IdxStarter]*4.0 +
+			cd.Scores[carddb.IdxDrawPower]*3.5 +
+			cd.Scores[carddb.IdxOmniNegate]*3.0 +
+			cd.Scores[carddb.IdxExtender]*2.8 +
+			cd.Scores[carddb.IdxBossPayoff]*2.8 +
+			cd.Scores[carddb.IdxHandTrap]*2.5 +
+			cd.Scores[carddb.IdxBoardBreaker]*2.2 +
+			cd.Scores[carddb.IdxNegate]*2.0 +
+			atk/1500.0
+		if uint32(loc) == protocol.LocationGrave {
+			val += cd.Scores[carddb.IdxBossPayoff] * 0.8
+		}
+		return val
+	}
+}
+
+func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint64, st *state.BoardState, lookup *CardLookup) float64 {
+	ctrl := item.Loc.Controller & 0x1
+	if ctrl == opp {
+		return 6.0 + opponentThreatValue(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, st, lookup)
+	}
+	if isCostOrRemovalHint(hint) {
+		return -ownSacrificeCost(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, hint, st, lookup)
+	}
+	if isBeneficialHint(hint) {
+		return cardAcquireValue(lookup.Get(item.Code), item.Loc.Location, hint)
+	}
+	switch uint32(item.Loc.Location) {
+	case protocol.LocationHand:
+		return -ownSacrificeCost(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, hint, st, lookup)
+	case protocol.LocationDeck, protocol.LocationGrave, protocol.LocationExtra, protocol.LocationRemoved:
+		return cardAcquireValue(lookup.Get(item.Code), item.Loc.Location, hint)
+	default:
+		return cardAcquireValue(lookup.Get(item.Code), item.Loc.Location, hint) * 0.5
+	}
+}
+
+func chainLinkThreat(cd *carddb.CardRecord) float64 {
+	if cd == nil {
+		return 0.55
+	}
+	weights := []float64{
+		cd.Scores[carddb.IdxBoardBreaker] * 1.20,
+		cd.Scores[carddb.IdxDrawPower] * 1.15,
+		cd.Scores[carddb.IdxStarter] * 1.10,
+		cd.Scores[carddb.IdxOmniNegate] * 1.05,
+		cd.Scores[carddb.IdxBossPayoff] * 0.95,
+		cd.Scores[carddb.IdxFloodgate] * 0.90,
+		cd.Scores[carddb.IdxExtender] * 0.75,
+		cd.Scores[carddb.IdxNegate] * 0.65,
+		cd.Scores[carddb.IdxQuickDisruption] * 0.55,
+	}
+	maxW := 0.0
+	sumW := 0.0
+	for _, w := range weights {
+		if w > maxW {
+			maxW = w
+		}
+		sumW += w
+	}
+	threat := maxW + 0.20*(sumW-maxW)
+
+	if (cd.Type & protocol.TypeMonster) != 0 {
+		if cd.ATK > 0 {
+			threat += math.Min(float64(cd.ATK)/8000.0, 0.45)
+		}
+		if (cd.Type & (protocol.TypeFusion | protocol.TypeSynchro | protocol.TypeXyz | protocol.TypeLink)) != 0 {
+			threat += 0.25
+		}
+	} else if (cd.Type & protocol.TypeCounter) != 0 {
+		threat += 0.45
+	} else if threat == 0 {
+		threat = 0.10
+	}
+
+	if threat > 1.8 {
+		threat = 1.8
+	}
+	return threat
+}
+
+func minSumParam(op uint32) uint32 {
+	o1 := op & 0xffff
+	o2 := op >> 16
+	if o2 != 0 && (o1 == 0 || o2 < o1) {
+		return o2
+	}
+	return o1
 }
 
 func effectiveATK(c *state.CardInstance, lookup *CardLookup) int32 {

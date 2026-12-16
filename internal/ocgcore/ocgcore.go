@@ -80,6 +80,25 @@ type DuelConfig struct {
 	ExtraDeck [2][]uint32
 }
 
+// PlacedCard describes a single card placed into a shadow duel state.
+type PlacedCard struct {
+	Code  uint32
+	Owner uint8
+	Con   uint8
+	Loc   uint32
+	Seq   uint32
+	Pos   uint32
+}
+
+// StateConfig configures a shadow duel reconstructed directly from a mid-game board state.
+type StateConfig struct {
+	Seed       [4]uint64
+	Flags      uint64
+	LP         [2]uint32
+	TurnPlayer uint8
+	Cards      []PlacedCard
+}
+
 // StepResult is the Go-owned copy of ShimStepResult after a Step or Replay call.
 type StepResult struct {
 	Status         Status
@@ -146,6 +165,57 @@ func (e *Env) NewDuel(cfg DuelConfig) (*Duel, error) {
 	ptr := C.shim_duel_create(e.ptr, cCfg)
 	if ptr == nil {
 		return nil, errors.New("ocgcore: shim_duel_create failed")
+	}
+	return &Duel{ptr: ptr}, nil
+}
+
+// NewDuelFromState reconstructs and starts a shadow duel from an explicit board snapshot.
+func (e *Env) NewDuelFromState(cfg StateConfig) (*Duel, error) {
+	if e == nil || e.ptr == nil {
+		return nil, errors.New("ocgcore: nil Env")
+	}
+
+	// Single C allocation holding C.ShimStateConfig + C.ShimPlacedCard slice to satisfy cgocheck.
+	cfgBytes := unsafe.Sizeof(C.ShimStateConfig{})
+	cardAlign := unsafe.Alignof(C.ShimPlacedCard{})
+	cardsOff := (cfgBytes + cardAlign - 1) &^ (cardAlign - 1)
+	allocSize := cardsOff + uintptr(len(cfg.Cards))*unsafe.Sizeof(C.ShimPlacedCard{})
+	raw := C.malloc(C.size_t(allocSize))
+	if raw == nil {
+		return nil, errors.New("ocgcore: malloc failed in NewDuelFromState")
+	}
+	defer C.free(raw)
+
+	cCfg := (*C.ShimStateConfig)(raw)
+	*cCfg = C.ShimStateConfig{}
+	for i := 0; i < 4; i++ {
+		cCfg.seed[i] = C.uint64_t(cfg.Seed[i])
+	}
+	cCfg.flags = C.uint64_t(cfg.Flags)
+	cCfg.lp[0] = C.uint32_t(cfg.LP[0])
+	cCfg.lp[1] = C.uint32_t(cfg.LP[1])
+	cCfg.turn_player = C.uint8_t(cfg.TurnPlayer & 0x1)
+
+	if len(cfg.Cards) > 0 {
+		cardsPtr := (*C.ShimPlacedCard)(unsafe.Pointer(uintptr(raw) + cardsOff))
+		cCards := unsafe.Slice(cardsPtr, len(cfg.Cards))
+		for i, pc := range cfg.Cards {
+			cCards[i] = C.ShimPlacedCard{
+				code:  C.uint32_t(pc.Code),
+				owner: C.uint8_t(pc.Owner & 0x1),
+				con:   C.uint8_t(pc.Con & 0x1),
+				loc:   C.uint32_t(pc.Loc),
+				seq:   C.uint32_t(pc.Seq),
+				pos:   C.uint32_t(pc.Pos),
+			}
+		}
+		cCfg.cards = cardsPtr
+		cCfg.card_count = C.uint32_t(len(cfg.Cards))
+	}
+
+	ptr := C.shim_duel_create_from_state(e.ptr, cCfg)
+	if ptr == nil {
+		return nil, errors.New("ocgcore: shim_duel_create_from_state failed")
 	}
 	return &Duel{ptr: ptr}, nil
 }

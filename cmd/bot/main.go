@@ -171,6 +171,11 @@ func main() {
 		ThinkBudget: *think,
 	})
 
+	liveCtx := &search.LiveContext{
+		SelfMainDeck:  deck.Main,
+		SelfExtraDeck: deck.Extra,
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -190,7 +195,7 @@ func main() {
 			AutoRematch: *rematch,
 			WaitForHost: *waitForHost,
 			Version:     ver,
-		}, engine, *verbose); err != nil {
+		}, engine, liveCtx, *verbose); err != nil {
 			if ctx.Err() != nil {
 				log.Printf("Shutting down.")
 				return
@@ -212,7 +217,7 @@ func main() {
 	}
 }
 
-func runSession(ctx context.Context, cfg protocol.ClientConfig, engine *search.Engine, verbose bool) error {
+func runSession(ctx context.Context, cfg protocol.ClientConfig, engine *search.Engine, liveCtx *search.LiveContext, verbose bool) error {
 	board := state.NewBoardState()
 	lastTurn := -1
 	turnIdleCount := 0
@@ -251,14 +256,14 @@ func runSession(ctx context.Context, cfg protocol.ClientConfig, engine *search.E
 				}
 			}
 
-			res, err := engine.ChooseAction(pCtx, board, prompt, nil, board.ActionLog)
+			res, err := engine.ChooseAction(pCtx, board, prompt, nil, board.ActionLog, liveCtx)
 			if err != nil {
 				return nil, fmt.Errorf("engine.ChooseAction: %w", err)
 			}
 			board.RecordAction(res.Response)
 			if verbose {
-				log.Printf("[bot] turn=%d phase=%#x prompt=%d -> resp=%x (%s)",
-					board.Turn, board.Phase, prompt.MsgType(), res.Response, res.String())
+				log.Printf("[bot] turn=%d phase=%#x prompt=%d -> resp=%x sims=%d (%s)",
+					board.Turn, board.Phase, prompt.MsgType(), res.Response, res.Simulations, res.String())
 			}
 			return res.Response, nil
 		},

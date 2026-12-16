@@ -28,6 +28,24 @@ typedef struct ShimDuelConfig {
     uint32_t extra_count[2];
 } ShimDuelConfig;
 
+typedef struct ShimPlacedCard {
+    uint32_t code;
+    uint8_t  owner;
+    uint8_t  con;
+    uint32_t loc;
+    uint32_t seq;
+    uint32_t pos;
+} ShimPlacedCard;
+
+typedef struct ShimStateConfig {
+    uint64_t              seed[4];
+    uint64_t              flags;       /* 0 defaults to DUEL_MODE_MR5 */
+    uint32_t              lp[2];       /* 0 defaults to 8000 */
+    uint8_t               turn_player; /* metadata; caller swaps seats 0<->1 when TurnPlayer==1 */
+    const ShimPlacedCard* cards;
+    uint32_t              card_count;
+} ShimStateConfig;
+
 typedef struct ShimStepResult {
     int32_t        status;          /* ShimStatus */
     const uint8_t* msg_data;        /* duel-owned concatenated [u32 len][u8 type][payload]... */
@@ -44,6 +62,7 @@ uint32_t  shim_env_card_count(const ShimEnv* env);
 const char* shim_env_last_error(const ShimEnv* env);
 
 ShimDuel* shim_duel_create(const ShimEnv* env, const ShimDuelConfig* cfg);
+ShimDuel* shim_duel_create_from_state(const ShimEnv* env, const ShimStateConfig* cfg);
 void      shim_duel_destroy(ShimDuel* duel);
 
 void      shim_duel_step(ShimDuel* duel, ShimStepResult* out);

@@ -39,6 +39,7 @@ func main() {
 	sideSize := flag.Int("side-size", 15, "Target Side Deck size for auto-build (0..15)")
 	gens := flag.Int("gens", 35, "GA generations")
 	simHands := flag.Int("sim-hands", 64, "Number of headless Turn-1 test hands to simulate (0 to skip)")
+	synergySwaps := flag.Bool("synergy-swaps", true, "Allow synergy-backed card swap mutations during GA optimization")
 	seed := flag.Uint64("seed", 42, "Deterministic RNG seed")
 	outPath := flag.String("out", "", "Optional output path to save built/optimized .ydk")
 	flag.Parse()
@@ -175,11 +176,12 @@ func main() {
 
 	if *optimize {
 		res, err := deckbuilder.OptimizeRatios(ctx, deck, pool, lookup, deckbuilder.OptConfig{
-			TargetMainSize: *targetSize,
-			Generations:    *gens,
-			SimHands:       *simHands,
-			Seed:           *seed,
-			Banlist:        bl,
+			TargetMainSize:    *targetSize,
+			Generations:       *gens,
+			SimHands:          *simHands,
+			AllowSynergySwaps: *synergySwaps,
+			Seed:              *seed,
+			Banlist:           bl,
 		})
 		if err != nil {
 			log.Fatalf("OptimizeRatios: %v", err)
@@ -199,7 +201,11 @@ func main() {
 		if len(res.Diffs) > 0 {
 			fmt.Println("\nRatio Changes:")
 			for _, d := range res.Diffs {
-				fmt.Printf("  %-36s %d -> %d\n", d.Name, d.Before, d.After)
+				tag := ""
+				if d.Before == 0 && d.After > 0 {
+					tag = " [NEW SYNERGY]"
+				}
+				fmt.Printf("  %-36s %d -> %d%s\n", d.Name, d.Before, d.After, tag)
 			}
 		}
 		if *outPath != "" {
@@ -247,8 +253,24 @@ func printReport(label string, rep deckbuilder.DeckReport, sim *deckbuilder.Turn
 		rep.GoingSecond6.AtLeast1Breaker*100,
 		rep.GoingSecond6.AtLeast1HandTrap*100)
 	if sim != nil {
-		fmt.Printf("  Turn-1 Sim (%d hands): Playable=%.1f%% | AvgScore=%.2f | AvgMon=%.2f | AvgBackrow=%.2f | AvgDisrupt=%.2f\n",
-			sim.HandsSimulated, sim.PlayableRate*100, sim.AvgBoardScore, sim.AvgMonsters, sim.AvgBackrow, sim.AvgDisruptions)
+		fmt.Printf("  Turn-1 Sim (%d hands): Playable=%.1f%% | AvgScore=%.2f | AvgMon=%.2f | AvgBackrow=%.2f | AvgDisrupt=%.2f | AvgDead=%.2f\n",
+			sim.HandsSimulated, sim.PlayableRate*100, sim.AvgBoardScore, sim.AvgMonsters, sim.AvgBackrow, sim.AvgDisruptions, sim.AvgDeadCards)
+		if len(sim.TopDeadCards) > 0 {
+			fmt.Println("  Top Dead Cards:")
+			limit := len(sim.TopDeadCards)
+			if limit > 5 {
+				limit = 5
+			}
+			for i := 0; i < limit; i++ {
+				dc := sim.TopDeadCards[i]
+				brickTag := ""
+				if dc.IsBrick {
+					brickTag = " [BRICK]"
+				}
+				fmt.Printf("    - %-32s dead in %.1f%% (%d/%d hands)%s\n",
+					dc.Name, dc.DeadRate*100, dc.DeadHands, sim.HandsSimulated, brickTag)
+			}
+		}
 	}
 }
 
@@ -469,12 +491,13 @@ func serveUI(
 	mux.HandleFunc("/api/optimize", func(w http.ResponseWriter, r *http.Request) {
 		_, curBL := getData()
 		var req struct {
-			YDK            string `json:"ydk"`
-			Format         string `json:"format"`
-			TargetMainSize int    `json:"target_main_size"`
-			Generations    int    `json:"generations"`
-			SimHands       int    `json:"sim_hands"`
-			Seed           uint64 `json:"seed"`
+			YDK               string `json:"ydk"`
+			Format            string `json:"format"`
+			TargetMainSize    int    `json:"target_main_size"`
+			Generations       int    `json:"generations"`
+			SimHands          int    `json:"sim_hands"`
+			AllowSynergySwaps *bool  `json:"allow_synergy_swaps"`
+			Seed              uint64 `json:"seed"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONErr(w, http.StatusBadRequest, err)
@@ -489,13 +512,18 @@ func serveUI(
 		if req.SimHands > 256 {
 			req.SimHands = 256
 		}
+		allowSwaps := true
+		if req.AllowSynergySwaps != nil {
+			allowSwaps = *req.AllowSynergySwaps
+		}
 		bl := curBL.Get(req.Format)
 		res, err := deckbuilder.OptimizeRatios(r.Context(), deck, pool, lookup, deckbuilder.OptConfig{
-			TargetMainSize: req.TargetMainSize,
-			Generations:    req.Generations,
-			SimHands:       req.SimHands,
-			Seed:           req.Seed,
-			Banlist:        bl,
+			TargetMainSize:    req.TargetMainSize,
+			Generations:       req.Generations,
+			SimHands:          req.SimHands,
+			AllowSynergySwaps: allowSwaps,
+			Seed:              req.Seed,
+			Banlist:           bl,
 		})
 		if err != nil {
 			writeJSONErr(w, http.StatusInternalServerError, err)

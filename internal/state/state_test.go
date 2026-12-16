@@ -72,3 +72,52 @@ func TestBoardStateMsgTrackingAndDeterminize(t *testing.T) {
 		t.Fatalf("expected 3 remaining deck cards, got %d (%v)", len(rem), rem)
 	}
 }
+
+func makeHintMsg(hintType, player uint8, data uint64) protocol.RawMsg {
+	body := make([]byte, 10)
+	body[0] = hintType
+	body[1] = player
+	binary.LittleEndian.PutUint64(body[2:10], data)
+	return protocol.RawMsg{Type: protocol.MsgHint, Body: body}
+}
+
+func TestBoardStateMsgHintTracking(t *testing.T) {
+	bs := NewBoardState()
+
+	// Player 0 receives HINT_SELECTMSG = HINTMSG_DISCARD (501)
+	bs.ApplyMsg(makeHintMsg(protocol.HintSelectMsg, 0, protocol.HintMsgDiscard))
+	if bs.LastHintType != protocol.HintSelectMsg {
+		t.Fatalf("expected LastHintType=%d, got %d", protocol.HintSelectMsg, bs.LastHintType)
+	}
+	if bs.LastSelectHint[0] != protocol.HintMsgDiscard || bs.LastSelectHint[1] != 0 {
+		t.Fatalf("unexpected LastSelectHint after p0 discard hint: %v", bs.LastSelectHint)
+	}
+
+	// Player 1 receives HINT_SELECTMSG = HINTMSG_ATOHAND (506) -> must NOT clobber player 0!
+	bs.ApplyMsg(makeHintMsg(protocol.HintSelectMsg, 1, protocol.HintMsgAToHand))
+	if bs.LastSelectHint[0] != protocol.HintMsgDiscard || bs.LastSelectHint[1] != protocol.HintMsgAToHand {
+		t.Fatalf("opponent hint clobbered player 0 hint: %v", bs.LastSelectHint)
+	}
+
+	// Non-select hint (HINT_OPSELECTED) updates LastHintType but preserves LastSelectHint
+	bs.ApplyMsg(makeHintMsg(protocol.HintOpSelected, 1, 999))
+	if bs.LastHintType != protocol.HintOpSelected {
+		t.Fatalf("expected LastHintType=%d, got %d", protocol.HintOpSelected, bs.LastHintType)
+	}
+	if bs.LastSelectHint[0] != protocol.HintMsgDiscard || bs.LastSelectHint[1] != protocol.HintMsgAToHand {
+		t.Fatalf("non-select hint should not overwrite LastSelectHint: %v", bs.LastSelectHint)
+	}
+
+	// MSG_NEW_TURN clears hints
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgNewTurn, Body: []byte{1}})
+	if bs.LastHintType != 0 || bs.LastSelectHint[0] != 0 || bs.LastSelectHint[1] != 0 {
+		t.Fatalf("expected hints cleared on MSG_NEW_TURN, got type=%d hints=%v", bs.LastHintType, bs.LastSelectHint)
+	}
+
+	// Reset() clears hints
+	bs.ApplyMsg(makeHintMsg(protocol.HintSelectMsg, 0, protocol.HintMsgDestroy))
+	bs.Reset()
+	if bs.LastHintType != 0 || bs.LastSelectHint[0] != 0 || bs.LastSelectHint[1] != 0 {
+		t.Fatalf("expected hints cleared on Reset(), got type=%d hints=%v", bs.LastHintType, bs.LastSelectHint)
+	}
+}

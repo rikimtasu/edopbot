@@ -228,6 +228,70 @@ const (
 	MsgRemoveCards         uint8 = 190
 )
 
+// MSG_HINT types (from constant.lua).
+const (
+	HintEvent       uint8 = 1
+	HintMessage     uint8 = 2
+	HintSelectMsg   uint8 = 3
+	HintOpSelected  uint8 = 4
+	HintEffect      uint8 = 5
+	HintRace        uint8 = 6
+	HintAttrib      uint8 = 7
+	HintCode        uint8 = 8
+	HintNumber      uint8 = 9
+	HintCard        uint8 = 10
+	HintZone        uint8 = 11
+	HintSkill       uint8 = 200
+	HintSkillCover  uint8 = 201
+	HintSkillFlip   uint8 = 202
+	HintSkillRemove uint8 = 203
+)
+
+// Standard HINTMSG_* codes sent in MSG_HINT(HINT_SELECTMSG) (from constant.lua).
+const (
+	HintMsgRelease         uint64 = 500
+	HintMsgDiscard         uint64 = 501
+	HintMsgDestroy         uint64 = 502
+	HintMsgRemove          uint64 = 503
+	HintMsgToGrave         uint64 = 504
+	HintMsgRToHand         uint64 = 505
+	HintMsgAToHand         uint64 = 506
+	HintMsgToDeck          uint64 = 507
+	HintMsgSummon          uint64 = 508
+	HintMsgSpSummon        uint64 = 509
+	HintMsgSet             uint64 = 510
+	HintMsgFMaterial       uint64 = 511
+	HintMsgSMaterial       uint64 = 512
+	HintMsgXMaterial       uint64 = 513
+	HintMsgFaceUp          uint64 = 514
+	HintMsgFaceDown        uint64 = 515
+	HintMsgAttack          uint64 = 516
+	HintMsgDefense         uint64 = 517
+	HintMsgEquip           uint64 = 518
+	HintMsgRemoveXyz       uint64 = 519
+	HintMsgControl         uint64 = 520
+	HintMsgDesReplace      uint64 = 521
+	HintMsgFaceUpAttack    uint64 = 522
+	HintMsgFaceUpDefense   uint64 = 523
+	HintMsgFaceDownAttack  uint64 = 524
+	HintMsgFaceDownDefense uint64 = 525
+	HintMsgConfirm         uint64 = 526
+	HintMsgToField         uint64 = 527
+	HintMsgPosChange       uint64 = 528
+	HintMsgSelf            uint64 = 529
+	HintMsgOppo            uint64 = 530
+	HintMsgTribute         uint64 = 531
+	HintMsgDeattachFrom    uint64 = 532
+	HintMsgLMaterial       uint64 = 533
+	HintMsgAttackTarget    uint64 = 549
+	HintMsgEffect          uint64 = 550
+	HintMsgTarget          uint64 = 551
+	HintMsgSelect          uint64 = 560
+	HintMsgNegate          uint64 = 575
+	HintMsgAttach          uint64 = 578
+	HintMsgRToGrave        uint64 = 579
+)
+
 // Announce Card RPN opcodes.
 const (
 	OpcodeAdd          uint64 = 0x4000000000000000

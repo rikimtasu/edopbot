@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"edopbot/internal/search"
 )
 
 //go:embed assets/deck_types.json
@@ -203,4 +205,61 @@ func (c *DeckTypeCatalog) Summaries(format string) []DeckTypeSummary {
 		}
 	})
 	return out
+}
+
+// BuildOppDeckProfiles materializes archetype -> Main Deck card-list profiles from the offline
+// catalog for live shadow-state ISMCTS opponent deck inference.
+func (c *DeckTypeCatalog) BuildOppDeckProfiles(lookup *search.CardLookup, format string) map[string][]uint32 {
+	if c == nil || len(c.DeckTypes) == 0 {
+		return nil
+	}
+	fmtNorm := NormalizeFormat(format)
+	profiles := make(map[string][]uint32, len(c.DeckTypes))
+	for i := range c.DeckTypes {
+		dt := &c.DeckTypes[i]
+		var weights []CardWeight
+		switch fmtNorm {
+		case FormatOCG:
+			weights = dt.OCGCards
+		case FormatMD:
+			weights = dt.MDCards
+		default:
+			weights = dt.TCGCards
+		}
+		if len(weights) == 0 {
+			weights = dt.TCGCards
+		}
+		if len(weights) == 0 {
+			weights = dt.OCGCards
+		}
+		if len(weights) == 0 {
+			weights = dt.MDCards
+		}
+		if len(weights) == 0 {
+			continue
+		}
+		cards := make([]uint32, 0, 50)
+		for _, cw := range weights {
+			if cw.Code == 0 {
+				continue
+			}
+			if lookup != nil && lookup.Get(cw.Code) == nil {
+				continue
+			}
+			copies := cw.Copies
+			if copies <= 0 {
+				copies = 1
+			}
+			if copies > 3 {
+				copies = 3
+			}
+			for k := 0; k < copies; k++ {
+				cards = append(cards, cw.Code)
+			}
+		}
+		if len(cards) > 0 {
+			profiles[dt.Name] = cards
+		}
+	}
+	return profiles
 }

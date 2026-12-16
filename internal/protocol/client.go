@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -34,6 +35,10 @@ type ClientHandlers struct {
 	OnDuelStart func()
 	OnDuelEnd   func()
 	OnGameMsg   func(msg RawMsg)
+	// OnChangeSide is invoked on STOC_CHANGE_SIDE between games in a Best-of-3 match.
+	// It receives whether the bot won the last game, revealed opponent card codes, and current
+	// Main/Extra/Side slices, returning updated slices preserving exact Main/Extra/Side counts.
+	OnChangeSide func(lastWon bool, oppSeenCards []uint32, main, extra, side []uint32) (newMain, newExtra, newSide []uint32)
 	// OnPrompt is called when an interactive MSG_SELECT_* / MSG_ANNOUNCE_* / MSG_SORT_* arrives.
 	// It returns the raw CTOS_RESPONSE bytes to send back to the server.
 	OnPrompt func(ctx context.Context, prompt Prompt) ([]byte, error)
@@ -198,7 +203,17 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 		sideDeck       = append([]uint32(nil), c.cfg.SideDeck...)
 		rejectedCodes  = make(map[uint32]bool)
 		deckAutoFixes  int
+		selfPlayer     uint8
+		lastWon        bool
+		oppSeenSet     = make(map[uint32]bool)
+		oppSeenCards   []uint32
 	)
+	recordOppCard := func(code uint32) {
+		if code != 0 && !oppSeenSet[code] {
+			oppSeenSet[code] = true
+			oppSeenCards = append(oppSeenCards, code)
+		}
+	}
 
 	sendDeckAndReady := func() error {
 		deckPayload := EncodeUpdateDeck(mainDeck, extraDeck, sideDeck)
@@ -374,7 +389,21 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 			}
 
 		case STOCChangeSide:
-			c.logf("Siding phase -> submitting deck unchanged")
+			if c.handlers.OnChangeSide != nil {
+				seenCopy := append([]uint32(nil), oppSeenCards...)
+				newMain, newExtra, newSide := c.handlers.OnChangeSide(lastWon, seenCopy, mainDeck, extraDeck, sideDeck)
+				if len(newMain) == len(mainDeck) && len(newExtra) == len(extraDeck) && len(newSide) == len(sideDeck) && len(newMain) > 0 {
+					mainDeck = append([]uint32(nil), newMain...)
+					extraDeck = append([]uint32(nil), newExtra...)
+					sideDeck = append([]uint32(nil), newSide...)
+					c.logf("Siding phase -> applied Bo3 side plan (lastWon=%v, oppSeen=%d, main=%d/extra=%d/side=%d)",
+						lastWon, len(seenCopy), len(mainDeck), len(extraDeck), len(sideDeck))
+				} else {
+					c.logf("Siding phase -> ignored invalid side swap counts; submitting deck unchanged")
+				}
+			} else {
+				c.logf("Siding phase -> submitting deck unchanged")
+			}
 			deckPayload := EncodeUpdateDeck(mainDeck, extraDeck, sideDeck)
 			if err := WriteFrame(conn, CTOSUpdateDeck, deckPayload); err != nil {
 				return runOnceOutcome{}, err
@@ -423,6 +452,49 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 			raw := RawMsg{
 				Type: payload[0],
 				Body: payload[1:],
+			}
+			// Track match outcome and revealed opponent cards for Bo3 OnChangeSide siding.
+			switch raw.Type {
+			case MsgStart:
+				if len(raw.Body) >= 1 {
+					selfPlayer = raw.Body[0] & 0x1
+				}
+			case MsgWin:
+				if len(raw.Body) >= 1 {
+					lastWon = (raw.Body[0] & 0x1) == selfPlayer
+				}
+			case MsgMove:
+				if len(raw.Body) >= 24 {
+					code := binary.LittleEndian.Uint32(raw.Body[0:4])
+					prevCon := raw.Body[4] & 0x1
+					currCon := raw.Body[14] & 0x1
+					if prevCon != selfPlayer || currCon != selfPlayer {
+						recordOppCard(code)
+					}
+				}
+			case MsgPosChange:
+				if len(raw.Body) >= 9 {
+					code := binary.LittleEndian.Uint32(raw.Body[0:4])
+					if (raw.Body[4] & 0x1) != selfPlayer {
+						recordOppCard(code)
+					}
+				}
+			case MsgChaining:
+				if len(raw.Body) >= 20 {
+					code := binary.LittleEndian.Uint32(raw.Body[0:4])
+					if (raw.Body[14] & 0x1) != selfPlayer {
+						recordOppCard(code)
+					}
+				}
+			case MsgDraw:
+				if len(raw.Body) >= 5 && (raw.Body[0]&0x1) != selfPlayer {
+					cnt := int(binary.LittleEndian.Uint32(raw.Body[1:5]))
+					off := 5
+					for i := 0; i < cnt && off+8 <= len(raw.Body); i++ {
+						recordOppCard(binary.LittleEndian.Uint32(raw.Body[off : off+4]))
+						off += 8
+					}
+				}
 			}
 			if c.handlers.OnGameMsg != nil {
 				c.handlers.OnGameMsg(raw)

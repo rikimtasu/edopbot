@@ -13,8 +13,10 @@ import (
 	"sync"
 	"testing"
 
+	"edopbot/internal/botrunner"
 	"edopbot/internal/carddb"
 	"edopbot/internal/deckbuilder"
+	"edopbot/internal/ocgcore"
 	"edopbot/internal/protocol"
 	"edopbot/internal/search"
 )
@@ -206,11 +208,16 @@ func TestOfflineArtStoreAndHTTPCaching(t *testing.T) {
 		t.Fatalf("expected 304 Not Modified on matching ETag, got %d", rec304.Code)
 	}
 
-	// Serve from .ypk archive
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cards/art?code=89631139", nil))
-	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), zipJpgBytes) {
-		t.Fatalf(".ypk serve failed: code=%d len=%d", rec.Code, rec.Body.Len())
+	// Serve from .ypk archive (verifies cached *zip.ReadCloser and repeated O(1) reads)
+	if len(store.zipReaders) != 1 {
+		t.Fatalf("expected 1 cached *zip.ReadCloser in store.zipReaders, got %d", len(store.zipReaders))
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cards/art?code=89631139", nil))
+		if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), zipJpgBytes) {
+			t.Fatalf(".ypk cached serve attempt %d failed: code=%d len=%d", attempt, rec.Code, rec.Body.Len())
+		}
 	}
 
 	// Serve from SQLite card_art.db blob
@@ -261,6 +268,14 @@ func TestOfflineArtStoreAndHTTPCaching(t *testing.T) {
 	}
 	if !store.Has(10045474) {
 		t.Fatalf("expected synced card 10045474 to now be cached in card_art.db")
+	}
+
+	// Clean Close() releases all cached *zip.ReadCloser handles and SQLite DB without error.
+	if err := store.Close(); err != nil {
+		t.Fatalf("store.Close(): %v", err)
+	}
+	if len(store.zipReaders) != 0 || store.db != nil {
+		t.Fatalf("expected zipReaders and db cleared after Close(), got readers=%d db=%v", len(store.zipReaders), store.db)
 	}
 }
 
@@ -397,5 +412,122 @@ func TestHeavyEndpointHardeningAndThrottling(t *testing.T) {
 	}
 	if okCount == 0 || conflictCount == 0 {
 		t.Fatalf("expected concurrent /api/optimize to allow 1+ and reject overlapping with 409, got codes=%v", codes)
+	}
+}
+
+func TestBotEndpointsAndTestHandTraceHandler(t *testing.T) {
+	lookup, err := search.LoadCardLookup("../../data/card_index.db")
+	if err != nil {
+		t.Fatalf("LoadCardLookup: %v", err)
+	}
+	blCat, err := deckbuilder.LoadBanlistCatalog("../../data/lflists")
+	if err != nil {
+		t.Fatalf("LoadBanlistCatalog: %v", err)
+	}
+	env, err := ocgcore.NewEnv("../../data/cards.cdb", "../../third_party/scripts")
+	if err != nil {
+		t.Fatalf("NewEnv: %v", err)
+	}
+	defer env.Close()
+	pool, err := ocgcore.NewWorkerPool(env, 2)
+	if err != nil {
+		t.Fatalf("NewWorkerPool: %v", err)
+	}
+	defer pool.Close()
+
+	runner := botrunner.NewRunner()
+	defer runner.Stop()
+	store, _ := NewOfflineArtStore("")
+
+	h := NewHandler(Config{
+		DefaultFormat: deckbuilder.FormatTCG,
+		Lookup:        lookup,
+		Catalog:       &deckbuilder.DeckTypeCatalog{Source: "offline"},
+		Banlists:      blCat,
+		Locale:        deckbuilder.LoadOfflineLocaleData("", "", ""),
+		Pool:          pool,
+		ArtStore:      store,
+		BotRunner:     runner,
+	})
+
+	// 1. GET /api/bot/status returns idle status JSON
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/bot/status", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/bot/status failed: %d", rec.Code)
+	}
+	var st botrunner.StatusSnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode bot status: %v", err)
+	}
+	if st.Running || st.Connected || st.SelfLP != 8000 || st.OppLP != 8000 {
+		t.Fatalf("unexpected initial bot status: %+v", st)
+	}
+
+	// 2. Non-POST on /api/bot/start, /api/bot/stop, /api/testhand returns 405
+	for _, ep := range []string{"/api/bot/start", "/api/bot/stop", "/api/testhand"} {
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, httptest.NewRequest(http.MethodGet, ep, nil))
+		if r.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("GET %s: expected 405, got %d", ep, r.Code)
+		}
+	}
+
+	// 3. POST /api/bot/stop succeeds cleanly when idle
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bot/stop", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/bot/stop failed: %d", rec.Code)
+	}
+
+	// 4. POST /api/testhand: Draw 5 (Going 1st), Draw 6 (Going 2nd), and Play Out Turn 1 in ocgcore
+	ydkRaw, err := os.ReadFile("../../decks/starter_warrior.ydk")
+	if err != nil {
+		t.Fatalf("read starter_warrior.ydk: %v", err)
+	}
+
+	// Draw 5 (no playout)
+	bodyDraw5, _ := json.Marshal(map[string]any{
+		"ydk":          string(ydkRaw),
+		"going_second": false,
+		"seed":         123,
+		"play_out":     false,
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/testhand", bytes.NewReader(bodyDraw5)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/testhand draw5 failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var draw5Resp struct {
+		Trace deckbuilder.HandTraceResult `json:"trace"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &draw5Resp); err != nil {
+		t.Fatalf("decode draw5Resp: %v", err)
+	}
+	if len(draw5Resp.Trace.OpeningHand) != 5 || draw5Resp.Trace.PlayedOut {
+		t.Fatalf("unexpected draw5 trace: hand=%d playedOut=%v", len(draw5Resp.Trace.OpeningHand), draw5Resp.Trace.PlayedOut)
+	}
+
+	// Play Out Turn 1 (Going 2nd -> 6 cards + ocgcore steps + EndBoard)
+	bodyPlay, _ := json.Marshal(map[string]any{
+		"ydk":          string(ydkRaw),
+		"going_second": true,
+		"seed":         42,
+		"play_out":     true,
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/testhand", bytes.NewReader(bodyPlay)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/testhand play_out failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var playResp struct {
+		Trace deckbuilder.HandTraceResult `json:"trace"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &playResp); err != nil {
+		t.Fatalf("decode playResp: %v", err)
+	}
+	if len(playResp.Trace.OpeningHand) != 6 || !playResp.Trace.PlayedOut || playResp.Trace.EndBoard == nil || len(playResp.Trace.Steps) == 0 {
+		t.Fatalf("unexpected play_out trace: hand=%d playedOut=%v steps=%d endBoard=%v",
+			len(playResp.Trace.OpeningHand), playResp.Trace.PlayedOut, len(playResp.Trace.Steps), playResp.Trace.EndBoard)
 	}
 }

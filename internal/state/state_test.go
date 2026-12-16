@@ -199,3 +199,42 @@ func TestBoardStateHashChangesOnCardMovement(t *testing.T) {
 		t.Fatalf("expected StateHash to change after DeckCount change")
 	}
 }
+
+func TestBoardStateAttackedThisTurnTracking(t *testing.T) {
+	bs := NewBoardState()
+	bs.Turn = 2
+
+	// Build 20-byte MSG_ATTACK body: attacker LocInfo(10B: controller=0, loc=MZone, seq=2) + target LocInfo(10B)
+	atkBody := make([]byte, 20)
+	atkBody[0] = 0
+	atkBody[1] = uint8(protocol.LocationMZone)
+	binary.LittleEndian.PutUint32(atkBody[2:6], 2)
+	binary.LittleEndian.PutUint32(atkBody[6:10], protocol.PosFaceUpAttack)
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgAttack, Body: atkBody})
+
+	key0 := (uint32(0) << 8) | 2
+	if !bs.AttackedThisTurn[key0] {
+		t.Fatalf("expected AttackedThisTurn[%#x] == true after MSG_ATTACK", key0)
+	}
+	if bs.AttackedThisTurn[(uint32(0)<<8)|0] {
+		t.Fatalf("unexpected AttackedThisTurn entry for unattacked slot 0")
+	}
+
+	// MSG_NEW_TURN clears AttackedThisTurn
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgNewTurn, Body: []byte{1}})
+	if len(bs.AttackedThisTurn) != 0 {
+		t.Fatalf("expected AttackedThisTurn cleared on MSG_NEW_TURN, got %v", bs.AttackedThisTurn)
+	}
+
+	// Player 1 attack recorded then cleared on Reset()
+	atkBody[0] = 1
+	binary.LittleEndian.PutUint32(atkBody[2:6], 4)
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgAttack, Body: atkBody})
+	if !bs.AttackedThisTurn[(uint32(1)<<8)|4] {
+		t.Fatalf("expected player 1 seq 4 marked attacked")
+	}
+	bs.Reset()
+	if len(bs.AttackedThisTurn) != 0 {
+		t.Fatalf("expected AttackedThisTurn cleared on Reset(), got %v", bs.AttackedThisTurn)
+	}
+}

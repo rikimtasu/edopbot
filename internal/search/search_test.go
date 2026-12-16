@@ -1252,3 +1252,120 @@ func TestChooseWorkerCountScaling(t *testing.T) {
 		t.Fatalf("chooseWorkerCount(32, 10ms) = %d, expected <= 4 for tiny budget", got)
 	}
 }
+
+func TestOpponentArchetypeInferenceAndShadowSampling(t *testing.T) {
+	syn := &CardLookup{
+		Cards: map[uint32]*carddb.CardRecord{
+			// Generic staple
+			14558127: {ID: 14558127, Name: "Ash Blossom & Joyous Spring", Type: protocol.TypeMonster | protocol.TypeEffect},
+			// Blue-Eyes archetype
+			89631139: {ID: 89631139, Name: "Blue-Eyes White Dragon", Type: protocol.TypeMonster | protocol.TypeNormal, Setcodes: [4]uint16{0x00dd}},
+			8240199:  {ID: 8240199, Name: "Sage with Eyes of Blue", Type: protocol.TypeMonster | protocol.TypeEffect, Setcodes: [4]uint16{0x00dd}},
+			38517737: {ID: 38517737, Name: "Blue-Eyes Alternative White Dragon", Type: protocol.TypeMonster | protocol.TypeEffect, Setcodes: [4]uint16{0x00dd}},
+			// Sky Striker archetype
+			26077387: {ID: 26077387, Name: "Sky Striker Ace - Raye", Type: protocol.TypeMonster | protocol.TypeEffect, Setcodes: [4]uint16{0x1115}},
+			63166095: {ID: 63166095, Name: "Sky Striker Mobilize - Engage!", Type: protocol.TypeSpell, Setcodes: [4]uint16{0x0115}},
+			98338152: {ID: 98338152, Name: "Sky Striker Mecha - Widow Anchor", Type: protocol.TypeSpell | protocol.TypeQuickPlay, Setcodes: [4]uint16{0x0115}},
+		},
+	}
+
+	liveCtx := &LiveContext{
+		OppDeckProfiles: map[string][]uint32{
+			"Blue-Eyes":   {89631139, 89631139, 89631139, 8240199, 8240199, 8240199, 38517737, 38517737, 14558127},
+			"Sky Striker": {26077387, 26077387, 26077387, 63166095, 63166095, 98338152, 98338152, 14558127},
+		},
+	}
+
+	// 1. Generic staple alone (Ash Blossom in opponent GY) must NOT trigger a false archetype match.
+	stStaple := state.NewBoardState()
+	stStaple.Players[1].Grave = []state.CardInstance{{Code: 14558127}}
+	if arch, _ := InferOpponentArchetype(stStaple, 1, liveCtx, syn); arch != "" {
+		t.Fatalf("expected no archetype inference from generic Ash Blossom alone, got %q", arch)
+	}
+
+	// 2. Revealed Sky Striker cards (Raye on field + Engage in GY) infer "Sky Striker" and subtract revealed copies.
+	stSS := state.NewBoardState()
+	stSS.Turn = 2
+	stSS.TurnPlayer = 0
+	stSS.Players[1].MZone[0] = &state.CardInstance{Code: 26077387, Position: protocol.PosFaceUpAttack, Public: true}
+	stSS.Players[1].Grave = []state.CardInstance{{Code: 63166095, Public: true}, {Code: 63166095, Public: true}}
+	stSS.Players[1].Hand = []state.CardInstance{{Code: 0}, {Code: 0}}
+	stSS.Players[1].DeckCount = 5
+
+	arch, rem := InferOpponentArchetype(stSS, 1, liveCtx, syn)
+	if arch != "Sky Striker" {
+		t.Fatalf("expected inferred opponent archetype 'Sky Striker', got %q", arch)
+	}
+	// Both copies of Engage (63166095) were already revealed in GY -> 0 copies should remain in inferred pool.
+	rayeCount := 0
+	for _, c := range rem {
+		if c == 63166095 {
+			t.Fatalf("expected already-revealed Engage (63166095) subtracted from inferred pool, got %v", rem)
+		}
+		if c == 26077387 {
+			rayeCount++
+		}
+	}
+	if rayeCount != 2 {
+		t.Fatalf("expected 2 remaining copies of Raye (3 - 1 revealed), got %d in %v", rayeCount, rem)
+	}
+
+	// 3. buildShadowStateConfig samples hidden opponent hand cards from the inferred profile.
+	eng := NewEngine(nil, syn, Config{})
+	sCfg := eng.buildShadowStateConfig(stSS, 0, 0, true, liveCtx, eng.oppFallbackPool, rand.New(rand.NewSource(9)))
+	ssSet := map[uint32]bool{26077387: true, 98338152: true, 14558127: true}
+	oppHandSampled := 0
+	for _, pc := range sCfg.Cards {
+		if pc.Owner == 1 && pc.Loc == protocol.LocationHand {
+			oppHandSampled++
+			if !ssSet[pc.Code] {
+				t.Fatalf("expected hidden opponent hand card sampled from inferred Sky Striker profile, got %d", pc.Code)
+			}
+		}
+	}
+	if oppHandSampled != 2 {
+		t.Fatalf("expected 2 hidden opponent hand cards sampled, got %d", oppHandSampled)
+	}
+}
+
+func TestFilterBlockedBattleResponses(t *testing.T) {
+	st := state.NewBoardState()
+	st.Turn = 1
+	st.Players[0].MZone[0] = &state.CardInstance{Code: 1362589, Position: protocol.PosFaceUpAttack}
+	st.Players[0].MZone[1] = &state.CardInstance{Code: 423705, Position: protocol.PosFaceUpAttack}
+	st.AttackedThisTurn[(uint32(0)<<8)|0] = true // seq 0 already attacked
+
+	liveBattle := &protocol.SelectBattleCmdPrompt{
+		PlayerID: 0,
+		Attackables: []protocol.AttackableCard{
+			{Code: 423705, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 1},
+		},
+		CanM2: true,
+	}
+	blocked := buildBlockedBattleAttackers(st, liveBattle)
+	if !blocked[blockedAttackKey{code: 1362589, seq: 0}] {
+		t.Fatalf("expected already-attacked monster (1362589@0) to be blocked")
+	}
+	if blocked[blockedAttackKey{code: 423705, seq: 1}] {
+		t.Fatalf("expected fresh attacker (423705@1) NOT to be blocked")
+	}
+
+	shadowBattle := &protocol.SelectBattleCmdPrompt{
+		PlayerID: 0,
+		Attackables: []protocol.AttackableCard{
+			{Code: 1362589, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0},
+			{Code: 423705, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 1},
+		},
+		CanM2: true,
+	}
+	resps, _ := protocol.LegalResponses(shadowBattle, nil)
+	filtered := filterBlockedBattleResponses(shadowBattle, resps, st, blocked)
+	if len(filtered) != 2 { // seq 1 attack + CanM2
+		t.Fatalf("expected 2 legal battle responses after filtering already-attacked seq 0, got %d", len(filtered))
+	}
+	for _, r := range filtered {
+		if binary.LittleEndian.Uint32(r) == binary.LittleEndian.Uint32(protocol.EncodeCmdResponse(1, 0)) {
+			t.Fatalf("blocked attacker (1362589@0) should have been filtered out")
+		}
+	}
+}

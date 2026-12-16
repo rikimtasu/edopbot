@@ -901,3 +901,189 @@ func BuildSidePlan(d *Deck, lookup *search.CardLookup) *SidePlan {
 		GoingSecondOut: g2Out,
 	}
 }
+
+// ApplySidePlan executes valid 1-for-1 swaps between Main and Side decks according to plan
+// (goingFirst=true uses GoingFirstIn/GoingFirstOut, goingFirst=false uses GoingSecondIn/GoingSecondOut),
+// prioritizing matchup-relevant Side cards based on revealed opponent cards (GY-heavy, backrow-heavy,
+// or combo-heavy strategies) while preserving exact Main/Extra/Side total counts and 3-copy limits.
+func ApplySidePlan(
+	deck *Deck,
+	plan *SidePlan,
+	goingFirst bool,
+	oppSeen []uint32,
+	lookup *search.CardLookup,
+) *Deck {
+	if deck == nil {
+		return nil
+	}
+	out := &Deck{
+		Name:  deck.Name,
+		Main:  append([]uint32(nil), deck.Main...),
+		Extra: append([]uint32(nil), deck.Extra...),
+		Side:  append([]uint32(nil), deck.Side...),
+	}
+	if len(out.Main) < 40 || len(out.Main) > 60 || len(out.Side) == 0 || lookup == nil {
+		return out
+	}
+	if plan == nil {
+		plan = BuildSidePlan(out, lookup)
+	}
+	if plan == nil {
+		return out
+	}
+
+	var inItems, outItems []SideSwapItem
+	if goingFirst {
+		inItems = append(inItems, plan.GoingFirstIn...)
+		outItems = append(outItems, plan.GoingFirstOut...)
+	} else {
+		inItems = append(inItems, plan.GoingSecondIn...)
+		outItems = append(outItems, plan.GoingSecondOut...)
+	}
+	if len(inItems) == 0 || len(outItems) == 0 {
+		return out
+	}
+
+	// Analyze revealed opponent cards to prioritize matchup-relevant side-ins.
+	oppGYCount := 0
+	oppBackrowCount := 0
+	oppComboCount := 0
+	seenSet := make(map[uint32]bool, len(oppSeen))
+	for _, code := range oppSeen {
+		if code == 0 || seenSet[code] {
+			continue
+		}
+		seenSet[code] = true
+		cd := lookup.Get(code)
+		if cd == nil {
+			continue
+		}
+		lowDesc := strings.ToLower(cd.Desc)
+		if (cd.Type&protocol.TypeTrap) != 0 || ((cd.Type&protocol.TypeSpell) != 0 && (cd.Type&(protocol.TypeContinuous|protocol.TypeField)) != 0) {
+			oppBackrowCount++
+		}
+		if strings.Contains(lowDesc, "graveyard") || strings.Contains(lowDesc, "from your gy") || strings.Contains(lowDesc, "in your gy") {
+			oppGYCount++
+		}
+		if (cd.Type&(protocol.TypeLink|protocol.TypeSynchro|protocol.TypeXyz|protocol.TypeFusion)) != 0 || cd.RoleMask.Has(carddb.RoleStarter) || cd.RoleMask.Has(carddb.RoleExtender) {
+			oppComboCount++
+		}
+	}
+	oppBackrowHeavy := oppBackrowCount >= 2
+	oppGYHeavy := oppGYCount >= 2
+	oppComboHeavy := oppComboCount >= 3
+
+	sidePriority := func(code uint32) float64 {
+		cd := lookup.Get(code)
+		if cd == nil {
+			return 0
+		}
+		lowDesc := strings.ToLower(cd.Desc)
+		score := 0.0
+		if oppBackrowHeavy {
+			if code == 18144506 || code == 14532163 || code == 8267140 || code == 43898403 || code == 15693423 || code == 23002292 ||
+				strings.Contains(lowDesc, "spell/trap") || strings.Contains(lowDesc, "spells/traps") {
+				score += 4.0
+			}
+		}
+		if oppGYHeavy {
+			if code == 91800273 || code == 99188141 || code == 73642296 || code == 24508238 || code == 33854624 || code == 6637331 ||
+				(strings.Contains(lowDesc, "banish") && (strings.Contains(lowDesc, "gy") || strings.Contains(lowDesc, "graveyard"))) {
+				score += 3.5
+			}
+		}
+		if oppComboHeavy {
+			if code == 27204311 || code == 94145021 || code == 42141493 || code == 54693926 || code == 24299458 ||
+				cd.RoleMask.Has(carddb.RoleHandTrap) || cd.RoleMask.Has(carddb.RoleBoardBreaker) {
+				score += 2.5
+			}
+		}
+		return score
+	}
+
+	sort.SliceStable(inItems, func(i, j int) bool {
+		return sidePriority(inItems[i].Code) > sidePriority(inItems[j].Code)
+	})
+
+	mainCounts := make(map[uint32]int, len(out.Main))
+	for _, c := range out.Main {
+		mainCounts[c]++
+	}
+	sideCounts := make(map[uint32]int, len(out.Side))
+	for _, c := range out.Side {
+		sideCounts[c]++
+	}
+
+	var inList []uint32
+	remSide := make(map[uint32]int, len(sideCounts))
+	for k, v := range sideCounts {
+		remSide[k] = v
+	}
+	projMain := make(map[uint32]int, len(mainCounts))
+	for k, v := range mainCounts {
+		projMain[k] = v
+	}
+	for _, item := range inItems {
+		for k := 0; k < item.Copies; k++ {
+			if remSide[item.Code] <= 0 || projMain[item.Code] >= 3 {
+				continue
+			}
+			inList = append(inList, item.Code)
+			remSide[item.Code]--
+			projMain[item.Code]++
+		}
+	}
+
+	var outList []uint32
+	remMain := make(map[uint32]int, len(mainCounts))
+	for k, v := range mainCounts {
+		remMain[k] = v
+	}
+	for _, item := range outItems {
+		for k := 0; k < item.Copies; k++ {
+			if remMain[item.Code] <= 0 {
+				continue
+			}
+			outList = append(outList, item.Code)
+			remMain[item.Code]--
+		}
+	}
+
+	n := len(inList)
+	if len(outList) < n {
+		n = len(outList)
+	}
+	if n == 0 {
+		return out
+	}
+
+	removeOne := func(slice []uint32, target uint32) ([]uint32, bool) {
+		for i, c := range slice {
+			if c == target {
+				return append(slice[:i], slice[i+1:]...), true
+			}
+		}
+		return slice, false
+	}
+
+	for i := 0; i < n; i++ {
+		inCode := inList[i]
+		outCode := outList[i]
+		if inCode == outCode {
+			continue
+		}
+		nextMain, okM := removeOne(out.Main, outCode)
+		if !okM {
+			continue
+		}
+		nextSide, okS := removeOne(out.Side, inCode)
+		if !okS {
+			out.Main = append(nextMain, outCode)
+			continue
+		}
+		out.Main = append(nextMain, inCode)
+		out.Side = append(nextSide, outCode)
+	}
+
+	return out
+}

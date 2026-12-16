@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"edopbot/internal/botrunner"
 	"edopbot/internal/deckbuilder"
 	"edopbot/internal/deckoptui"
 	"edopbot/internal/ocgcore"
@@ -116,6 +117,9 @@ func main() {
 	log.Printf("Starting EDOPBot Desktop GUI (MyGo) | %d cards | %d offline JP cards | %d archetypes",
 		len(lookup.Cards), locale.JACount(), len(locale.AllArchetypes()))
 
+	botRunner := botrunner.NewRunner()
+	defer botRunner.Stop()
+
 	err = deckoptui.RunDesktopApp(deckoptui.Config{
 		DefaultDeckPath: resolvedDeck,
 		DefaultFormat:   *format,
@@ -132,6 +136,7 @@ func main() {
 		Banlists:        banlists,
 		Locale:          locale,
 		Pool:            pool,
+		BotRunner:       botRunner,
 	})
 	if err != nil {
 		log.Fatalf("EDOPBot Desktop GUI error: %v", err)

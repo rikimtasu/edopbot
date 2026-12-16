@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"edopbot/internal/carddb"
 	"edopbot/internal/ocgcore"
+	"edopbot/internal/protocol"
 	"edopbot/internal/search"
 )
 
@@ -571,4 +573,93 @@ func TestSimulateTurn1HandTrapResilience(t *testing.T) {
 	}
 	t.Logf("Hand-trap resilience (16 hands, rate=1.0): disrupted=%d playThrough=%.1f%% playable=%.1f%%",
 		rep1.HandsDisrupted, rep1.PlayThroughHTRate*100, rep1.PlayableRate*100)
+}
+
+func TestApplySidePlanBo3Swaps(t *testing.T) {
+	lookup := &search.CardLookup{
+		Cards: map[uint32]*carddb.CardRecord{
+			// Core Main monsters
+			1001: {ID: 1001, Name: "Core Starter", Type: protocol.TypeMonster | protocol.TypeEffect, RoleMask: carddb.RoleStarter},
+			1002: {ID: 1002, Name: "Core Extender", Type: protocol.TypeMonster | protocol.TypeEffect, RoleMask: carddb.RoleExtender},
+			// Going-2nd Board Breakers in Main (to side out Going 1st)
+			12580477: {ID: 12580477, Name: "Raigeki", Type: protocol.TypeSpell, RoleMask: carddb.RoleBoardBreaker},
+			24299458: {ID: 24299458, Name: "Forbidden Droplet", Type: protocol.TypeSpell | protocol.TypeQuickPlay, RoleMask: carddb.RoleBoardBreaker},
+			// Slow Going-1st Floodgate / Trap in Main (to side out Going 2nd)
+			82732705: {ID: 82732705, Name: "Skill Drain", Type: protocol.TypeTrap | protocol.TypeContinuous, RoleMask: carddb.RoleFloodgate},
+			41420027: {ID: 41420027, Name: "Solemn Judgment", Type: protocol.TypeTrap | protocol.TypeCounter, RoleMask: carddb.RoleOmniNegate},
+			// Side Deck Going-1st Traps
+			40605147: {ID: 40605147, Name: "Solemn Strike", Type: protocol.TypeTrap | protocol.TypeCounter, RoleMask: carddb.RoleNegate},
+			53334471: {ID: 53334471, Name: "Gozen Match", Type: protocol.TypeTrap | protocol.TypeContinuous, RoleMask: carddb.RoleFloodgate},
+			// Side Deck Going-2nd Breakers / Backrow hate / Hand Traps
+			18144506: {ID: 18144506, Name: "Harpie's Feather Duster", Desc: "Destroy all Spells and Traps your opponent controls.", Type: protocol.TypeSpell, RoleMask: carddb.RoleBoardBreaker},
+			14532163: {ID: 14532163, Name: "Lightning Storm", Desc: "Destroy all Spell/Trap cards your opponent controls.", Type: protocol.TypeSpell, RoleMask: carddb.RoleBoardBreaker},
+			27204311: {ID: 27204311, Name: "Nibiru, the Primal Being", Type: protocol.TypeMonster | protocol.TypeEffect, RoleMask: carddb.RoleHandTrap},
+			// Opponent revealed backrow cards
+			9001: {ID: 9001, Name: "Labrynth Trap 1", Type: protocol.TypeTrap},
+			9002: {ID: 9002, Name: "Labrynth Trap 2", Type: protocol.TypeTrap},
+		},
+	}
+
+	main := make([]uint32, 0, 40)
+	for i := 0; i < 16; i++ {
+		main = append(main, 1001)
+	}
+	for i := 0; i < 14; i++ {
+		main = append(main, 1002)
+	}
+	// 2x Raigeki, 2x Droplet (going-2nd breakers), 3x Skill Drain, 3x Solemn Judgment (going-1st traps) = 40 total
+	main = append(main, 12580477, 12580477, 24299458, 24299458, 82732705, 82732705, 82732705, 41420027, 41420027, 41420027)
+	extra := []uint32{29301450, 65741786}
+	side := []uint32{
+		40605147, 40605147, 40605147, // 3x Solemn Strike
+		53334471, 53334471, // 2x Gozen Match
+		27204311, 27204311, 27204311, // 3x Nibiru
+		14532163, 14532163, // 2x Lightning Storm
+		18144506, // 1x Feather Duster
+	}
+	base := &Deck{Name: "bo3_test", Main: main, Extra: extra, Side: side}
+	plan := BuildSidePlan(base, lookup)
+	if plan == nil {
+		t.Fatalf("expected non-nil SidePlan")
+	}
+
+	countOf := func(list []uint32, code uint32) int {
+		n := 0
+		for _, c := range list {
+			if c == code {
+				n++
+			}
+		}
+		return n
+	}
+
+	// 1. Going 1st swap: sides in Going-1st traps/floodgates, sides out Board Breakers; exact sizes preserved.
+	g1 := ApplySidePlan(base, plan, true, nil, lookup)
+	if len(g1.Main) != len(base.Main) || len(g1.Extra) != len(base.Extra) || len(g1.Side) != len(base.Side) {
+		t.Fatalf("Going 1st ApplySidePlan changed deck counts: got %d/%d/%d want %d/%d/%d",
+			len(g1.Main), len(g1.Extra), len(g1.Side), len(base.Main), len(base.Extra), len(base.Side))
+	}
+	if countOf(g1.Main, 12580477) != 0 || countOf(g1.Main, 24299458) != 0 {
+		t.Fatalf("expected Board Breakers sided out Going 1st, still in Main: raigeki=%d droplet=%d",
+			countOf(g1.Main, 12580477), countOf(g1.Main, 24299458))
+	}
+	if countOf(g1.Main, 40605147)+countOf(g1.Main, 53334471) != 4 {
+		t.Fatalf("expected 4 Going-1st traps/floodgates sided in, got strike=%d gozen=%d",
+			countOf(g1.Main, 40605147), countOf(g1.Main, 53334471))
+	}
+
+	// 2. Going 2nd swap against backrow-heavy opponent: prioritizes Feather Duster & Lightning Storm,
+	//    sides out slow traps/floodgates, and preserves exact Main/Extra/Side counts.
+	g2 := ApplySidePlan(base, plan, false, []uint32{9001, 9002}, lookup)
+	if len(g2.Main) != len(base.Main) || len(g2.Extra) != len(base.Extra) || len(g2.Side) != len(base.Side) {
+		t.Fatalf("Going 2nd ApplySidePlan changed deck counts: got %d/%d/%d want %d/%d/%d",
+			len(g2.Main), len(g2.Extra), len(g2.Side), len(base.Main), len(base.Extra), len(base.Side))
+	}
+	if countOf(g2.Main, 18144506) != 1 || countOf(g2.Main, 14532163) != 2 {
+		t.Fatalf("expected backrow-heavy oppSeen to prioritize Duster & Lightning Storm Going 2nd, got duster=%d storm=%d",
+			countOf(g2.Main, 18144506), countOf(g2.Main, 14532163))
+	}
+	if countOf(g2.Main, 82732705) != 0 {
+		t.Fatalf("expected slow floodgate Skill Drain sided out Going 2nd, got %d remaining", countOf(g2.Main, 82732705))
+	}
 }

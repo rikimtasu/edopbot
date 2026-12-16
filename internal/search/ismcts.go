@@ -42,7 +42,8 @@ type SearchResult struct {
 type LiveContext struct {
 	SelfMainDeck    []uint32
 	SelfExtraDeck   []uint32
-	OppFallbackPool []uint32 // Optional generic Main Deck pool for unseen opponent cards; auto-built from CardLookup if empty.
+	OppFallbackPool []uint32            // Optional generic Main Deck pool for unseen opponent cards; auto-built from CardLookup if empty.
+	OppDeckProfiles map[string][]uint32 // Optional archetype -> Main Deck card profile for opponent archetype inference.
 }
 
 // Engine executes time-budgeted parallel ISMCTS over an ocgcore.WorkerPool.
@@ -407,6 +408,71 @@ func stepShadowUntilBattle(
 	return nil, res, false
 }
 
+type blockedAttackKey struct {
+	code uint32
+	seq  uint8
+}
+
+func buildBlockedBattleAttackers(st *state.BoardState, battlePrompt *protocol.SelectBattleCmdPrompt) map[blockedAttackKey]bool {
+	if st == nil || battlePrompt == nil {
+		return nil
+	}
+	me := battlePrompt.Player() & 0x1
+	attackable := make(map[blockedAttackKey]bool, len(battlePrompt.Attackables))
+	for _, a := range battlePrompt.Attackables {
+		attackable[blockedAttackKey{code: a.Code, seq: a.Sequence}] = true
+	}
+	var blocked map[blockedAttackKey]bool
+	for seq, m := range st.Players[me].MZone {
+		if m == nil || m.Code == 0 {
+			continue
+		}
+		key := blockedAttackKey{code: m.Code, seq: uint8(seq)}
+		alreadyAttacked := st.AttackedThisTurn != nil && st.AttackedThisTurn[(uint32(me)<<8)|uint32(seq)]
+		if alreadyAttacked || !attackable[key] {
+			if blocked == nil {
+				blocked = make(map[blockedAttackKey]bool)
+			}
+			blocked[key] = true
+		}
+	}
+	return blocked
+}
+
+func filterBlockedBattleResponses(
+	pr protocol.Prompt,
+	resps [][]byte,
+	simState *state.BoardState,
+	blocked map[blockedAttackKey]bool,
+) [][]byte {
+	if len(blocked) == 0 || len(resps) <= 1 || simState == nil || simState.Turn > 1 {
+		return resps
+	}
+	bp, ok := pr.(*protocol.SelectBattleCmdPrompt)
+	if !ok || (bp.Player()&0x1) != 0 {
+		return resps
+	}
+	filtered := make([][]byte, 0, len(resps))
+	for _, r := range resps {
+		if len(r) >= 4 {
+			v := binary.LittleEndian.Uint32(r[:4])
+			cmdType := v & 0xffff
+			idx := int(v >> 16)
+			if cmdType == 1 && idx < len(bp.Attackables) {
+				att := bp.Attackables[idx]
+				if blocked[blockedAttackKey{code: att.Code, seq: att.Sequence}] {
+					continue
+				}
+			}
+		}
+		filtered = append(filtered, r)
+	}
+	if len(filtered) == 0 {
+		return resps
+	}
+	return filtered
+}
+
 func (e *Engine) runTreeEpisode(
 	ctx context.Context,
 	env *ocgcore.Env,
@@ -428,11 +494,12 @@ func (e *Engine) runTreeEpisode(
 	rng *rand.Rand,
 ) bool {
 	var (
-		duel        *ocgcore.Duel
-		res         ocgcore.StepResult
-		err         error
-		simState    = state.NewBoardState()
-		depth0Edges []legalEdge
+		duel             *ocgcore.Duel
+		res              ocgcore.StepResult
+		err              error
+		simState         = state.NewBoardState()
+		depth0Edges      []legalEdge
+		blockedAttackers map[blockedAttackKey]bool
 	)
 
 	if useReplay {
@@ -531,6 +598,7 @@ func (e *Engine) runTreeEpisode(
 			if len(depth0Edges) == 0 {
 				return false
 			}
+			blockedAttackers = buildBlockedBattleAttackers(st, battlePrompt)
 		}
 	}
 
@@ -600,6 +668,7 @@ func (e *Engine) runTreeEpisode(
 				recordFailure = true
 				return true
 			}
+			resps = filterBlockedBattleResponses(pr, resps, simState, blockedAttackers)
 			edges = e.buildPromptEdgesFromResps(pr, resps, simState, e.cfg.MaxBranching)
 			if len(edges) == 0 {
 				recordFailure = true
@@ -638,7 +707,7 @@ func (e *Engine) runTreeEpisode(
 	if remRollout < 2 {
 		remRollout = 2
 	}
-	val, ok, coreErr := e.runRolloutWithDepth(ctx, duel, simState, res, rootPerspective, remRollout, rng)
+	val, ok, coreErr := e.runRolloutWithDepth(ctx, duel, simState, res, rootPerspective, remRollout, rng, blockedAttackers)
 	if ok {
 		episodeVal = val
 		completed = true
@@ -803,7 +872,7 @@ func (e *Engine) finishRolloutWithDepth(
 	maxDepth int,
 	rng *rand.Rand,
 ) (float64, bool) {
-	val, ok, _ := e.runRolloutWithDepth(ctx, duel, simState, res, perspective, maxDepth, rng)
+	val, ok, _ := e.runRolloutWithDepth(ctx, duel, simState, res, perspective, maxDepth, rng, nil)
 	return val, ok
 }
 
@@ -815,6 +884,7 @@ func (e *Engine) runRolloutWithDepth(
 	perspective uint8,
 	maxDepth int,
 	rng *rand.Rand,
+	blockedAttackers map[blockedAttackKey]bool,
 ) (float64, bool, bool) {
 	var decl []protocol.DeclarableCard
 	if e.lookup != nil {
@@ -842,6 +912,7 @@ func (e *Engine) runRolloutWithDepth(
 		if err != nil || len(resps) == 0 {
 			return 0, false, true
 		}
+		resps = filterBlockedBattleResponses(pr, resps, simState, blockedAttackers)
 
 		// Epsilon-greedy tactical rollout policy (85% greedy heuristic, 15% random exploration)
 		var choice []byte
@@ -1307,6 +1378,220 @@ func matchShadowBattleResponse(
 	return nil, false
 }
 
+var inferenceGenericStaples = map[uint32]bool{
+	23434538: true, // Maxx "C"
+	14558127: true, // Ash Blossom & Joyous Spring
+	42141493: true, // Mulcharmy Fuwalos
+	10045474: true, // Infinite Impermanence
+	97268402: true, // Effect Veiler
+	65681983: true, // Crossout Designator
+	24224830: true, // Called by the Grave
+	94145021: true, // Droll & Lock Bird
+	27204311: true, // Nibiru, the Primal Being
+	40366667: true, // Dominus Impulse
+	97045737: true, // Dominus Purge
+	24299458: true, // Forbidden Droplet
+	25311006: true, // Triple Tactics Talent
+	59438930: true, // Ghost Ogre & Snow Rabbit
+	73642296: true, // Ghost Belle & Haunted Mansion
+	84192580: true, // Mulcharmy Purulia
+	18144506: true, // Harpie's Feather Duster
+	14532163: true, // Lightning Storm
+	8267140:  true, // Cosmic Cyclone
+	48130397: true, // Super Polymerization
+	41420027: true, // Solemn Judgment
+	40605147: true, // Solemn Strike
+	54693926: true, // Dark Ruler No More
+	15693423: true, // Evenly Matched
+	35480699: true, // Book of Eclipse
+	14087893: true, // Book of Moon
+	29301450: true, // S:P Little Knight
+	65741786: true, // I:P Masquerena
+	93039339: true, // Super Starslayer TY-PHON
+	2857636:  true, // Knightmare Phoenix
+	38342335: true, // Knightmare Unicorn
+	86066372: true, // Accesscode Talker
+}
+
+// InferOpponentArchetype inspects all revealed opponent cards in st (Hand, MZone, SZone, Grave,
+// Removed, Extra) and matches non-staple cards + Setcodes against liveCtx.OppDeckProfiles.
+// When a confident match is found (>= 2 matching archetype cards, >= 1 unique signature card,
+// or >= 1 direct card + >= 2 overlapping archetype setcode cards), it returns the archetype name
+// and the inferred remaining Main Deck pool (with already-revealed copies subtracted).
+func InferOpponentArchetype(
+	st *state.BoardState,
+	opp uint8,
+	liveCtx *LiveContext,
+	lookup *CardLookup,
+) (string, []uint32) {
+	if st == nil || liveCtx == nil || len(liveCtx.OppDeckProfiles) == 0 {
+		return "", nil
+	}
+	oppP := opp & 0x1
+	ps := &st.Players[oppP]
+
+	revealedCounts := make(map[uint32]int)
+	addRevealed := func(code uint32) {
+		if code != 0 {
+			revealedCounts[code]++
+		}
+	}
+	for _, c := range ps.Hand {
+		addRevealed(c.Code)
+	}
+	for _, c := range ps.MZone {
+		if c != nil {
+			addRevealed(c.Code)
+		}
+	}
+	for _, c := range ps.SZone {
+		if c != nil {
+			addRevealed(c.Code)
+		}
+	}
+	for _, c := range ps.Grave {
+		addRevealed(c.Code)
+	}
+	for _, c := range ps.Removed {
+		addRevealed(c.Code)
+	}
+	for _, c := range ps.Extra {
+		addRevealed(c.Code)
+	}
+	if len(revealedCounts) == 0 {
+		return "", nil
+	}
+
+	nonStapleRevealed := make([]uint32, 0, len(revealedCounts))
+	revealedSetcodes := make(map[uint16]int)
+	for code := range revealedCounts {
+		if inferenceGenericStaples[code] {
+			continue
+		}
+		nonStapleRevealed = append(nonStapleRevealed, code)
+		if lookup != nil {
+			if cd := lookup.Get(code); cd != nil {
+				for _, sc := range cd.Setcodes {
+					if sc != 0 {
+						revealedSetcodes[sc]++
+						if base := sc & 0x0fff; base != 0 {
+							revealedSetcodes[base]++
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(nonStapleRevealed) == 0 {
+		return "", nil
+	}
+
+	// Count how many profiles contain each non-staple card to identify unique signature cards.
+	cardProfileFreq := make(map[uint32]int)
+	archNames := make([]string, 0, len(liveCtx.OppDeckProfiles))
+	for name, cards := range liveCtx.OppDeckProfiles {
+		archNames = append(archNames, name)
+		seenInProf := make(map[uint32]bool, len(cards))
+		for _, c := range cards {
+			if c == 0 || inferenceGenericStaples[c] || seenInProf[c] {
+				continue
+			}
+			seenInProf[c] = true
+			cardProfileFreq[c]++
+		}
+	}
+	sort.Strings(archNames)
+
+	bestArch := ""
+	bestScore := 0.0
+	for _, name := range archNames {
+		profCards := liveCtx.OppDeckProfiles[name]
+		profSet := make(map[uint32]bool, len(profCards))
+		profSetcodes := make(map[uint16]bool)
+		for _, c := range profCards {
+			if c == 0 {
+				continue
+			}
+			profSet[c] = true
+			if lookup != nil && !inferenceGenericStaples[c] {
+				if cd := lookup.Get(c); cd != nil {
+					for _, sc := range cd.Setcodes {
+						if sc != 0 {
+							profSetcodes[sc] = true
+							if base := sc & 0x0fff; base != 0 {
+								profSetcodes[base] = true
+							}
+						}
+					}
+				}
+			}
+		}
+
+		directMatches := 0
+		uniqueSigMatches := 0
+		setcodeMatches := 0
+		for _, rev := range nonStapleRevealed {
+			if profSet[rev] {
+				directMatches++
+				if cardProfileFreq[rev] <= 2 {
+					uniqueSigMatches++
+				}
+			} else if lookup != nil {
+				if cd := lookup.Get(rev); cd != nil {
+					matchedSC := false
+					for _, sc := range cd.Setcodes {
+						if sc != 0 && (profSetcodes[sc] || profSetcodes[sc&0x0fff]) {
+							matchedSC = true
+							break
+						}
+					}
+					if matchedSC {
+						setcodeMatches++
+					}
+				}
+			}
+		}
+
+		confident := directMatches >= 2 || uniqueSigMatches >= 1 || (directMatches >= 1 && setcodeMatches >= 1) || setcodeMatches >= 2
+		if !confident {
+			continue
+		}
+		sc := float64(directMatches)*3.0 + float64(uniqueSigMatches)*2.5 + float64(setcodeMatches)*1.5
+		if sc > bestScore {
+			bestScore = sc
+			bestArch = name
+		}
+	}
+	if bestArch == "" {
+		return "", nil
+	}
+
+	// Build remaining opponent Main Deck pool from the matched profile minus already-revealed copies.
+	const extraMask = protocol.TypeFusion | protocol.TypeSynchro | protocol.TypeXyz | protocol.TypeLink
+	remRevealed := make(map[uint32]int, len(revealedCounts))
+	for k, v := range revealedCounts {
+		remRevealed[k] = v
+	}
+	profCards := liveCtx.OppDeckProfiles[bestArch]
+	remaining := make([]uint32, 0, len(profCards))
+	for _, code := range profCards {
+		if code == 0 {
+			continue
+		}
+		if lookup != nil {
+			if cd := lookup.Get(code); cd != nil && (cd.Type&extraMask) != 0 {
+				continue
+			}
+		}
+		if remRevealed[code] > 0 {
+			remRevealed[code]--
+			continue
+		}
+		remaining = append(remaining, code)
+	}
+	return bestArch, remaining
+}
+
 func (e *Engine) buildShadowStateConfig(
 	st *state.BoardState,
 	me uint8,
@@ -1355,17 +1640,51 @@ func (e *Engine) buildShadowStateConfig(
 		stPool = oppPool
 	}
 
+	// Infer opponent archetype from revealed cards and prepare shuffled determinization pools.
+	oppLive := 1 - (me & 0x1)
+	_, inferredMain := InferOpponentArchetype(st, oppLive, liveCtx, e.lookup)
+	var inferredDeck, inferredMon, inferredST []uint32
+	if len(inferredMain) > 0 {
+		inferredDeck = make([]uint32, len(inferredMain))
+		copy(inferredDeck, inferredMain)
+		rng.Shuffle(len(inferredDeck), func(i, j int) { inferredDeck[i], inferredDeck[j] = inferredDeck[j], inferredDeck[i] })
+		if e.lookup != nil {
+			for _, code := range inferredDeck {
+				if cd := e.lookup.Get(code); cd != nil {
+					if (cd.Type & protocol.TypeMonster) != 0 {
+						inferredMon = append(inferredMon, code)
+					} else if (cd.Type & (protocol.TypeSpell | protocol.TypeTrap)) != 0 {
+						inferredST = append(inferredST, code)
+					}
+				}
+			}
+		}
+	}
+	drawFromInferred := func(pool *[]uint32, fallback []uint32, def uint32) uint32 {
+		if pool != nil && len(*pool) > 0 {
+			c := (*pool)[0]
+			*pool = (*pool)[1:]
+			return c
+		}
+		return sampleFrom(fallback, def)
+	}
+
 	cards := make([]ocgcore.PlacedCard, 0, 110)
 
 	for liveP := uint8(0); liveP < 2; liveP++ {
 		sp := liveP ^ swap
 		ps := &st.Players[liveP]
+		isOpp := liveP == oppLive
 
 		// 1. Hand
 		for _, h := range ps.Hand {
 			code := h.Code
 			if code == 0 {
-				code = sampleFrom(oppPool, 423705)
+				if isOpp {
+					code = drawFromInferred(&inferredDeck, oppPool, 423705)
+				} else {
+					code = sampleFrom(oppPool, 423705)
+				}
 			}
 			cards = append(cards, ocgcore.PlacedCard{
 				Code:  code,
@@ -1385,7 +1704,11 @@ func (e *Engine) buildShadowStateConfig(
 			code := m.Code
 			pos := m.Position
 			if code == 0 {
-				code = sampleFrom(monPool, 423705)
+				if isOpp && len(inferredMon) > 0 {
+					code = drawFromInferred(&inferredMon, monPool, 423705)
+				} else {
+					code = sampleFrom(monPool, 423705)
+				}
 				if pos == 0 {
 					pos = protocol.PosFaceDownDefense
 				}
@@ -1410,7 +1733,11 @@ func (e *Engine) buildShadowStateConfig(
 			code := s.Code
 			pos := s.Position
 			if code == 0 {
-				code = sampleFrom(stPool, 82732705)
+				if isOpp && len(inferredST) > 0 {
+					code = drawFromInferred(&inferredST, stPool, 82732705)
+				} else {
+					code = sampleFrom(stPool, 82732705)
+				}
 				if pos == 0 {
 					pos = protocol.PosFaceDown
 				}
@@ -1492,8 +1819,12 @@ func (e *Engine) buildShadowStateConfig(
 				deckN = 40
 			}
 			for i := 0; i < deckN; i++ {
+				code := sampleFrom(oppPool, 423705)
+				if isOpp {
+					code = drawFromInferred(&inferredDeck, oppPool, 423705)
+				}
 				cards = append(cards, ocgcore.PlacedCard{
-					Code:  sampleFrom(oppPool, 423705),
+					Code:  code,
 					Owner: sp,
 					Con:   sp,
 					Loc:   protocol.LocationDeck,

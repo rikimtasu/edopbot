@@ -608,17 +608,149 @@
     border: 1px dashed var(--border);
     border-radius: 4px;
   }
+  .top-tabs {
+    display: flex;
+    gap: 8px;
+    margin-left: auto;
+  }
+  .tab-btn {
+    background: var(--panel);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 14px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .tab-btn:hover { border-color: var(--accent); color: var(--text); }
+  .tab-btn.active {
+    background: var(--accent);
+    color: #082f49;
+    border-color: var(--accent);
+  }
+  .bot-hud {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 10px;
+    margin-top: 12px;
+  }
+  .bot-stat {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+  }
+  .bot-stat .lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .bot-stat .val { font-size: 18px; font-weight: 700; margin-top: 2px; }
+  .bot-log-console {
+    margin-top: 12px;
+    background: #020617;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    height: 320px;
+    overflow-y: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #cbd5e1;
+    white-space: pre-wrap;
+  }
+  .hand-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 10px;
+  }
+  .hand-card-thumb {
+    width: 96px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 5px;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color .15s, transform .15s;
+  }
+  .hand-card-thumb:hover { border-color: var(--accent); transform: translateY(-2px); }
+  .hand-card-thumb img, .hand-card-thumb svg {
+    width: 84px;
+    height: 122px;
+    object-fit: cover;
+    border-radius: 4px;
+    display: block;
+    margin: 0 auto;
+  }
+  .hand-card-thumb .cname {
+    font-size: 10.5px;
+    font-weight: 600;
+    margin-top: 4px;
+    line-height: 1.25;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  .hand-card-thumb .cmeta {
+    font-size: 9.5px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  .trace-list {
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    max-height: 260px;
+    overflow-y: auto;
+  }
+  .trace-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+  .trace-step-num {
+    font-family: ui-monospace, monospace;
+    color: var(--accent);
+    font-weight: 700;
+    min-width: 24px;
+  }
+  .trace-act {
+    font-weight: 600;
+    color: #f8fafc;
+    min-width: 115px;
+  }
+  .trace-metrics {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--muted);
+    font-family: ui-monospace, monospace;
+  }
 </style>
 </head>
 <body>
 <header>
   <div class="header-inner">
-    <h1>EDOPBot &mdash; Deck Builder &amp; Optimizer</h1>
-    <span class="sub">100% Offline &middot; EN &amp; 日本語 Local Card DB &middot; Multi-Engine Combo &amp; Seed Auto-Build</span>
+    <div>
+      <h1>EDOPBot &mdash; Deck Builder &amp; Optimizer</h1>
+      <span class="sub">100% Offline &middot; EN &amp; 日本語 Local Card DB &middot; Multi-Engine Combo &amp; Seed Auto-Build</span>
+    </div>
+    <div class="top-tabs">
+      <button id="tabBtnBuilder" class="tab-btn active" onclick="switchMainTab('builder')">Deck Builder</button>
+      <button id="tabBtnBot" class="tab-btn" onclick="switchMainTab('bot')">Play / Bot</button>
+    </div>
   </div>
 </header>
 
 <main>
+<div id="tabDeckBuilder">
   <!-- Primary Controls Card -->
   <section class="card">
     <div class="controls-grid">
@@ -928,6 +1060,34 @@
     </div>
   </details>
 
+  <details id="testHandDrawer" class="drawer">
+    <summary>
+      <span>Test Hand &amp; Watch Bot Play Turn 1</span>
+      <span id="testHandMeta" class="drawer-meta">Draw 5 (1st) or 6 (2nd), or let the bot play out Turn 1</span>
+    </summary>
+    <div class="drawer-body">
+      <div class="row" style="align-items:center">
+        <button id="btnDraw5" onclick="runTestHand(false, false)">Draw 5 (1st)</button>
+        <button id="btnDraw6" onclick="runTestHand(true, false)">Draw 6 (2nd)</button>
+        <button id="btnPlayOutT1" class="primary2" onclick="runTestHand(lastTestHandGoingSecond, true)">Play Out Turn 1</button>
+        <label style="margin:0">Seed (0=random)<input id="testHandSeed" type="number" value="0" min="0" style="width:90px"></label>
+        <span id="testHandStatus" style="font-size:12px; color:var(--muted)">Uses your current edited deck.</span>
+      </div>
+      <div id="testHandOpeningWrap" class="hidden" style="margin-top:12px">
+        <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase">Opening Hand</div>
+        <div id="testHandOpening" class="hand-strip"></div>
+      </div>
+      <div id="testHandTraceWrap" class="hidden" style="margin-top:14px">
+        <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase">Bot Turn-1 Combo Trace</div>
+        <div id="testHandTrace" class="trace-list"></div>
+      </div>
+      <div id="testHandEndBoardWrap" class="hidden" style="margin-top:14px">
+        <div id="testHandEndBoardTitle" style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase">Final End Board</div>
+        <div id="testHandEndBoard" class="hand-strip"></div>
+      </div>
+    </div>
+  </details>
+
   <details id="settingsDrawer" class="drawer">
     <summary>
       <span>Advanced Settings</span>
@@ -958,6 +1118,56 @@
       </div>
     </div>
   </details>
+</div>
+
+<!-- Play / Bot Launcher & Live Duel Monitor Tab -->
+<div id="tabPlayBot" class="hidden">
+  <section class="card">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+      <div>
+        <div style="font-size:16px;font-weight:700">Live EDOPro Bot Launcher &amp; Duel Monitor</div>
+        <div style="font-size:12px;color:var(--muted)">Runs the shared ISMCTS engine with your currently edited deck, opponent archetype inference &amp; automatic Bo3 side-decking.</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <span id="botConnBadge" class="badge">IDLE</span>
+        <span id="botOppArchBadge" class="badge hidden">Opp: Unknown</span>
+      </div>
+    </div>
+
+    <div class="row">
+      <label>Host IP<input id="botHost" type="text" value="127.0.0.1" style="width:140px"></label>
+      <label>Port<input id="botPort" type="number" value="7911" min="1" max="65535" style="width:90px"></label>
+      <label>Room Password<input id="botPass" type="text" placeholder="(open LAN room)" style="width:160px"></label>
+      <label>Mode
+        <select id="botMode" style="width:110px">
+          <option value="join">Join Room</option>
+          <option value="create">Create Room</option>
+        </select>
+      </label>
+      <label>Bot Name<input id="botName" type="text" value="EDOPBot" style="width:130px"></label>
+      <label>Think (ms)<input id="botThinkMS" type="number" value="400" min="50" max="5000" step="50" style="width:90px"></label>
+      <label class="inline" style="margin-bottom:8px"><input id="botGoFirst" type="checkbox" checked> Go First</label>
+      <label class="inline" style="margin-bottom:8px"><input id="botRematch" type="checkbox" checked> Auto Rematch</label>
+      <label class="inline" style="margin-bottom:8px"><input id="botVerbose" type="checkbox" checked> Verbose Logs</label>
+    </div>
+
+    <div class="actions" style="margin-top:10px">
+      <button id="btnStartBot" class="primary2" onclick="runStartBot()">Start Bot with Current Deck</button>
+      <button id="btnStopBot" class="secondary" onclick="runStopBot()" disabled>Stop Bot</button>
+      <span id="botActionMsg" style="font-size:12px;color:var(--muted);align-self:center">Ready to launch against local EDOPro LAN host.</span>
+    </div>
+
+    <div class="bot-hud">
+      <div class="bot-stat"><div class="lbl">Turn / Phase</div><div id="botHudTurn" class="val">Turn 0</div></div>
+      <div class="bot-stat"><div class="lbl">Bot LP</div><div id="botHudSelfLP" class="val" style="color:var(--ok)">8000</div></div>
+      <div class="bot-stat"><div class="lbl">Opponent LP</div><div id="botHudOppLP" class="val" style="color:var(--warn)">8000</div></div>
+      <div class="bot-stat"><div class="lbl">Inferred Opponent</div><div id="botHudOppArch" class="val" style="font-size:15px">—</div></div>
+      <div class="bot-stat"><div class="lbl">Last Decision</div><div id="botHudAction" class="val" style="font-size:13px">—</div></div>
+    </div>
+
+    <div id="botLogConsole" class="bot-log-console">Bot is idle. Click "Start Bot with Current Deck" to connect to EDOPro.</div>
+  </section>
+</div>
 </main>
 
 <!-- 100% Offline Card Info Modal -->
@@ -2209,6 +2419,227 @@ function saveYDKSmart() {
     saveYDKNative();
   } else {
     downloadYDK();
+  }
+}
+
+// --- Main Tab Switcher (Deck Builder vs Play / Bot) ---
+let activeMainTab = 'builder';
+let botPollTimer = null;
+let lastTestHandGoingSecond = false;
+let lastTestHandSeed = 0;
+
+function switchMainTab(tab) {
+  activeMainTab = tab;
+  $('tabDeckBuilder').classList.toggle('hidden', tab !== 'builder');
+  $('tabPlayBot').classList.toggle('hidden', tab !== 'bot');
+  $('tabBtnBuilder').classList.toggle('active', tab === 'builder');
+  $('tabBtnBot').classList.toggle('active', tab === 'bot');
+  if (tab === 'bot') {
+    pollBotStatus();
+    ensureBotPolling();
+  }
+}
+
+function ensureBotPolling() {
+  if (botPollTimer) return;
+  botPollTimer = setInterval(pollBotStatus, 1000);
+}
+
+function stopBotPolling() {
+  if (botPollTimer) {
+    clearInterval(botPollTimer);
+    botPollTimer = null;
+  }
+}
+
+function renderBotStatus(st) {
+  const running = !!st.running;
+  const connected = !!st.connected;
+  $('btnStartBot').disabled = running;
+  $('btnStopBot').disabled = !running;
+
+  const badge = $('botConnBadge');
+  if (running && connected) {
+    badge.className = 'badge legal';
+    badge.textContent = 'LIVE DUEL';
+  } else if (running) {
+    badge.className = 'badge';
+    badge.textContent = 'CONNECTING...';
+  } else {
+    badge.className = 'badge';
+    badge.textContent = 'IDLE';
+  }
+
+  const oppArch = st.inferred_opp_deck || st.inferred_opp_archetype || '';
+  const oppBadge = $('botOppArchBadge');
+  if (oppArch) {
+    oppBadge.classList.remove('hidden');
+    oppBadge.className = 'badge legal';
+    oppBadge.textContent = 'Opp: ' + oppArch;
+  } else {
+    oppBadge.classList.add('hidden');
+  }
+
+  const phaseTxt = st.phase ? ` · ${st.phase}` : '';
+  $('botHudTurn').textContent = `Turn ${st.turn || 0}${phaseTxt}`;
+  $('botHudSelfLP').textContent = String(st.self_lp ?? 8000);
+  $('botHudOppLP').textContent = String(st.opp_lp ?? 8000);
+  $('botHudOppArch').textContent = oppArch || '—';
+  $('botHudAction').textContent = st.last_action ? `${st.last_action} (${st.sims || 0} sims)` : '—';
+
+  const logs = st.logs || [];
+  if (logs.length > 0) {
+    const el = $('botLogConsole');
+    const atBottom = (el.scrollTop + el.clientHeight + 24) >= el.scrollHeight;
+    el.textContent = logs.join('\n');
+    if (atBottom) el.scrollTop = el.scrollHeight;
+  }
+  if (st.last_error && !running) {
+    $('botActionMsg').textContent = 'Last error: ' + st.last_error;
+  }
+  if (!running && activeMainTab !== 'bot') {
+    stopBotPolling();
+  }
+}
+
+async function pollBotStatus() {
+  try {
+    const res = await fetch('/api/bot/status');
+    if (!res.ok) return;
+    const st = await res.json();
+    renderBotStatus(st);
+  } catch (_) {}
+}
+
+async function runStartBot() {
+  const ydk = $('ydk').value;
+  if (!ydk.trim()) {
+    $('botActionMsg').textContent = 'Load or build a 40+ card deck first.';
+    return;
+  }
+  $('botActionMsg').textContent = 'Starting bot session...';
+  try {
+    const res = await fetch('/api/bot/start', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        ydk,
+        host: $('botHost').value.trim() || '127.0.0.1',
+        port: parseInt($('botPort').value, 10) || 7911,
+        pass: $('botPass').value,
+        mode: $('botMode').value,
+        name: $('botName').value.trim() || 'EDOPBot',
+        think_ms: parseInt($('botThinkMS').value, 10) || 400,
+        go_first: $('botGoFirst').checked,
+        rematch: $('botRematch').checked,
+        format: $('format').value,
+        verbose: $('botVerbose').checked,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    $('botActionMsg').textContent = 'Bot running — monitoring live duel.';
+    renderBotStatus(data);
+    ensureBotPolling();
+  } catch (e) {
+    $('botActionMsg').textContent = 'Start failed: ' + e.message;
+  }
+}
+
+async function runStopBot() {
+  $('botActionMsg').textContent = 'Stopping bot...';
+  try {
+    const res = await fetch('/api/bot/stop', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    $('botActionMsg').textContent = 'Bot stopped.';
+    renderBotStatus(data);
+  } catch (e) {
+    $('botActionMsg').textContent = 'Stop failed: ' + e.message;
+  }
+}
+
+// --- Interactive Test-Hand & "Watch Bot Play Hand" Simulator ---
+function renderTestHandThumb(c, subtitle) {
+  const title = c.name || ('Card #' + c.code);
+  const jp = currentJPNames[c.code] || '';
+  const placeholder = buildCardPlaceholderSVG({ code: c.code, name: title, type_label: c.type_label || '' });
+  const encodedSvg = encodeURIComponent(placeholder);
+  const meta = subtitle || (c.roles && c.roles.length > 0 ? c.roles.slice(0, 2).join(', ') : (c.position || ''));
+  return `<div class="hand-card-thumb" data-name="${escHtml(title)}" onclick="openCardInfo(${c.code}, this.dataset.name)" title="${escHtml(title + (jp ? ' / ' + jp : ''))}">
+    <img src="/api/cards/art?code=${c.code}" alt="${escHtml(title)}" onerror="this.outerHTML=decodeURIComponent('${encodedSvg}')">
+    <div class="cname">${escHtml(title)}</div>
+    ${meta ? `<div class="cmeta">${escHtml(meta)}</div>` : ''}
+  </div>`;
+}
+
+async function runTestHand(goingSecond, playOut) {
+  const ydk = $('ydk').value;
+  if (!ydk.trim()) {
+    $('testHandStatus').textContent = 'Load or build a deck first.';
+    return;
+  }
+  $('testHandDrawer').open = true;
+  lastTestHandGoingSecond = !!goingSecond;
+  let seedVal = parseInt($('testHandSeed').value, 10) || 0;
+  if (playOut && seedVal === 0 && lastTestHandSeed > 0) {
+    seedVal = lastTestHandSeed;
+  }
+  $('testHandStatus').textContent = playOut ? 'Playing out Turn 1 in ocgcore...' : 'Drawing test hand...';
+  try {
+    const res = await fetch('/api/testhand', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        ydk,
+        going_second: !!goingSecond,
+        seed: seedVal,
+        play_out: !!playOut,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    if (data.jp_names) Object.assign(currentJPNames, data.jp_names);
+    const tr = data.trace || {};
+    lastTestHandSeed = tr.seed || 0;
+
+    $('testHandOpeningWrap').classList.remove('hidden');
+    $('testHandOpening').innerHTML = (tr.opening_hand || []).map(c => renderTestHandThumb(c, '')).join('');
+
+    const steps = tr.steps || [];
+    if (tr.played_out) {
+      $('testHandTraceWrap').classList.remove('hidden');
+      $('testHandTrace').innerHTML = steps.length > 0
+        ? steps.map(s => `<div class="trace-row">
+            <span class="trace-step-num">#${s.step}</span>
+            <span class="trace-act">${escHtml(s.action_type)}</span>
+            <span>${s.card_code ? `<a href="javascript:void(0)" style="color:var(--accent);text-decoration:none" data-name="${escHtml(s.card_name || '')}" onclick="openCardInfo(${s.card_code}, this.dataset.name)">${escHtml(s.card_name || ('#' + s.card_code))}</a>` : ''}${s.detail ? ` <small style="color:var(--muted)">(${escHtml(s.detail)})</small>` : ''}</span>
+            <span class="trace-metrics">LP ${s.self_lp} · Hand ${s.hand_count} · MZone ${s.mzone_count} · SZone ${s.szone_count} · GY ${s.grave_count}</span>
+          </div>`).join('')
+        : '<div style="font-size:12px;color:var(--muted)">No Turn-1 actions were legal for this hand.</div>';
+
+      const eb = tr.end_board;
+      if (eb) {
+        $('testHandEndBoardWrap').classList.remove('hidden');
+        $('testHandEndBoardTitle').textContent = `Final End Board · Score ${eb.end_board_score} · Disruptions ${eb.disruptions} · MZone ${(eb.mzone||[]).length} · SZone ${(eb.szone||[]).length} · Hand ${(eb.hand||[]).length} · GY ${(eb.grave||[]).length} · Banished ${eb.removed_count || 0}`;
+        const boardCards = [
+          ...(eb.mzone || []).map(c => renderTestHandThumb(c, 'MZone ' + (c.position || ''))),
+          ...(eb.szone || []).map(c => renderTestHandThumb(c, 'SZone ' + (c.position || ''))),
+          ...(eb.hand || []).map(c => renderTestHandThumb(c, 'Hand')),
+          ...(eb.grave || []).slice(0, 6).map(c => renderTestHandThumb(c, 'GY')),
+        ];
+        $('testHandEndBoard').innerHTML = boardCards.length > 0 ? boardCards.join('') : '<div style="font-size:12px;color:var(--muted)">Empty board.</div>';
+      }
+      $('testHandStatus').textContent = `Played out Turn 1 (${steps.length} steps, seed=${tr.seed}, ${data.elapsed}).`;
+      $('testHandMeta').textContent = `${tr.going_second ? 'Going 2nd (6c)' : 'Going 1st (5c)'} · ${steps.length} steps · Score ${tr.end_board ? tr.end_board.end_board_score : 0}`;
+    } else {
+      $('testHandTraceWrap').classList.add('hidden');
+      $('testHandEndBoardWrap').classList.add('hidden');
+      $('testHandStatus').textContent = `Drew ${goingSecond ? 6 : 5} cards (seed=${tr.seed}). Click "Play Out Turn 1" to watch the bot play this hand.`;
+      $('testHandMeta').textContent = `${goingSecond ? 'Going 2nd (6c)' : 'Going 1st (5c)'} · Seed ${tr.seed}`;
+    }
+  } catch (e) {
+    $('testHandStatus').textContent = 'Test hand error: ' + e.message;
   }
 }
 

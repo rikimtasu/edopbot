@@ -28,6 +28,7 @@ const (
 type zipArtEntry struct {
 	archivePath string
 	entryName   string
+	file        *zip.File
 }
 
 // OfflineArtStore serves Yu-Gi-Oh! card artwork 100% offline from two local layers:
@@ -36,12 +37,13 @@ type zipArtEntry struct {
 //
 // Zero network calls occur during normal browsing; SyncDeckArt is strictly user-triggered.
 type OfflineArtStore struct {
-	mu        sync.RWMutex
-	fileIndex map[uint32]string
-	zipIndex  map[uint32]zipArtEntry
-	dbPath    string
-	db        *sql.DB
-	dbCodes   map[uint32]struct{}
+	mu         sync.RWMutex
+	fileIndex  map[uint32]string
+	zipIndex   map[uint32]zipArtEntry
+	zipReaders map[string]*zip.ReadCloser
+	dbPath     string
+	db         *sql.DB
+	dbCodes    map[uint32]struct{}
 
 	syncBaseURL string
 	syncDelay   time.Duration
@@ -94,6 +96,7 @@ func NewOfflineArtStore(artDBPath string, picsDirs ...string) (*OfflineArtStore,
 	s := &OfflineArtStore{
 		fileIndex:   make(map[uint32]string),
 		zipIndex:    make(map[uint32]zipArtEntry),
+		zipReaders:  make(map[string]*zip.ReadCloser),
 		dbPath:      strings.TrimSpace(artDBPath),
 		dbCodes:     make(map[uint32]struct{}),
 		syncBaseURL: defaultArtSyncBaseURL,
@@ -123,19 +126,30 @@ func (s *OfflineArtStore) DBPath() string {
 	return s.dbPath
 }
 
-// Close releases the underlying SQLite connection if open.
+// Close releases the underlying SQLite connection and all cached .zip/.ypk readers.
 func (s *OfflineArtStore) Close() error {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.db != nil {
-		err := s.db.Close()
-		s.db = nil
-		return err
+	var firstErr error
+	for path, zr := range s.zipReaders {
+		if zr != nil {
+			if err := zr.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		delete(s.zipReaders, path)
 	}
-	return nil
+	clear(s.zipIndex)
+	if s.db != nil {
+		if err := s.db.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		s.db = nil
+	}
+	return firstErr
 }
 
 func (s *OfflineArtStore) openDBLocked() error {
@@ -155,6 +169,7 @@ func (s *OfflineArtStore) openDBLocked() error {
 	if err != nil {
 		return fmt.Errorf("open card_art.db: %w", err)
 	}
+	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS card_art (
 		code INTEGER PRIMARY KEY,
 		mime TEXT NOT NULL,
@@ -228,12 +243,16 @@ func (s *OfflineArtStore) indexSource(path string) {
 }
 
 func (s *OfflineArtStore) indexZipArchive(archivePath string) {
-	zr, err := zip.OpenReader(archivePath)
+	cleanPath := filepath.Clean(archivePath)
+	if _, alreadyOpen := s.zipReaders[cleanPath]; alreadyOpen {
+		return
+	}
+	zr, err := zip.OpenReader(cleanPath)
 	if err != nil {
 		return
 	}
-	defer zr.Close()
 
+	indexed := 0
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
@@ -248,11 +267,18 @@ func (s *OfflineArtStore) indexZipArchive(archivePath string) {
 		}
 		if _, exists := s.zipIndex[code]; !exists {
 			s.zipIndex[code] = zipArtEntry{
-				archivePath: archivePath,
+				archivePath: cleanPath,
 				entryName:   f.Name,
+				file:        f,
 			}
+			indexed++
 		}
 	}
+	if indexed == 0 {
+		_ = zr.Close()
+		return
+	}
+	s.zipReaders[cleanPath] = zr
 }
 
 // Has reports in O(1) memory whether offline artwork is available for code.
@@ -307,7 +333,7 @@ func (s *OfflineArtStore) Get(code uint32) (data []byte, mime string, etag strin
 
 	s.mu.RLock()
 	filePath, hasFile := s.fileIndex[code]
-	zipEnt, hasZip := s.zipIndex[code]
+	_, hasZip := s.zipIndex[code]
 	_, hasDB := s.dbCodes[code]
 	db := s.db
 	s.mu.RUnlock()
@@ -320,10 +346,20 @@ func (s *OfflineArtStore) Get(code uint32) (data []byte, mime string, etag strin
 		}
 	}
 
-	// Layer 1b: indexed .zip / .ypk archive entry
+	// Layer 1b: cached .zip / .ypk archive entry (hold RLock while reading cached *zip.File)
 	if hasZip {
-		if raw, err := readZipArtEntry(zipEnt); err == nil && len(raw) > 0 {
-			m := artMimeFromExt(filepath.Ext(zipEnt.entryName), raw)
+		s.mu.RLock()
+		curEnt, stillPresent := s.zipIndex[code]
+		var raw []byte
+		var err error
+		if stillPresent && curEnt.file != nil {
+			raw, err = readCachedZipFile(curEnt.file)
+		} else {
+			err = os.ErrNotExist
+		}
+		s.mu.RUnlock()
+		if err == nil && len(raw) > 0 {
+			m := artMimeFromExt(filepath.Ext(curEnt.entryName), raw)
 			return raw, m, computeArtETag(code, raw), true
 		}
 	}
@@ -612,23 +648,13 @@ func (s *OfflineArtStore) SyncDeckArt(ctx context.Context, codes []uint32) (sync
 	return synced, skipped, failed, nil
 }
 
-func readZipArtEntry(ent zipArtEntry) ([]byte, error) {
-	zr, err := zip.OpenReader(ent.archivePath)
+func readCachedZipFile(f *zip.File) ([]byte, error) {
+	rc, err := f.Open()
 	if err != nil {
 		return nil, err
 	}
-	defer zr.Close()
-	for _, f := range zr.File {
-		if f.Name == ent.entryName {
-			rc, err := f.Open()
-			if err != nil {
-				return nil, err
-			}
-			defer rc.Close()
-			return io.ReadAll(io.LimitReader(rc, maxArtBlobBytes))
-		}
-	}
-	return nil, os.ErrNotExist
+	defer rc.Close()
+	return io.ReadAll(io.LimitReader(rc, maxArtBlobBytes))
 }
 
 func isSupportedArtExt(ext string) bool {

@@ -15,8 +15,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"edopbot/internal/botrunner"
 	"edopbot/internal/deckbuilder"
 	"edopbot/internal/ocgcore"
+	"edopbot/internal/protocol"
 	"edopbot/internal/search"
 )
 
@@ -51,12 +53,13 @@ type Config struct {
 	LFListsDir      string
 	DeckTypesPath   string
 
-	Lookup   *search.CardLookup
-	Catalog  *deckbuilder.DeckTypeCatalog
-	Banlists *deckbuilder.BanlistCatalog
-	Locale   *deckbuilder.OfflineLocaleData
-	Pool     *ocgcore.WorkerPool
-	ArtStore *OfflineArtStore
+	Lookup    *search.CardLookup
+	Catalog   *deckbuilder.DeckTypeCatalog
+	Banlists  *deckbuilder.BanlistCatalog
+	Locale    *deckbuilder.OfflineLocaleData
+	Pool      *ocgcore.WorkerPool
+	ArtStore  *OfflineArtStore
+	BotRunner *botrunner.Runner
 
 	NativeDesktop bool
 	OpenYDKDialog func() (path string, content string, err error)
@@ -111,6 +114,10 @@ func NewHandler(cfg Config) http.Handler {
 			log.Printf("Warning: offline art DB unavailable (%v); using indexed pics/ only", err)
 			artStore, _ = NewOfflineArtStore("", picsDirs...)
 		}
+	}
+	botRunner := cfg.BotRunner
+	if botRunner == nil {
+		botRunner = botrunner.NewRunner()
 	}
 
 	defaultFormat := cfg.DefaultFormat
@@ -829,6 +836,195 @@ func NewHandler(cfg Config) http.Handler {
 			"banlist":           bl.Summary(),
 			"validation_issues": issues,
 			"elapsed":           time.Since(start).Round(time.Millisecond).String(),
+		})
+	})
+
+	mux.HandleFunc("/api/bot/start", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		curCat, _, _, _ := getData()
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
+		var req struct {
+			YDK      string `json:"ydk"`
+			Host     string `json:"host"`
+			Port     int    `json:"port"`
+			Pass     string `json:"pass"`
+			RoomName string `json:"room_name"`
+			Mode     string `json:"mode"`
+			Name     string `json:"name"`
+			ThinkMS  int    `json:"think_ms"`
+			GoFirst  *bool  `json:"go_first"`
+			Rematch  *bool  `json:"rematch"`
+			Format   string `json:"format"`
+			Verbose  bool   `json:"verbose"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		deck, err := deckbuilder.ParseYDK(strings.NewReader(req.YDK))
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if len(deck.Main) < 40 {
+			writeJSONErr(w, http.StatusBadRequest, fmt.Errorf("main deck must have at least 40 cards (got %d)", len(deck.Main)))
+			return
+		}
+		if strings.TrimSpace(req.Host) == "" {
+			req.Host = "127.0.0.1"
+		}
+		if req.Port <= 0 {
+			req.Port = 7911
+		}
+		if strings.TrimSpace(req.Mode) == "" {
+			req.Mode = "join"
+		}
+		if strings.TrimSpace(req.Name) == "" {
+			req.Name = "EDOPBot"
+		}
+		if req.ThinkMS <= 0 {
+			req.ThinkMS = 400
+		}
+		if req.ThinkMS > 5000 {
+			req.ThinkMS = 5000
+		}
+		goFirst := true
+		if req.GoFirst != nil {
+			goFirst = *req.GoFirst
+		}
+		rematch := true
+		if req.Rematch != nil {
+			rematch = *req.Rematch
+		}
+		fmtChoice := req.Format
+		if fmtChoice == "" {
+			fmtChoice = defaultFormat
+		}
+
+		err = botRunner.Start(context.Background(), botrunner.RunConfig{
+			Client: protocol.ClientConfig{
+				Host:        req.Host,
+				Port:        req.Port,
+				Name:        req.Name,
+				Pass:        req.Pass,
+				RoomName:    req.RoomName,
+				Mode:        req.Mode,
+				MainDeck:    deck.Main,
+				ExtraDeck:   deck.Extra,
+				SideDeck:    deck.Side,
+				HandChoice:  2,
+				PreferFirst: goFirst,
+				AutoRematch: rematch,
+				WaitForHost: true,
+			},
+			Pool:        cfg.Pool,
+			Lookup:      cfg.Lookup,
+			Catalog:     curCat,
+			Format:      fmtChoice,
+			ThinkBudget: time.Duration(req.ThinkMS) * time.Millisecond,
+			Verbose:     req.Verbose,
+		})
+		if err != nil {
+			if strings.Contains(err.Error(), "already running") {
+				writeJSONErr(w, http.StatusConflict, err)
+				return
+			}
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, botRunner.Status())
+	})
+
+	mux.HandleFunc("/api/bot/stop", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		botRunner.Stop()
+		writeJSON(w, botRunner.Status())
+	})
+
+	mux.HandleFunc("/api/bot/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, botRunner.Status())
+	})
+
+	mux.HandleFunc("/api/testhand", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		_, _, curLoc, _ := getData()
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
+		var req struct {
+			YDK          string   `json:"ydk"`
+			GoingSecond  bool     `json:"going_second"`
+			Seed         uint64   `json:"seed"`
+			PlayOut      bool     `json:"play_out"`
+			HandOverride []uint32 `json:"hand_override"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		deck, err := deckbuilder.ParseYDK(strings.NewReader(req.YDK))
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if len(deck.Main) < 5 {
+			writeJSONErr(w, http.StatusBadRequest, fmt.Errorf("main deck must have at least 5 cards to draw a test hand"))
+			return
+		}
+		jobCtx, finishJob, ok := beginHeavyJob(r.Context())
+		if !ok {
+			writeJSONErr(w, http.StatusConflict, fmt.Errorf("another build, optimization, or test-hand job is already running"))
+			return
+		}
+		defer finishJob()
+
+		start := time.Now()
+		trace, err := deckbuilder.SimulateSingleHandTrace(jobCtx, deck, cfg.Pool, cfg.Lookup, deckbuilder.HandTraceConfig{
+			GoingSecond:  req.GoingSecond,
+			Seed:         req.Seed,
+			PlayOut:      req.PlayOut,
+			HandOverride: req.HandOverride,
+		})
+		if err != nil {
+			writeJSONErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		jpNames := make(map[uint32]string)
+		addJP := func(code uint32) {
+			if curLoc != nil && code != 0 {
+				if ja, ok := curLoc.GetJA(code); ok && ja.Name != "" {
+					jpNames[code] = ja.Name
+				}
+			}
+		}
+		for _, c := range trace.OpeningHand {
+			addJP(c.Code)
+		}
+		if trace.EndBoard != nil {
+			for _, c := range trace.EndBoard.MZone {
+				addJP(c.Code)
+			}
+			for _, c := range trace.EndBoard.SZone {
+				addJP(c.Code)
+			}
+			for _, c := range trace.EndBoard.Hand {
+				addJP(c.Code)
+			}
+			for _, c := range trace.EndBoard.Grave {
+				addJP(c.Code)
+			}
+		}
+		writeJSON(w, map[string]any{
+			"trace":    trace,
+			"jp_names": jpNames,
+			"elapsed":  time.Since(start).Round(time.Millisecond).String(),
 		})
 	})
 

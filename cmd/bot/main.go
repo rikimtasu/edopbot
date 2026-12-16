@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"flag"
-	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -12,11 +11,11 @@ import (
 	"syscall"
 	"time"
 
+	"edopbot/internal/botrunner"
 	"edopbot/internal/deckbuilder"
 	"edopbot/internal/ocgcore"
 	"edopbot/internal/protocol"
 	"edopbot/internal/search"
-	"edopbot/internal/state"
 )
 
 func main() {
@@ -94,15 +93,19 @@ func main() {
 		log.Fatalf("Failed to load card index %q (run cmd/indexer first): %v", *indexPath, err)
 	}
 
+	catalog, cerr := deckbuilder.LoadDeckTypeCatalog(*deckTypesPath)
+	if cerr != nil {
+		log.Printf("Note: deck-type catalog unavailable (%v); opponent archetype inference disabled", cerr)
+	}
+
 	var deck *deckbuilder.Deck
 	if strings.TrimSpace(*autoBuild) != "" {
 		banlists, berr := deckbuilder.LoadBanlistCatalog(*lflistsDir)
 		if berr != nil {
 			log.Fatalf("Failed to load banlists: %v", berr)
 		}
-		catalog, cerr := deckbuilder.LoadDeckTypeCatalog(*deckTypesPath)
-		if cerr != nil {
-			log.Fatalf("Failed to load deck-type catalog: %v", cerr)
+		if catalog == nil {
+			log.Fatalf("Failed to load deck-type catalog %q: %v", *deckTypesPath, cerr)
 		}
 		fmtChoice := *format
 		if fmtChoice == "" {
@@ -171,31 +174,39 @@ func main() {
 		ThinkBudget: *think,
 	})
 
-	liveCtx := &search.LiveContext{
-		SelfMainDeck:  deck.Main,
-		SelfExtraDeck: deck.Extra,
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	runner := botrunner.NewRunner()
 	for {
-		if err := runSession(ctx, protocol.ClientConfig{
-			Host:        *host,
-			Port:        *port,
-			Name:        *name,
-			Pass:        *pass,
-			RoomName:    *roomName,
-			Mode:        *mode,
-			MainDeck:    deck.Main,
-			ExtraDeck:   deck.Extra,
-			SideDeck:    deck.Side,
-			HandChoice:  uint8(*handChoice),
-			PreferFirst: *goFirst,
-			AutoRematch: *rematch,
-			WaitForHost: *waitForHost,
-			Version:     ver,
-		}, engine, liveCtx, *verbose); err != nil {
+		if err := runner.RunSession(ctx, botrunner.RunConfig{
+			Client: protocol.ClientConfig{
+				Host:        *host,
+				Port:        *port,
+				Name:        *name,
+				Pass:        *pass,
+				RoomName:    *roomName,
+				Mode:        *mode,
+				MainDeck:    deck.Main,
+				ExtraDeck:   deck.Extra,
+				SideDeck:    deck.Side,
+				HandChoice:  uint8(*handChoice),
+				PreferFirst: *goFirst,
+				AutoRematch: *rematch,
+				WaitForHost: *waitForHost,
+				Version:     ver,
+			},
+			Engine:      engine,
+			Pool:        pool,
+			Lookup:      lookup,
+			Catalog:     catalog,
+			Format:      *format,
+			ThinkBudget: *think,
+			Verbose:     *verbose,
+			OnLog: func(line string) {
+				log.Print(line)
+			},
+		}); err != nil {
 			if ctx.Err() != nil {
 				log.Printf("Shutting down.")
 				return
@@ -217,98 +228,19 @@ func main() {
 	}
 }
 
-type idleCycleDetector struct {
-	lastTurn       int
-	seenIdleStates map[uint64]int
-}
-
-func newIdleCycleDetector() *idleCycleDetector {
-	return &idleCycleDetector{
-		lastTurn:       -1,
-		seenIdleStates: make(map[uint64]int),
-	}
-}
-
-func (d *idleCycleDetector) Reset() {
-	d.lastTurn = -1
-	clear(d.seenIdleStates)
-}
-
-func idleStateActionHash(stateHash uint64, actionKey string) uint64 {
-	const fnvPrime64 uint64 = 1099511628211
-	h := stateHash ^ 0x9e3779b97f4a7c15
-	h *= fnvPrime64
-	for i := 0; i < len(actionKey); i++ {
-		h ^= uint64(actionKey[i])
-		h *= fnvPrime64
-	}
-	return h
-}
-
-// Check records (board.StateHash(), canonicalIdleKey) for the current turn.
-// When the exact same (stateHash, action) pair repeats >= 3 times in the same turn,
-// it forces Battle Phase (if CanBP) or End Phase (if CanEP) to break true non-HOPT loops
-// without cutting off long distinct combo lines.
-func (d *idleCycleDetector) Check(board *state.BoardState, idle *protocol.SelectIdleCmdPrompt, resp []byte) ([]byte, bool) {
-	if board.Turn != d.lastTurn {
-		d.lastTurn = board.Turn
-		clear(d.seenIdleStates)
-	}
-	actionKey := search.CanonicalActionKey(idle, resp)
-	if actionKey == "idle:6" || actionKey == "idle:7" {
-		return resp, false
-	}
-	key := idleStateActionHash(board.StateHash(), actionKey)
-	d.seenIdleStates[key]++
-	if d.seenIdleStates[key] >= 3 {
-		if idle.CanBP {
-			return protocol.EncodeCmdResponse(6, 0), true
-		}
-		if idle.CanEP {
-			return protocol.EncodeCmdResponse(7, 0), true
-		}
-	}
-	return resp, false
+func newIdleCycleDetector() *botrunner.IdleCycleDetector {
+	return botrunner.NewIdleCycleDetector()
 }
 
 func runSession(ctx context.Context, cfg protocol.ClientConfig, engine *search.Engine, liveCtx *search.LiveContext, verbose bool) error {
-	board := state.NewBoardState()
-	cycleGuard := newIdleCycleDetector()
-
-	cli := protocol.NewClient(cfg, protocol.ClientHandlers{
-		OnLog: func(format string, args ...any) {
-			log.Printf("[edopro] "+format, args...)
-		},
-		OnDuelStart: func() {
-			board.Reset()
-			cycleGuard.Reset()
-		},
-		OnGameMsg: func(msg protocol.RawMsg) {
-			board.ApplyMsg(msg)
-			if msg.Type == protocol.MsgWin {
-				log.Printf("[duel] MSG_WIN: winner=%d reason=%d (Turn %d, LP %d vs %d)",
-					board.Winner, board.WinReason, board.Turn, board.Players[0].LP, board.Players[1].LP)
-			}
-		},
-		OnPrompt: func(pCtx context.Context, prompt protocol.Prompt) ([]byte, error) {
-			res, err := engine.ChooseAction(pCtx, board, prompt, nil, board.ActionLog, liveCtx)
-			if err != nil {
-				return nil, fmt.Errorf("engine.ChooseAction: %w", err)
-			}
-			resp := res.Response
-			// Guard against infinite non-HOPT idle loops on arbitrary user decks.
-			if idle, ok := prompt.(*protocol.SelectIdleCmdPrompt); ok {
-				if override, broke := cycleGuard.Check(board, idle, resp); broke {
-					resp = override
-				}
-			}
-			board.RecordAction(resp)
-			if verbose {
-				log.Printf("[bot] turn=%d phase=%#x prompt=%d -> resp=%x sims=%d (%s)",
-					board.Turn, board.Phase, prompt.MsgType(), resp, res.Simulations, res.String())
-			}
-			return resp, nil
+	_ = liveCtx
+	runner := botrunner.NewRunner()
+	return runner.RunSession(ctx, botrunner.RunConfig{
+		Client:  cfg,
+		Engine:  engine,
+		Verbose: verbose,
+		OnLog: func(line string) {
+			log.Print(line)
 		},
 	})
-	return cli.Run(ctx)
 }

@@ -50,22 +50,24 @@ type ChainLink struct {
 
 // BoardState tracks visible duel state from either live EDOPro TCP messages or headless ocgcore.
 type BoardState struct {
-	SelfPlayer     uint8
-	Turn           int
-	TurnPlayer     uint8
-	Phase          uint16
-	Players        [2]PlayerState
-	CurrentChain   []ChainLink
-	LastHintType   uint8
-	LastSelectHint [2]uint64
-	Winner         int8 // -1 ongoing, 0/1 player win, 2 draw
-	WinReason      uint8
-	ActionLog      [][]byte
+	SelfPlayer       uint8
+	Turn             int
+	TurnPlayer       uint8
+	Phase            uint16
+	Players          [2]PlayerState
+	CurrentChain     []ChainLink
+	AttackedThisTurn map[uint32]bool // keyed by (uint32(controller)<<8) | uint32(seq)
+	LastHintType     uint8
+	LastSelectHint   [2]uint64
+	Winner           int8 // -1 ongoing, 0/1 player win, 2 draw
+	WinReason        uint8
+	ActionLog        [][]byte
 }
 
 func NewBoardState() *BoardState {
 	bs := &BoardState{
-		Winner: -1,
+		AttackedThisTurn: make(map[uint32]bool),
+		Winner:           -1,
 	}
 	bs.Players[0].LP = 8000
 	bs.Players[1].LP = 8000
@@ -78,6 +80,7 @@ func (bs *BoardState) Reset() {
 	bs.TurnPlayer = 0
 	bs.Phase = 0
 	bs.CurrentChain = nil
+	clear(bs.AttackedThisTurn)
 	bs.LastHintType = 0
 	bs.LastSelectHint = [2]uint64{}
 	bs.Winner = -1
@@ -224,8 +227,19 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 		if len(b) >= 1 {
 			bs.Turn++
 			bs.TurnPlayer = b[0] & 0x1
+			clear(bs.AttackedThisTurn)
 			bs.LastHintType = 0
 			bs.LastSelectHint = [2]uint64{}
+		}
+
+	case protocol.MsgAttack:
+		// LocInfo attacker(10B), LocInfo target(10B)
+		if len(b) >= 10 {
+			att := readLocInfoBytes(b[0:10])
+			if bs.AttackedThisTurn == nil {
+				bs.AttackedThisTurn = make(map[uint32]bool)
+			}
+			bs.AttackedThisTurn[(uint32(att.Controller&0x1)<<8)|att.Sequence] = true
 		}
 
 	case protocol.MsgNewPhase:

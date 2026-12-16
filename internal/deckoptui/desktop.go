@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"edopbot/internal/botrunner"
 	"github.com/egoist/mygo"
 )
 
@@ -31,6 +32,11 @@ func RunDesktopApp(cfg Config) error {
 	if abs, err := filepath.Abs(defaultDeckDir); err == nil {
 		defaultDeckDir = abs
 	}
+
+	if cfg.BotRunner == nil {
+		cfg.BotRunner = botrunner.NewRunner()
+	}
+	defer cfg.BotRunner.Stop()
 
 	cfg.NativeDesktop = true
 	cfg.OpenYDKDialog = func() (string, string, error) {
@@ -166,6 +172,7 @@ func RunDesktopApp(cfg Config) error {
 		mainWin = w
 		winMu.Unlock()
 		w.OnClosed(func() {
+			cfg.BotRunner.Stop()
 			mygo.App.Quit()
 		})
 	})

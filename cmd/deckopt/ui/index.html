@@ -3,92 +3,480 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EDOPBot — Offline Deck Analyzer &amp; GA Optimizer</title>
+<title>EDOPBot — Offline Auto-Deck Builder &amp; Optimizer</title>
 <style>
-  :root { --bg: #0f172a; --panel: #1e293b; --border: #334155; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --ok: #4ade80; --warn: #fbbf24; --bad: #f87171; }
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --panel2: #0b1220;
+    --border: #334155;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent2: #a78bfa;
+    --ok: #4ade80;
+    --warn: #fbbf24;
+    --bad: #f87171;
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
-  header { padding: 16px 24px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; background: #0b1220; }
-  header h1 { margin: 0; font-size: 18px; letter-spacing: 0.3px; }
-  header span { color: var(--muted); font-size: 13px; }
-  main { max-width: 1240px; margin: 20px auto; padding: 0 20px 40px; display: grid; grid-template-columns: 360px 1fr; gap: 20px; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
-  h2 { margin: 0 0 12px; font-size: 15px; color: var(--accent); text-transform: uppercase; letter-spacing: 0.6px; }
-  textarea { width: 100%; height: 280px; background: #0b1220; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-family: Consolas, monospace; font-size: 13px; resize: vertical; }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
-  label { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
-  input[type="number"] { width: 84px; background: #0b1220; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
-  button { background: var(--accent); color: #082f49; border: none; border-radius: 6px; padding: 8px 14px; font-weight: 600; cursor: pointer; font-size: 13px; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+  }
+  header {
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel2);
+  }
+  .header-inner {
+    max-width: 920px;
+    margin: 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  header h1 { margin: 0; font-size: 17px; letter-spacing: 0.2px; }
+  header .sub { color: var(--muted); font-size: 12px; }
+
+  main {
+    max-width: 920px;
+    margin: 20px auto;
+    padding: 0 16px 48px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+    min-width: 0;
+  }
+  .controls-grid {
+    display: grid;
+    grid-template-columns: 240px minmax(0, 1fr);
+    gap: 12px;
+    align-items: end;
+  }
+  @media (max-width: 680px) {
+    .controls-grid { grid-template-columns: 1fr; }
+  }
+  label {
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  label.inline {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    color: var(--text);
+    font-size: 13px;
+    cursor: pointer;
+  }
+  input[type="number"], input[type="text"], select {
+    background: var(--panel2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-size: 13px;
+    width: 100%;
+  }
+  input[type="number"] { width: 92px; }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .chip {
+    background: var(--panel2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .chip:hover, .chip.active {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: rgba(56, 189, 248, 0.08);
+  }
+  .chip small { color: var(--muted); font-size: 11px; }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-top: 14px;
+  }
+  button {
+    background: var(--accent);
+    color: #082f49;
+    border: none;
+    border-radius: 6px;
+    padding: 8px 14px;
+    font-weight: 600;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  button.primary2 { background: var(--accent2); color: #1e1b4b; }
   button.secondary { background: #334155; color: var(--text); }
   button:disabled { opacity: 0.5; cursor: wait; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
-  .stat { background: #0b1220; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
-  .stat .k { font-size: 11px; color: var(--muted); text-transform: uppercase; }
-  .stat .v { font-size: 20px; font-weight: 700; margin-top: 2px; }
-  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+
+  .status-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: var(--panel2);
+  }
+  .badge.legal { border-color: #166534; background: #052e16; color: #bbf7d0; }
+  .badge.illegal { border-color: #991b1b; background: #450a0a; color: #fecaca; }
+
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+    gap: 10px;
+  }
+  .stat {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    min-width: 0;
+  }
+  .stat .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.3px; }
+  .stat .v { font-size: 19px; font-weight: 700; margin-top: 2px; }
+  .ok { color: var(--ok); }
+  .warn { color: var(--warn); }
+  .bad { color: var(--bad); }
+
+  details.drawer {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  details.drawer > summary {
+    list-style: none;
+    cursor: pointer;
+    padding: 12px 16px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    user-select: none;
+  }
+  details.drawer > summary::-webkit-details-marker { display: none; }
+  details.drawer > summary::after {
+    content: "+";
+    color: var(--muted);
+    font-size: 16px;
+    font-weight: 400;
+    line-height: 1;
+  }
+  details.drawer[open] > summary {
+    border-bottom: 1px solid var(--border);
+    background: rgba(11, 18, 32, 0.45);
+  }
+  details.drawer[open] > summary::after { content: "−"; color: var(--accent); }
+  .drawer-meta {
+    margin-left: auto;
+    margin-right: 8px;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .drawer-body {
+    padding: 14px 16px;
+    min-width: 0;
+    overflow-x: auto;
+  }
+
+  .row {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    align-items: flex-end;
+  }
+  textarea {
+    width: 100%;
+    height: 220px;
+    background: var(--panel2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px;
+    font-family: Consolas, monospace;
+    font-size: 13px;
+    resize: vertical;
+  }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
   th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; }
-  .pill { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; background: #0f172a; border: 1px solid #475569; margin: 1px 2px; }
-  .status { font-size: 13px; color: var(--muted); margin-top: 8px; min-height: 20px; }
-  pre { background: #0b1220; padding: 10px; border-radius: 6px; overflow: auto; font-size: 12px; max-height: 240px; }
+  .pill {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    background: var(--panel2);
+    border: 1px solid #475569;
+    margin: 1px 2px;
+  }
+  pre {
+    background: var(--panel2);
+    padding: 10px;
+    border-radius: 6px;
+    overflow-x: auto;
+    font-size: 12px;
+    max-height: 260px;
+    margin: 10px 0 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  ul.notes { margin: 0; padding-left: 18px; font-size: 13px; }
+  ul.notes li { margin: 3px 0; }
+  .hidden { display: none !important; }
 </style>
 </head>
 <body>
 <header>
-  <h1>EDOPBot &mdash; Offline Deck Analyzer &amp; Ratio Optimizer</h1>
-  <span>100% Offline &middot; Exact Hypergeometric &middot; Headless OCGCore Turn-1 Sim &middot; Seeded GA</span>
+  <div class="header-inner">
+    <h1>EDOPBot &mdash; Offline Auto-Deck Builder</h1>
+    <span class="sub">100% Offline &middot; Latest TCG, OCG &amp; Master Duel Banlists &middot; Meta Deck-Types</span>
+  </div>
 </header>
+
 <main>
-  <section>
-    <div class="card">
-      <h2>Decklist (.ydk)</h2>
-      <textarea id="ydk" spellcheck="false"></textarea>
-      <div class="row">
-        <label>Target Size<input id="targetSize" type="number" value="40" min="40" max="60"></label>
-        <label>Sim Hands<input id="simHands" type="number" value="64" min="0" max="512"></label>
-        <label>Generations<input id="gens" type="number" value="35" min="5" max="200"></label>
-        <label>Seed<input id="seed" type="number" value="42" min="1"></label>
-      </div>
-      <div class="row">
-        <button id="btnAnalyze" onclick="runAnalyze()">Analyze + Turn-1 Sim</button>
-        <button id="btnOpt" onclick="runOptimize()">Optimize Ratios (GA)</button>
-        <button class="secondary" onclick="downloadYDK()">Download .ydk</button>
-      </div>
-      <div id="status" class="status"></div>
+  <!-- Primary Controls Card -->
+  <section class="card">
+    <div class="controls-grid">
+      <label>Banlist Format
+        <select id="format" onchange="onFormatChange()">
+          <option value="tcg">Latest TCG Banlist</option>
+          <option value="ocg">Latest OCG Banlist</option>
+          <option value="md">Latest Master Duel Banlist</option>
+          <option value="none">Unlimited (No Banlist)</option>
+        </select>
+      </label>
+      <label>Deck-Type (pick from list or type any custom archetype)
+        <input id="deckTypeInput" type="text" list="deckTypeList" oninput="syncDeckTypeChips()" placeholder="e.g. Elfnote, Angelechy, Sky Striker, Branded, Dark Magician..." value="Elfnote">
+        <datalist id="deckTypeList"></datalist>
+      </label>
     </div>
-    <div class="card" id="diffCard" style="display:none">
-      <h2>GA Ratio Changes</h2>
-      <div id="diffSummary" class="status"></div>
-      <table><thead><tr><th>Card</th><th>Before</th><th>After</th></tr></thead><tbody id="diffBody"></tbody></table>
+
+    <div id="topChips" class="chips"></div>
+
+    <div class="actions">
+      <button id="btnAutoBuild" class="primary2" onclick="runAutoBuild()">Auto-Build Deck</button>
+      <button id="btnAnalyze" onclick="runAnalyze()">Analyze</button>
+      <button id="btnOpt" onclick="runOptimize()">Optimize Ratios (GA)</button>
+      <button id="btnRepair" class="secondary" onclick="runRepair()">Fix for Banlist</button>
+      <button class="secondary" onclick="downloadYDK()">Download .ydk</button>
+    </div>
+
+    <div class="status-bar">
+      <span id="legalityBadge" class="badge">Loading...</span>
+      <span id="status"></span>
     </div>
   </section>
 
-  <section>
-    <div class="card">
-      <h2>Exact Hypergeometric Opening Odds</h2>
-      <div id="oddsGrid" class="grid"></div>
+  <!-- Compact At-a-Glance Summary Strip -->
+  <section class="card">
+    <div id="kpiGrid" class="kpi-grid"></div>
+  </section>
+
+  <!-- Collapsible Drawers (Hidden by default; click to expand) -->
+  <details id="issuesDrawer" class="drawer hidden">
+    <summary>
+      <span>Banlist Issues &amp; Adjustments</span>
+      <span id="issuesMeta" class="drawer-meta"></span>
+    </summary>
+    <div class="drawer-body">
+      <div id="issuesContent"></div>
     </div>
-    <div class="card">
-      <h2>Headless OCGCore Turn-1 Simulation</h2>
-      <div id="simGrid" class="grid"></div>
-      <div id="sampleHands" style="margin-top:12px"></div>
+  </details>
+
+  <details id="ydkDrawer" class="drawer">
+    <summary>
+      <span>Decklist Editor (.ydk)</span>
+      <span id="ydkMeta" class="drawer-meta">Click to view or paste .ydk</span>
+    </summary>
+    <div class="drawer-body">
+      <textarea id="ydk" spellcheck="false"></textarea>
     </div>
-    <div class="card">
-      <h2>Card Role Breakdown</h2>
+  </details>
+
+  <details id="cardsDrawer" class="drawer">
+    <summary>
+      <span>Card Role Breakdown</span>
+      <span id="cardsMeta" class="drawer-meta">Click to inspect cards</span>
+    </summary>
+    <div class="drawer-body">
       <table>
-        <thead><tr><th>Qty</th><th>Card</th><th>Section</th><th>Roles</th><th>Synergy Links</th></tr></thead>
+        <thead><tr><th>Qty</th><th>Card</th><th>Section</th><th>Roles</th><th>Synergy</th></tr></thead>
         <tbody id="cardsBody"></tbody>
       </table>
     </div>
-  </section>
+  </details>
+
+  <details id="oddsDrawer" class="drawer">
+    <summary>
+      <span>Detailed Opening Odds &amp; Turn-1 Simulation</span>
+      <span id="oddsMeta" class="drawer-meta">Click to expand</span>
+    </summary>
+    <div class="drawer-body">
+      <div id="fullOddsGrid" class="kpi-grid"></div>
+      <div id="simGrid" class="kpi-grid" style="margin-top:12px"></div>
+      <div id="sampleHands"></div>
+    </div>
+  </details>
+
+  <details id="diffDrawer" class="drawer hidden">
+    <summary>
+      <span>GA Ratio Changes</span>
+      <span id="diffMeta" class="drawer-meta"></span>
+    </summary>
+    <div class="drawer-body">
+      <table>
+        <thead><tr><th>Card</th><th>Before</th><th>After</th></tr></thead>
+        <tbody id="diffBody"></tbody>
+      </table>
+    </div>
+  </details>
+
+  <details id="settingsDrawer" class="drawer">
+    <summary>
+      <span>Advanced Settings</span>
+      <span id="settingsMeta" class="drawer-meta">Main 40 &middot; GA Polish On &middot; 64 Sim Hands</span>
+    </summary>
+    <div class="drawer-body">
+      <div class="row">
+        <label>Main Deck Size<input id="targetSize" type="number" value="40" min="40" max="60" onchange="syncSettingsMeta()"></label>
+        <label>Sim Hands<input id="simHands" type="number" value="64" min="0" max="512" onchange="syncSettingsMeta()"></label>
+        <label>GA Generations<input id="gens" type="number" value="35" min="5" max="200" onchange="syncSettingsMeta()"></label>
+        <label>RNG Seed<input id="seed" type="number" value="42" min="1" onchange="syncSettingsMeta()"></label>
+        <label class="inline" style="margin-bottom:8px"><input id="autoOpt" type="checkbox" checked onchange="syncSettingsMeta()"> GA Ratio Polish on Auto-Build</label>
+      </div>
+      <div id="banlistInfo" style="margin-top:10px; font-size:12px; color:var(--muted)"></div>
+      <div class="row" style="margin-top:12px; align-items:center">
+        <button id="btnUpdateMeta" class="secondary" onclick="runUpdateMeta()">Update Latest Banlists &amp; Meta Decklists</button>
+        <span id="updateMetaStatus" style="font-size:12px; color:var(--muted)">Manual sync only (stays 100% offline unless clicked).</span>
+      </div>
+    </div>
+  </details>
 </main>
+
 <script>
 const $ = id => document.getElementById(id);
 const pct = v => (v * 100).toFixed(1) + '%';
+const escHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+let currentDeckName = 'deck';
+
+function syncSettingsMeta() {
+  const sz = $('targetSize').value || '40';
+  const sim = $('simHands').value || '0';
+  const opt = $('autoOpt').checked ? 'GA Polish On' : 'GA Polish Off';
+  $('settingsMeta').textContent = `Main ${sz} · ${opt} · ${sim} Sim Hands`;
+}
+
+async function loadMeta(fmt) {
+  const res = await fetch('/api/meta?format=' + encodeURIComponent(fmt || $('format').value));
+  if (!res.ok) return;
+  const data = await res.json();
+
+  const sel = $('format');
+  const prev = fmt || sel.value || data.default_format || 'tcg';
+  sel.innerHTML = (data.banlists || []).map(b =>
+    `<option value="${escHtml(b.format)}">${escHtml(b.name)}</option>`
+  ).join('');
+  sel.value = prev;
+
+  const bl = data.active_banlist;
+  if (bl) {
+    const rel = bl.released_count ? ` · ${bl.released_count.toLocaleString()} Released Cards` : '';
+    $('banlistInfo').textContent = `Active Banlist: ${bl.name} (${bl.forbidden} Forbidden · ${bl.limited} Limited · ${bl.semi_limited} Semi-Limited${rel}) · Ref: ${data.source || 'yugiohmeta.com & masterduelmeta.com'} (${data.generated_at || 'offline'})`;
+  }
+
+  const curFmt = sel.value;
+  const dts = data.deck_types || [];
+  $('deckTypeList').innerHTML = dts.map(d => {
+    const info = curFmt === 'md'
+      ? (d.md_power > 0 ? `MD Pwr ${d.md_power} | ${d.md_tops} tops` : `MD ${d.md_tops} tops`)
+      : `TCG: ${d.tcg_tops} | OCG: ${d.ocg_tops} | MD: ${d.md_tops}`;
+    return `<option value="${escHtml(d.name)}">${escHtml(d.name)} (${info})</option>`;
+  }).join('');
+
+  const top10 = dts.slice(0, 10);
+  $('topChips').innerHTML = top10.map(d => {
+    let badge = '';
+    if (curFmt === 'md') {
+      badge = d.md_power > 0 ? `Pwr ${d.md_power}` : `${d.md_tops}`;
+    } else if (curFmt === 'ocg') {
+      badge = `${d.ocg_tops}`;
+    } else if (curFmt === 'tcg') {
+      badge = `${d.tcg_tops}`;
+    } else {
+      badge = `${d.tcg_tops + d.ocg_tops + d.md_tops}`;
+    }
+    return `<span class="chip" data-name="${escHtml(d.name)}" onclick="pickDeckType(this.dataset.name)">${escHtml(d.name)} <small>(${badge})</small></span>`;
+  }).join('');
+  syncDeckTypeChips();
+}
+
+function syncDeckTypeChips() {
+  const cur = $('deckTypeInput').value.trim().toLowerCase();
+  document.querySelectorAll('#topChips .chip').forEach(el => {
+    el.classList.toggle('active', (el.dataset.name || '').toLowerCase() === cur);
+  });
+}
+
+function pickDeckType(name) {
+  $('deckTypeInput').value = name;
+  syncDeckTypeChips();
+}
+
+async function onFormatChange() {
+  await loadMeta($('format').value);
+  if ($('ydk').value.trim()) {
+    runAnalyze();
+  }
+}
 
 async function loadDefault() {
+  syncSettingsMeta();
+  await loadMeta('tcg');
   const res = await fetch('/api/default');
   if (res.ok) {
     $('ydk').value = await res.text();
@@ -97,56 +485,209 @@ async function loadDefault() {
 }
 
 function setBusy(busy, msg) {
-  $('btnAnalyze').disabled = busy;
-  $('btnOpt').disabled = busy;
+  ['btnAnalyze', 'btnOpt', 'btnAutoBuild', 'btnRepair', 'btnUpdateMeta'].forEach(id => {
+    if ($(id)) $(id).disabled = busy;
+  });
   $('status').textContent = msg || '';
+}
+
+async function runUpdateMeta() {
+  setBusy(true, 'Downloading latest TCG/OCG/MD banlists & meta deck-types...');
+  $('updateMetaStatus').textContent = 'Syncing from ProjectIgnis, Yu-Gi-Oh Meta & Master Duel Meta (~10-20s)...';
+  try {
+    const res = await fetch('/api/update-meta', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    const fmt = $('format').value;
+    await loadMeta(fmt);
+    if ($('ydk').value.trim()) {
+      await runAnalyze();
+    }
+    const msg = `Updated (${data.updated_at}, ${data.elapsed}): ${data.tcg_banlist}, ${data.ocg_banlist}, ${data.md_banlist} (${data.md_released.toLocaleString()} MD cards), ${data.deck_types_count} deck-types.`;
+    $('updateMetaStatus').textContent = msg;
+    setBusy(false, `Synced latest banlists & ${data.deck_types_count} deck-types (${data.elapsed}).`);
+  } catch (e) {
+    $('updateMetaStatus').textContent = 'Update failed: ' + e.message;
+    setBusy(false, 'Update failed: ' + e.message);
+  }
+}
+
+function renderBanlistStatus(bl, issues, adjustments) {
+  const badge = $('legalityBadge');
+  const list = issues || [];
+  const adjs = adjustments || [];
+  if (!bl) {
+    badge.className = 'badge';
+    badge.textContent = 'No Banlist';
+  } else if (list.length === 0) {
+    badge.className = 'badge legal';
+    badge.textContent = `LEGAL · ${bl.name}`;
+  } else {
+    badge.className = 'badge illegal';
+    badge.textContent = `ILLEGAL · ${list.length} issue${list.length > 1 ? 's' : ''} (${bl.name})`;
+  }
+
+  const drawer = $('issuesDrawer');
+  if (list.length === 0 && adjs.length === 0) {
+    drawer.classList.add('hidden');
+    drawer.open = false;
+    return;
+  }
+  drawer.classList.remove('hidden');
+  const parts = [];
+  if (list.length > 0) parts.push(`${list.length} violation${list.length > 1 ? 's' : ''}`);
+  if (adjs.length > 0) parts.push(`${adjs.length} adjustment${adjs.length > 1 ? 's' : ''}`);
+  $('issuesMeta').textContent = parts.join(' · ');
+
+  let html = '';
+  if (list.length > 0) {
+    html += `<div class="bad" style="font-weight:600;margin-bottom:6px">Banlist Violations (${escHtml(bl.name)}):</div>`;
+    html += `<ul class="notes">${list.map(x => `<li>${escHtml(x)}</li>`).join('')}</ul>`;
+  }
+  if (adjs.length > 0) {
+    html += `<div style="font-weight:600;margin-top:${list.length ? 10 : 0}px;margin-bottom:6px;color:var(--accent)">Builder / Banlist Adjustments:</div>`;
+    html += `<ul class="notes">${adjs.map(x => `<li>${escHtml(x)}</li>`).join('')}</ul>`;
+  }
+  $('issuesContent').innerHTML = html;
 }
 
 function renderReport(rep, sim) {
   const g1 = rep.going_first_5, g2 = rep.going_second_6;
-  $('oddsGrid').innerHTML = [
-    ['Main / Extra', `${rep.main_size} / ${rep.extra_size}`, ''],
-    ['>=1 Starter (5c)', pct(g1.at_least_1_starter), g1.at_least_1_starter >= 0.75 ? 'ok' : 'warn'],
-    ['Starter + Extender', pct(g1.starter_and_extender), ''],
-    ['Starter + HandTrap', pct(g1.starter_and_handtrap), ''],
-    ['>=1 HandTrap (5c)', pct(g1.at_least_1_handtrap), ''],
-    ['>=1 Breaker (6c)', pct(g2.at_least_1_breaker), ''],
-    ['Brick Hand (5c)', pct(g1.brick_hand), g1.brick_hand <= 0.08 ? 'ok' : 'bad'],
-    ['Synergy Density', pct(rep.synergy_density), ''],
+
+  // Compact top KPI strip
+  const kpis = [
+    ['Deck', `${rep.main_size} / ${rep.extra_size} / ${rep.side_size}`, ''],
+    ['>=1 Starter', pct(g1.at_least_1_starter), g1.at_least_1_starter >= 0.75 ? 'ok' : 'warn'],
+    ['>=1 HandTrap', pct(g1.at_least_1_handtrap), ''],
+    ['Brick Rate', pct(g1.brick_hand), g1.brick_hand <= 0.08 ? 'ok' : 'bad'],
+    ['Synergy', pct(rep.synergy_density), ''],
+  ];
+  if (sim) {
+    kpis.push(['Turn-1 Playable', pct(sim.playable_rate), sim.playable_rate >= 0.85 ? 'ok' : 'warn']);
+  }
+  $('kpiGrid').innerHTML = kpis
+    .map(([k, v, cls]) => `<div class="stat"><div class="k">${k}</div><div class="v ${cls}">${v}</div></div>`)
+    .join('');
+
+  $('ydkMeta').textContent = `${rep.main_size} Main / ${rep.extra_size} Extra / ${rep.side_size} Side`;
+  const cards = rep.cards || [];
+  $('cardsMeta').textContent = `${cards.length} unique cards`;
+  $('cardsBody').innerHTML = cards.map(c =>
+    `<tr><td>${c.copies}x</td><td>${escHtml(c.name || c.code)} <span style="color:var(--muted)">(${c.code})</span></td><td>${escHtml(c.section)}</td><td>${(c.roles || []).map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</td><td>${c.synergy_hits}</td></tr>`
+  ).join('');
+
+  // Detailed odds + Turn-1 sim inside collapsible drawer
+  $('oddsMeta').textContent = sim
+    ? `${sim.hands_simulated} hands · Playable ${pct(sim.playable_rate)} · Score ${sim.avg_board_score.toFixed(1)}`
+    : `5c Starter+Ext ${pct(g1.starter_and_extender)} · 6c Breaker ${pct(g2.at_least_1_breaker)}`;
+
+  $('fullOddsGrid').innerHTML = [
+    ['5c >=1 Starter', pct(g1.at_least_1_starter), g1.at_least_1_starter >= 0.75 ? 'ok' : 'warn'],
+    ['5c Starter+Ext', pct(g1.starter_and_extender), ''],
+    ['5c Starter+HT', pct(g1.starter_and_handtrap), ''],
+    ['5c >=1 HandTrap', pct(g1.at_least_1_handtrap), ''],
+    ['6c >=1 Starter', pct(g2.at_least_1_starter), ''],
+    ['6c >=1 Breaker', pct(g2.at_least_1_breaker), ''],
   ].map(([k, v, cls]) => `<div class="stat"><div class="k">${k}</div><div class="v ${cls}">${v}</div></div>`).join('');
 
   if (sim) {
     $('simGrid').innerHTML = [
-      ['Hands Simulated', sim.hands_simulated, ''],
+      ['Hands Simmed', sim.hands_simulated, ''],
       ['Playable Rate', pct(sim.playable_rate), sim.playable_rate >= 0.85 ? 'ok' : 'warn'],
-      ['Avg Board Score', sim.avg_board_score.toFixed(2), ''],
+      ['Avg Score', sim.avg_board_score.toFixed(2), ''],
       ['Avg Monsters', sim.avg_monsters.toFixed(2), ''],
       ['Avg Backrow', sim.avg_backrow.toFixed(2), ''],
-      ['Avg Disruptions', sim.avg_disruptions.toFixed(2), ''],
+      ['Avg Disrupts', sim.avg_disruptions.toFixed(2), ''],
     ].map(([k, v, cls]) => `<div class="stat"><div class="k">${k}</div><div class="v ${cls}">${v}</div></div>`).join('');
 
     const samples = (sim.sample_hands || []).map((h, i) =>
-      `#${i+1} [${h.playable ? 'OK' : 'BRICK'} score=${h.end_board_score.toFixed(1)} mon=${h.end_monsters} back=${h.end_backrow} dis=${h.disruptions}]: ${(h.hand_names||[]).join(', ')}`
+      `#${i + 1} [${h.playable ? 'OK' : 'BRICK'} score=${h.end_board_score.toFixed(1)} mon=${h.end_monsters} back=${h.end_backrow} dis=${h.disruptions}]: ${(h.hand_names || []).join(', ')}`
     ).join('\n');
-    $('sampleHands').innerHTML = samples ? `<pre>${samples}</pre>` : '';
+    $('sampleHands').innerHTML = samples ? `<pre>${escHtml(samples)}</pre>` : '';
   } else {
-    $('simGrid').innerHTML = '<div class="status">Set Sim Hands &gt; 0 to run headless Turn-1 simulations.</div>';
+    $('simGrid').innerHTML = '<div style="font-size:12px;color:var(--muted)">Set Sim Hands &gt; 0 in Advanced Settings to run Turn-1 simulations.</div>';
     $('sampleHands').innerHTML = '';
   }
+}
 
-  $('cardsBody').innerHTML = (rep.cards || []).map(c =>
-    `<tr><td>${c.copies}x</td><td>${c.name || c.code} <span style="color:var(--muted)">(${c.code})</span></td><td>${c.section}</td><td>${(c.roles||[]).map(r => `<span class="pill">${r}</span>`).join('')}</td><td>${c.synergy_hits}</td></tr>`
-  ).join('');
+function renderDiffs(optRes, elapsed) {
+  const drawer = $('diffDrawer');
+  if (!optRes) {
+    drawer.classList.add('hidden');
+    drawer.open = false;
+    return;
+  }
+  const diffs = optRes.diffs || [];
+  drawer.classList.remove('hidden');
+  $('diffMeta').textContent = `${diffs.length} change${diffs.length === 1 ? '' : 's'} · Fitness ${optRes.before_fitness.toFixed(2)} → ${optRes.after_fitness.toFixed(2)} (${elapsed})`;
+  $('diffBody').innerHTML = diffs.map(d =>
+    `<tr><td>${escHtml(d.name || d.code)}</td><td>${d.before}</td><td class="${d.after > d.before ? 'ok' : 'bad'}">${d.after}</td></tr>`
+  ).join('') || '<tr><td colspan="3">Already at local optimum.</td></tr>';
+}
+
+async function runAutoBuild() {
+  const deckType = $('deckTypeInput').value.trim();
+  const fmt = $('format').value;
+  setBusy(true, `Auto-building "${deckType || 'Top Meta'}" (${fmt.toUpperCase()})...`);
+  try {
+    const res = await fetch('/api/autobuild', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        deck_type: deckType,
+        format: fmt,
+        target_main_size: parseInt($('targetSize').value || '40', 10),
+        target_side_size: fmt === 'md' ? 0 : 15,
+        optimize: $('autoOpt').checked,
+        generations: parseInt($('gens').value || '35', 10),
+        sim_hands: parseInt($('simHands').value || '0', 10),
+        seed: parseInt($('seed').value || '42', 10)
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    const r = data.result;
+    $('ydk').value = r.ydk;
+    currentDeckName = (r.deck && r.deck.name) ? r.deck.name : 'autobuild';
+    renderReport(r.report, r.sim);
+    renderBanlistStatus(r.banlist, r.validation_issues, r.banlist_adjustments);
+    renderDiffs(r.opt_result, data.elapsed);
+    setBusy(false, `Built ${r.deck_type_name} (${data.elapsed}).`);
+  } catch (e) {
+    setBusy(false, 'Error: ' + e.message);
+  }
+}
+
+async function runRepair() {
+  const fmt = $('format').value;
+  setBusy(true, `Repairing deck for ${fmt.toUpperCase()}...`);
+  try {
+    const res = await fetch('/api/repair', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ ydk: $('ydk').value, format: fmt })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    $('ydk').value = data.ydk;
+    renderReport(data.report, null);
+    renderBanlistStatus(data.banlist, data.validation_issues, data.notes);
+    renderDiffs(null);
+    setBusy(false, `Repaired for ${data.banlist.name}.`);
+  } catch (e) {
+    setBusy(false, 'Error: ' + e.message);
+  }
 }
 
 async function runAnalyze() {
-  setBusy(true, 'Analyzing deck & simulating Turn-1 hands...');
+  setBusy(true, 'Analyzing...');
   try {
     const res = await fetch('/api/analyze', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         ydk: $('ydk').value,
+        format: $('format').value,
         sim_hands: parseInt($('simHands').value || '0', 10),
         seed: parseInt($('seed').value || '42', 10)
       })
@@ -154,20 +695,23 @@ async function runAnalyze() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || res.statusText);
     renderReport(data.report, data.sim);
-    setBusy(false, `Done (${data.elapsed}).`);
+    renderBanlistStatus(data.banlist, data.validation_issues, null);
+    renderDiffs(null);
+    setBusy(false, `Analyzed (${data.elapsed}).`);
   } catch (e) {
     setBusy(false, 'Error: ' + e.message);
   }
 }
 
 async function runOptimize() {
-  setBusy(true, 'Running seeded Genetic Algorithm + Turn-1 verification...');
+  setBusy(true, 'Optimizing ratios...');
   try {
     const res = await fetch('/api/optimize', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         ydk: $('ydk').value,
+        format: $('format').value,
         target_main_size: parseInt($('targetSize').value || '40', 10),
         generations: parseInt($('gens').value || '35', 10),
         sim_hands: parseInt($('simHands').value || '0', 10),
@@ -178,12 +722,9 @@ async function runOptimize() {
     if (!res.ok) throw new Error(data.error || res.statusText);
     $('ydk').value = data.optimized_ydk;
     renderReport(data.result.after_report, data.result.after_sim);
-    $('diffCard').style.display = 'block';
-    $('diffSummary').textContent = `Fitness: ${data.result.before_fitness.toFixed(2)} -> ${data.result.after_fitness.toFixed(2)} (${data.elapsed})`;
-    $('diffBody').innerHTML = (data.result.diffs || []).map(d =>
-      `<tr><td>${d.name || d.code}</td><td>${d.before}</td><td class="${d.after > d.before ? 'ok' : 'bad'}">${d.after}</td></tr>`
-    ).join('') || '<tr><td colspan="3">Already at local optimum.</td></tr>';
-    setBusy(false, 'Optimization complete! Updated .ydk in editor.');
+    renderBanlistStatus(data.banlist, data.validation_issues, null);
+    renderDiffs(data.result, data.elapsed);
+    setBusy(false, `Optimized (${data.elapsed}).`);
   } catch (e) {
     setBusy(false, 'Error: ' + e.message);
   }
@@ -193,7 +734,7 @@ function downloadYDK() {
   const blob = new Blob([$('ydk').value], {type: 'text/plain'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'optimized.ydk';
+  a.download = (currentDeckName || 'optimized') + '.ydk';
   a.click();
 }
 

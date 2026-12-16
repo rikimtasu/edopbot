@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 set DECK=%~1
-if "%DECK%"=="" set DECK=.\decks\Traptrix.ydk
+if "%DECK%"=="" set DECK=.\decks\starter_warrior.ydk
 
 set PASS=%~2
 

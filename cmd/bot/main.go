@@ -27,6 +27,10 @@ func main() {
 	roomName := flag.String("room", "EDOPBot Room", "Room name when -mode=create")
 	mode := flag.String("mode", "join", "Connection mode: 'join' (EDOPro LAN Host) or 'create'")
 	deckPath := flag.String("deck", "./decks/starter_warrior.ydk", "Path to .ydk deck file")
+	autoBuild := flag.String("autobuild", "", "Auto-build a banlist-legal deck for the given deck-type instead of loading -deck (e.g. 'Elfnote', 'Sky Striker')")
+	format := flag.String("format", "", "Enforce latest banlist format before joining: tcg, ocg, md (Master Duel), or none")
+	lflistsDir := flag.String("lflists", "./data/lflists", "Optional directory of EDOPro .lflist.conf banlists")
+	deckTypesPath := flag.String("deck-types", "./data/deck_types.json", "Optional offline deck_types.json catalog override")
 	indexPath := flag.String("index", "./data/card_index.db", "Path to card_index.db")
 	cdbPath := flag.String("cdb", "./data/cards.cdb", "Path to cards.cdb (for local ocgcore pool)")
 	scriptsDir := flag.String("scripts", "./third_party/scripts", "Path to CardScripts directory")
@@ -85,17 +89,63 @@ func main() {
 
 	log.SetFlags(log.Ltime)
 
-	deck, err := deckbuilder.LoadYDK(*deckPath)
-	if err != nil {
-		log.Fatalf("Failed to load deck %q: %v", *deckPath, err)
-	}
 	lookup, err := search.LoadCardLookup(*indexPath)
 	if err != nil {
 		log.Fatalf("Failed to load card index %q (run cmd/indexer first): %v", *indexPath, err)
 	}
 
+	var deck *deckbuilder.Deck
+	if strings.TrimSpace(*autoBuild) != "" {
+		banlists, berr := deckbuilder.LoadBanlistCatalog(*lflistsDir)
+		if berr != nil {
+			log.Fatalf("Failed to load banlists: %v", berr)
+		}
+		catalog, cerr := deckbuilder.LoadDeckTypeCatalog(*deckTypesPath)
+		if cerr != nil {
+			log.Fatalf("Failed to load deck-type catalog: %v", cerr)
+		}
+		fmtChoice := *format
+		if fmtChoice == "" {
+			fmtChoice = deckbuilder.FormatTCG
+		}
+		res, aerr := deckbuilder.AutoBuildDeck(context.Background(), lookup, catalog, banlists, nil, deckbuilder.AutoBuildConfig{
+			DeckType:       *autoBuild,
+			Format:         fmtChoice,
+			TargetMainSize: 40,
+			TargetSideSize: 15,
+			Optimize:       true,
+			Generations:    25,
+			Seed:           42,
+		})
+		if aerr != nil {
+			log.Fatalf("AutoBuildDeck(%q, %s): %v", *autoBuild, fmtChoice, aerr)
+		}
+		deck = res.Deck
+		log.Printf("Auto-built %s deck (%s | mode=%s)", res.DeckTypeName, res.Banlist.Name, res.SourceMode)
+	} else {
+		deck, err = deckbuilder.LoadYDK(*deckPath)
+		if err != nil {
+			log.Fatalf("Failed to load deck %q: %v", *deckPath, err)
+		}
+		if strings.TrimSpace(*format) != "" {
+			banlists, berr := deckbuilder.LoadBanlistCatalog(*lflistsDir)
+			if berr != nil {
+				log.Fatalf("Failed to load banlists: %v", berr)
+			}
+			bl := banlists.Get(*format)
+			if issues := deckbuilder.ValidateWithBanlist(deck, lookup, bl); len(issues) > 0 {
+				repaired, notes := deckbuilder.RepairDeckForBanlist(deck, lookup, bl)
+				deck = repaired
+				log.Printf("Auto-repaired deck %s to match %s (%d adjustments):", *deckPath, bl.Name, len(notes))
+				for _, n := range notes {
+					log.Printf("  * %s", n)
+				}
+			}
+		}
+	}
+
 	if issues := deckbuilder.Validate(deck, lookup); len(issues) > 0 {
-		log.Printf("Deck validation warnings for %s:", *deckPath)
+		log.Printf("Deck validation warnings for %s:", deck.Name)
 		for _, iss := range issues {
 			log.Printf("  - %s", iss)
 		}

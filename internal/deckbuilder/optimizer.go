@@ -12,11 +12,12 @@ import (
 
 // OptConfig controls the seeded GA + Hill-Climbing ratio optimizer.
 type OptConfig struct {
-	TargetMainSize int // defaults to 40 (clamped to [40, 60])
-	PopulationSize int // defaults to 40
-	Generations    int // defaults to 35
-	SimHands       int // if > 0 and pool != nil, evaluates top candidates with headless Turn-1 sim
+	TargetMainSize int      // defaults to 40 (clamped to [40, 60])
+	PopulationSize int      // defaults to 40
+	Generations    int      // defaults to 35
+	SimHands       int      // if > 0 and pool != nil, evaluates top candidates with headless Turn-1 sim
 	Seed           uint64
+	Banlist        *Banlist // optional TCG/OCG banlist enforced during optimization
 }
 
 // RatioDiff records one card copy-count change from Base to Optimized.
@@ -86,38 +87,174 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 
 	rng := rand.New(rand.NewSource(int64(cfg.Seed)))
 
-	// Extract unique card pool + initial counts from base.Main
+	// Extract unique card pool + initial counts from base.Main, respecting Banlist limits.
 	baseCounts := make(map[uint32]int)
 	var uniqueCards []uint32
+	seenUnique := make(map[uint32]bool)
 	for _, code := range base.Main {
-		if baseCounts[code] == 0 {
+		if !seenUnique[code] {
+			seenUnique[code] = true
 			uniqueCards = append(uniqueCards, code)
 		}
 		baseCounts[code]++
 	}
+
+	// Count Extra Deck usage per alias key so Main + Extra never exceeds banlist limits.
+	extraAliasUsed := make(map[uint32]int)
+	for _, code := range base.Extra {
+		if cd := lookup.Get(code); cd != nil {
+			extraAliasUsed[cardAliasKey(cd)]++
+		}
+	}
+
+	cardMaxCap := func(code uint32) int {
+		cd := lookup.Get(code)
+		if cd == nil {
+			if cfg.Banlist != nil && cfg.Banlist.Format != FormatNone {
+				return 0
+			}
+			return 3
+		}
+		lim := 3
+		if cfg.Banlist != nil {
+			lim = cfg.Banlist.MaxCopies(cd)
+		}
+		rem := lim - extraAliasUsed[cardAliasKey(cd)]
+		if rem < 0 {
+			return 0
+		}
+		return rem
+	}
+
+	// If banlist filtering reduces legal Main capacity below TargetMainSize, inject legal format staples.
+	calcMaxPossible := func() int {
+		aliasCap := make(map[uint32]int)
+		for _, code := range uniqueCards {
+			capLim := cardMaxCap(code)
+			if capLim == 0 {
+				continue
+			}
+			key := code
+			if cd := lookup.Get(code); cd != nil {
+				key = cardAliasKey(cd)
+			}
+			if capLim > aliasCap[key] {
+				aliasCap[key] = capLim
+			}
+		}
+		total := 0
+		for _, c := range aliasCap {
+			total += c
+		}
+		return total
+	}
+
+	if calcMaxPossible() < cfg.TargetMainSize {
+		for _, code := range formatMainStaples(cfg.Banlist) {
+			if calcMaxPossible() >= cfg.TargetMainSize {
+				break
+			}
+			if seenUnique[code] || cardMaxCap(code) == 0 {
+				continue
+			}
+			seenUnique[code] = true
+			uniqueCards = append(uniqueCards, code)
+		}
+	}
+
 	sort.Slice(uniqueCards, func(i, j int) bool { return uniqueCards[i] < uniqueCards[j] })
 	numUnique := len(uniqueCards)
 
-	// Cap TargetMainSize if 3 * numUnique < TargetMainSize
-	maxPossible := numUnique * 3
+	maxCaps := make([]int, numUnique)
+	aliasKeys := make([]uint32, numUnique)
+	aliasGroups := make(map[uint32][]int)
+	for i, code := range uniqueCards {
+		maxCaps[i] = cardMaxCap(code)
+		key := code
+		if cd := lookup.Get(code); cd != nil {
+			key = cardAliasKey(cd)
+		}
+		aliasKeys[i] = key
+		aliasGroups[key] = append(aliasGroups[key], i)
+	}
+
+	// Cap TargetMainSize if legal pool cannot fill it
+	maxPossible := calcMaxPossible()
 	targetSize := cfg.TargetMainSize
 	if targetSize > maxPossible {
 		targetSize = maxPossible
+	}
+
+	// Repair Extra & Side copies if a banlist is active
+	optExtra := append([]uint32(nil), base.Extra...)
+	optSide := append([]uint32(nil), base.Side...)
+	if cfg.Banlist != nil && cfg.Banlist.Format != FormatNone {
+		repaired, _ := RepairDeckForBanlist(&Deck{Name: base.Name, Extra: optExtra, Side: optSide}, lookup, cfg.Banlist)
+		optExtra = repaired.Extra
+		optSide = repaired.Side
 	}
 
 	genomeToDeck := func(g []int) *Deck {
 		out := &Deck{
 			Name:  base.Name + "_opt",
 			Main:  make([]uint32, 0, targetSize),
-			Extra: append([]uint32(nil), base.Extra...),
-			Side:  append([]uint32(nil), base.Side...),
+			Extra: append([]uint32(nil), optExtra...),
+			Side:  make([]uint32, 0, len(optSide)),
 		}
+		used := make(map[uint32]int)
 		for i, cnt := range g {
+			key := aliasKeys[i]
 			for k := 0; k < cnt; k++ {
 				out.Main = append(out.Main, uniqueCards[i])
+				used[key]++
+			}
+		}
+		for _, code := range out.Extra {
+			if cd := lookup.Get(code); cd != nil {
+				used[cardAliasKey(cd)]++
+			}
+		}
+		for _, code := range optSide {
+			cd := lookup.Get(code)
+			lim := 3
+			key := code
+			if cd != nil {
+				key = cardAliasKey(cd)
+				if cfg.Banlist != nil {
+					lim = cfg.Banlist.MaxCopies(cd)
+				}
+			}
+			if used[key] < lim {
+				out.Side = append(out.Side, code)
+				used[key]++
 			}
 		}
 		return out
+	}
+
+	aliasUsedCount := func(g []int, key uint32) int {
+		s := 0
+		for _, idx := range aliasGroups[key] {
+			s += g[idx]
+		}
+		return s
+	}
+
+	canIncrement := func(g []int, idx int) bool {
+		if maxCaps[idx] <= 0 || g[idx] >= maxCaps[idx] {
+			return false
+		}
+		key := aliasKeys[idx]
+		nextTotal := aliasUsedCount(g, key) + 1
+		if nextTotal > maxCaps[idx] {
+			return false
+		}
+		for _, other := range aliasGroups[key] {
+			if g[other] > 0 && nextTotal > maxCaps[other] {
+				return false
+			}
+		}
+		return true
 	}
 
 	repair := func(g []int) {
@@ -126,16 +263,49 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 			if g[i] < 0 {
 				g[i] = 0
 			}
-			if g[i] > 3 {
-				g[i] = 3
+			if g[i] > maxCaps[i] {
+				g[i] = maxCaps[i]
 			}
 			sum += g[i]
 		}
-		for sum < targetSize {
+		// Enforce shared alias caps across alt-arts & always-treated-as cards
+		for _, idxs := range aliasGroups {
+			if len(idxs) <= 1 {
+				continue
+			}
+			capLim := 3
+			total := 0
+			for _, idx := range idxs {
+				total += g[idx]
+				if g[idx] > 0 && maxCaps[idx] < capLim {
+					capLim = maxCaps[idx]
+				}
+			}
+			for total > capLim {
+				for _, idx := range idxs {
+					if g[idx] > 0 && total > capLim {
+						g[idx]--
+						total--
+						sum--
+					}
+				}
+			}
+		}
+		guard := 0
+		for sum < targetSize && guard < numUnique*16+64 {
+			guard++
 			idx := rng.Intn(numUnique)
-			if g[idx] < 3 {
+			if canIncrement(g, idx) {
 				g[idx]++
 				sum++
+			}
+		}
+		if sum < targetSize {
+			for i := 0; i < numUnique && sum < targetSize; i++ {
+				for canIncrement(g, i) && sum < targetSize {
+					g[i]++
+					sum++
+				}
 			}
 		}
 		for sum > targetSize {
@@ -158,33 +328,34 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 		fit float64
 	}
 
-	// Build initial genome from base deck
+	// Build initial genome from base deck (clamped to banlist maxCaps)
 	initG := make([]int, numUnique)
 	for i, code := range uniqueCards {
 		c := baseCounts[code]
-		if c > 3 {
-			c = 3
+		if c > maxCaps[i] {
+			c = maxCaps[i]
 		}
 		initG[i] = c
 	}
 
 	beforeRep := AnalyzeDeck(base, lookup)
 	beforeFit := EvaluateDeckFitness(beforeRep)
+	baseIllegal := cfg.Banlist != nil && cfg.Banlist.Format != FormatNone && len(ValidateWithBanlist(base, lookup, cfg.Banlist)) > 0
 
-	// Initialize population: exact base genome + mutated variants
+	// Initialize population: exact base genome (repaired to banlist) + mutated variants
 	pop := make([]indiv, cfg.PopulationSize)
 	g0 := append([]int(nil), initG...)
 	repair(g0)
 	pop[0] = indiv{g: g0, fit: evalGenome(g0)}
 
 	for p := 1; p < cfg.PopulationSize; p++ {
-		g := append([]int(nil), initG...)
+		g := append([]int(nil), g0...)
 		// Apply 2..6 random copy perturbations
 		muts := 2 + rng.Intn(5)
 		for m := 0; m < muts && numUnique > 1; m++ {
 			a := rng.Intn(numUnique)
 			b := rng.Intn(numUnique)
-			if g[a] > 0 && g[b] < 3 {
+			if a != b && g[a] > 0 && canIncrement(g, b) {
 				g[a]--
 				g[b]++
 			}
@@ -240,7 +411,7 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 				for s := 0; s < swaps; s++ {
 					a := rng.Intn(numUnique)
 					b := rng.Intn(numUnique)
-					if child[a] > 0 && child[b] < 3 {
+					if a != b && child[a] > 0 && canIncrement(child, b) {
 						child[a]--
 						child[b]++
 					}
@@ -264,7 +435,7 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 				continue
 			}
 			for j := 0; j < numUnique; j++ {
-				if i == j || bestG[j] >= 3 {
+				if i == j || !canIncrement(bestG, j) {
 					continue
 				}
 				bestG[i]--
@@ -284,11 +455,11 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 		}
 	}
 
-	// Never regress below the starting base deck if base was already optimal
+	// Never regress below the starting base deck if base was already legal & optimal
 	var afterDeck *Deck
 	var afterRep DeckReport
 	var afterFit float64
-	if bestFit >= beforeFit {
+	if bestFit >= beforeFit || baseIllegal {
 		afterDeck = genomeToDeck(bestG)
 		afterRep = AnalyzeDeck(afterDeck, lookup)
 		afterFit = bestFit

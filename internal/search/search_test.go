@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"math/rand"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -836,6 +838,7 @@ func TestMultiLevelISMCTSTreeDepthAndVirtualLossCleanup(t *testing.T) {
 		MaxTreeDepth:    5,
 		MaxBranching:    8,
 		MaxCandidates:   6,
+		RetainLastTree:  true,
 	})
 
 	// 1. Replay mode multi-level tree check
@@ -935,4 +938,317 @@ func TestMultiLevelISMCTSTreeDepthAndVirtualLossCleanup(t *testing.T) {
 			resShadow.Simulations, sMaxDepth, sNodes, sInFlight)
 	}
 	t.Logf("Shadow multi-level ISMCTS: %s (nodes=%d inFlight=%d)", resShadow.String(), sNodes, sInFlight)
+
+	// 3. Default Config (RetainLastTree=false) must NOT pin lastRoot after ChooseAction.
+	engNoRetain := NewEngine(pool, lookup, Config{
+		ThinkBudget:     60 * time.Millisecond,
+		MaxRolloutDepth: 6,
+		MaxTreeDepth:    4,
+	})
+	if _, err := engNoRetain.ChooseAction(context.Background(), bsLive, livePrompt, nil, nil, liveCtx); err != nil {
+		t.Fatalf("engNoRetain ChooseAction: %v", err)
+	}
+	engNoRetain.lastTreeMu.Lock()
+	retained := engNoRetain.lastRoot
+	engNoRetain.lastTreeMu.Unlock()
+	if retained != nil {
+		t.Fatalf("expected eng.lastRoot == nil when RetainLastTree is false, got non-nil tree")
+	}
+}
+
+func TestCancelledRolloutDiscardsWithoutFailureOrPollution(t *testing.T) {
+	syn := makeSyntheticLookup()
+	eng := NewEngine(nil, syn, Config{
+		ThinkBudget:     200 * time.Millisecond,
+		MaxRolloutDepth: 8,
+		MaxTreeDepth:    4,
+	})
+
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	rng := rand.New(rand.NewSource(7))
+	bs := state.NewBoardState()
+	bs.Players[0].MZone[0] = &state.CardInstance{Code: 1001, Attack: 2000, Position: protocol.PosFaceUpAttack, Public: true}
+
+	// (a) Cancelled ctx mid-rollout returns ok = false and does not score the incomplete board.
+	if val, ok := eng.finishRolloutWithDepth(cancelledCtx, nil, bs, ocgcore.StepResult{Status: ocgcore.StatusAwaiting}, 0, 6, rng); ok || val != 0 {
+		t.Fatalf("expected cancelled finishRolloutWithDepth to return (0, false), got (%.2f, %v)", val, ok)
+	}
+
+	// (b) Completed rollout depth while a chain is still active returns ok = false.
+	bsChain := state.NewBoardState()
+	bsChain.CurrentChain = []state.ChainLink{{Code: 2001, Controller: 0}}
+	if val, ok := eng.finishRolloutWithDepth(context.Background(), nil, bsChain, ocgcore.StepResult{Status: ocgcore.StatusAwaiting}, 0, 0, rng); ok || val != 0 {
+		t.Fatalf("expected mid-chain finishRolloutWithDepth to return (0, false), got (%.2f, %v)", val, ok)
+	}
+
+	// (c) Terminal duel StatusEnd is still scored even if ctx just expired.
+	if val, ok := eng.finishRolloutWithDepth(cancelledCtx, nil, bs, ocgcore.StepResult{Status: ocgcore.StatusEnd, Winner: 0}, 0, 6, rng); !ok || val <= 0 {
+		t.Fatalf("expected StatusEnd finishRolloutWithDepth to return (>0, true), got (%.2f, %v)", val, ok)
+	}
+
+	// (d) End-to-end runTreeEpisode cancellation (both during rollout after expansion and mid-tree
+	// on a second pass) must release inFlight without incrementing failures or polluting sumVal.
+	lookup := loadTestLookup(t)
+	cdb := filepath.Join("..", "..", "data", "cards.cdb")
+	scripts := filepath.Join("..", "..", "third_party", "scripts")
+	env, err := ocgcore.NewEnv(cdb, scripts)
+	if err != nil {
+		t.Fatalf("NewEnv: %v", err)
+	}
+	defer env.Close()
+	pool, err := ocgcore.NewWorkerPool(env, 1)
+	if err != nil {
+		t.Fatalf("NewWorkerPool: %v", err)
+	}
+	defer pool.Close()
+
+	deck := make([]uint32, 40)
+	deck[0] = 55144522
+	deck[1] = 32807846
+	for i := 2; i < 40; i++ {
+		deck[i] = 1362589
+	}
+	replayCfg := ocgcore.DuelConfig{
+		Seed:      [4]uint64{11, 22, 33, 44},
+		Flags:     protocol.DuelModeMR5,
+		LP:        [2]uint32{8000, 8000},
+		StartHand: [2]uint32{5, 5},
+		DrawCount: [2]uint32{1, 1},
+		MainDeck:  [2][]uint32{deck, deck},
+	}
+
+	liveEng := NewEngine(pool, lookup, Config{
+		ThinkBudget:     200 * time.Millisecond,
+		MaxRolloutDepth: 10,
+		MaxTreeDepth:    4,
+		MaxBranching:    6,
+		MaxCandidates:   4,
+	})
+
+	err = pool.Submit(context.Background(), func(_ context.Context, e *ocgcore.Env) error {
+		d, err := e.NewDuel(replayCfg)
+		if err != nil {
+			return err
+		}
+		sr, err := d.Step()
+		if err != nil {
+			d.Close()
+			return err
+		}
+		st := state.NewBoardState()
+		_ = st.ApplyBatch(sr.Messages)
+		_ = st.SyncFromDuel(d)
+		pr, ok := extractLastPrompt(sr.Messages)
+		d.Close()
+		if !ok {
+			t.Fatalf("failed to extract initial prompt")
+		}
+		resps, err := protocol.LegalResponses(pr, lookup.Declarable)
+		if err != nil || len(resps) == 0 {
+			t.Fatalf("LegalResponses: %v", err)
+		}
+		rootEdges := liveEng.buildPromptEdgesFromResps(pr, resps, st, 1)
+		rootEdges[0].rootResp = rootEdges[0].execResp
+
+		var treeMu sync.Mutex
+		totalSim := 0
+		root := &mctsNode{
+			key:      "root",
+			children: make(map[string]*mctsNode),
+			player:   0,
+		}
+
+		// Pass 1: expands depth-0 child, then hits cancelled ctx in finishRolloutWithDepth.
+		didSetup := liveEng.runTreeEpisode(
+			cancelledCtx, e, &treeMu, root, &totalSim, rootEdges, 0,
+			true, &replayCfg, nil, st, nil, nil, 0, nil, nil, lookup.Declarable, rand.New(rand.NewSource(1)),
+		)
+		if !didSetup {
+			t.Fatalf("expected pass 1 setup to succeed")
+		}
+
+		// Pass 2: traverses already-expanded depth-0 child, then hits cancelled ctx mid-tree at depth 1.
+		didSetup = liveEng.runTreeEpisode(
+			cancelledCtx, e, &treeMu, root, &totalSim, rootEdges, 0,
+			true, &replayCfg, nil, st, nil, nil, 0, nil, nil, lookup.Declarable, rand.New(rand.NewSource(2)),
+		)
+		if !didSetup {
+			t.Fatalf("expected pass 2 setup to succeed")
+		}
+
+		if totalSim != 0 || root.visits != 0 || root.sumVal != 0 {
+			t.Fatalf("cancelled episodes polluted root: totalSim=%d visits=%d sumVal=%.2f", totalSim, root.visits, root.sumVal)
+		}
+		ch := root.children[rootEdges[0].key]
+		if ch == nil {
+			t.Fatalf("expected depth-0 child node to be created")
+		}
+		if ch.visits != 0 || ch.sumVal != 0 || ch.inFlight != 0 || ch.failures != 0 {
+			t.Fatalf("cancelled episodes corrupted child node: visits=%d sumVal=%.2f inFlight=%d failures=%d",
+				ch.visits, ch.sumVal, ch.inFlight, ch.failures)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("pool.Submit: %v", err)
+	}
+}
+
+func TestMatchShadowBattleResponseShiftedZones(t *testing.T) {
+	livePrompt := &protocol.SelectBattleCmdPrompt{
+		PlayerID: 1,
+		Activatables: []protocol.ActivatableCard{
+			{Code: 10045474, Controller: 1, Location: uint8(protocol.LocationSZone), Sequence: 2, Desc: 100},
+			{Code: 10045474, Controller: 1, Location: uint8(protocol.LocationSZone), Sequence: 2, Desc: 200},
+		},
+		Attackables: []protocol.AttackableCard{
+			{Code: 1362589, Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 3, DirectAttackable: true},
+			{Code: 423705, Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 1, DirectAttackable: false},
+			{Code: 1362589, Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 0, DirectAttackable: true},
+		},
+		CanM2: true,
+		CanEP: true,
+	}
+
+	// Shadow prompt has swap=1 (live controller 1 -> shadow controller 0), reordered lists, and shifted sequences.
+	shadowPrompt := &protocol.SelectBattleCmdPrompt{
+		PlayerID: 0,
+		Activatables: []protocol.ActivatableCard{
+			{Code: 8267140, Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 0, Desc: 0},
+			{Code: 10045474, Controller: 0, Location: uint8(protocol.LocationSZone), Sequence: 4, Desc: 200}, // shifted seq 2->4, desc 200
+			{Code: 10045474, Controller: 0, Location: uint8(protocol.LocationSZone), Sequence: 4, Desc: 100}, // shifted seq 2->4, desc 100
+		},
+		Attackables: []protocol.AttackableCard{
+			{Code: 423705, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 4},  // shifted seq 1->4, idx 1->0
+			{Code: 1362589, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0}, // exact seq 0, idx 2->1
+			{Code: 1362589, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 3}, // exact seq 3, idx 0->2
+		},
+		CanM2: true,
+		CanEP: false,
+	}
+
+	// 1. Battle effect with shifted zone sequence and Desc disambiguation (live idx 1, Desc=200 -> shadow idx 1)
+	got, ok := matchShadowBattleResponse(livePrompt, protocol.EncodeCmdResponse(0, 1), shadowPrompt, 1)
+	if !ok || binary.LittleEndian.Uint32(got) != binary.LittleEndian.Uint32(protocol.EncodeCmdResponse(0, 1)) {
+		t.Fatalf("expected battle effect Desc=200 to map to (0, 1), got ok=%v resp=%x", ok, got)
+	}
+	// Live idx 0, Desc=100 -> shadow idx 2
+	got, ok = matchShadowBattleResponse(livePrompt, protocol.EncodeCmdResponse(0, 0), shadowPrompt, 1)
+	if !ok || binary.LittleEndian.Uint32(got) != binary.LittleEndian.Uint32(protocol.EncodeCmdResponse(0, 2)) {
+		t.Fatalf("expected battle effect Desc=100 to map to (0, 2), got ok=%v resp=%x", ok, got)
+	}
+
+	// 2. Attacker with shifted zone sequence (423705 live seq 1 idx 1 -> shadow seq 4 idx 0)
+	got, ok = matchShadowBattleResponse(livePrompt, protocol.EncodeCmdResponse(1, 1), shadowPrompt, 1)
+	if !ok || binary.LittleEndian.Uint32(got) != binary.LittleEndian.Uint32(protocol.EncodeCmdResponse(1, 0)) {
+		t.Fatalf("expected shifted attacker 423705 to map to (1, 0), got ok=%v resp=%x", ok, got)
+	}
+
+	// 3. Duplicate attacker codes prefer exact sequence match (1362589 live seq 3 idx 0 -> shadow seq 3 idx 2)
+	got, ok = matchShadowBattleResponse(livePrompt, protocol.EncodeCmdResponse(1, 0), shadowPrompt, 1)
+	if !ok || binary.LittleEndian.Uint32(got) != binary.LittleEndian.Uint32(protocol.EncodeCmdResponse(1, 2)) {
+		t.Fatalf("expected exact-seq attacker 1362589@3 to map to (1, 2), got ok=%v resp=%x", ok, got)
+	}
+
+	// 4. CanM2 allowed, CanEP disallowed on shadowPrompt
+	got, ok = matchShadowBattleResponse(livePrompt, protocol.EncodeCmdResponse(2, 0), shadowPrompt, 1)
+	if !ok || binary.LittleEndian.Uint32(got) != binary.LittleEndian.Uint32(protocol.EncodeCmdResponse(2, 0)) {
+		t.Fatalf("expected CanM2 to map to (2, 0), got ok=%v resp=%x", ok, got)
+	}
+	if _, ok := matchShadowBattleResponse(livePrompt, protocol.EncodeCmdResponse(3, 0), shadowPrompt, 1); ok {
+		t.Fatalf("expected CanEP to fail when shadowPrompt.CanEP == false")
+	}
+}
+
+func TestShadowStateBattleCmdISMCTS(t *testing.T) {
+	lookup := loadTestLookup(t)
+	cdb := filepath.Join("..", "..", "data", "cards.cdb")
+	scripts := filepath.Join("..", "..", "third_party", "scripts")
+
+	env, err := ocgcore.NewEnv(cdb, scripts)
+	if err != nil {
+		t.Fatalf("NewEnv: %v", err)
+	}
+	defer env.Close()
+
+	pool, err := ocgcore.NewWorkerPool(env, 4)
+	if err != nil {
+		t.Fatalf("NewWorkerPool: %v", err)
+	}
+	defer pool.Close()
+
+	deck := make([]uint32, 40)
+	for i := 0; i < 20; i++ {
+		deck[i] = 1362589 // Photon Crusher (2000 ATK)
+	}
+	for i := 20; i < 40; i++ {
+		deck[i] = 423705 // Gearfried (1800 ATK)
+	}
+	liveCtx := &LiveContext{SelfMainDeck: deck}
+
+	eng := NewEngine(pool, lookup, Config{
+		ThinkBudget:     120 * time.Millisecond,
+		MaxRolloutDepth: 8,
+	})
+
+	for _, turnPlayer := range []uint8{0, 1} {
+		opp := 1 - turnPlayer
+		bs := state.NewBoardState()
+		bs.SelfPlayer = turnPlayer
+		bs.Turn = 2
+		bs.TurnPlayer = turnPlayer
+		bs.Phase = protocol.PhaseBattle
+		bs.Players[turnPlayer].LP = 8000
+		bs.Players[opp].LP = 3500
+		bs.Players[turnPlayer].DeckCount = 25
+		bs.Players[opp].DeckCount = 25
+		bs.Players[turnPlayer].MZone[0] = &state.CardInstance{Code: 1362589, Attack: 2000, Position: protocol.PosFaceUpAttack, Public: true}
+		bs.Players[turnPlayer].MZone[1] = &state.CardInstance{Code: 423705, Attack: 1800, Position: protocol.PosFaceUpAttack, Public: true}
+		bs.Players[opp].Hand = []state.CardInstance{{Code: 0}, {Code: 0}}
+
+		battlePrompt := &protocol.SelectBattleCmdPrompt{
+			PlayerID: turnPlayer,
+			Attackables: []protocol.AttackableCard{
+				{Code: 423705, Controller: turnPlayer, Location: uint8(protocol.LocationMZone), Sequence: 1, DirectAttackable: true},
+				{Code: 1362589, Controller: turnPlayer, Location: uint8(protocol.LocationMZone), Sequence: 0, DirectAttackable: true},
+			},
+			CanM2: true,
+			CanEP: true,
+		}
+
+		res, err := eng.ChooseAction(context.Background(), bs, battlePrompt, nil, nil, liveCtx)
+		if err != nil {
+			t.Fatalf("TurnPlayer=%d battle shadow ISMCTS error: %v", turnPlayer, err)
+		}
+		if res.Simulations == 0 {
+			t.Fatalf("TurnPlayer=%d expected >0 shadow ISMCTS simulations on SelectBattleCmdPrompt, got 0", turnPlayer)
+		}
+		cmdType := binary.LittleEndian.Uint32(res.Response[:4]) & 0xffff
+		if cmdType != 1 {
+			t.Fatalf("TurnPlayer=%d expected battle ISMCTS to declare an attack (cmdType=1), got cmdType=%d (%s)", turnPlayer, cmdType, res.String())
+		}
+		t.Logf("Battle Shadow ISMCTS (TurnPlayer=%d): cmdType=%d (%s)", turnPlayer, cmdType, res.String())
+	}
+}
+
+func TestChooseWorkerCountScaling(t *testing.T) {
+	ncpu := runtime.NumCPU()
+	wantNormal := ncpu
+	if wantNormal < 2 {
+		wantNormal = 2
+	}
+	if got := chooseWorkerCount(0, 200*time.Millisecond); got != wantNormal {
+		t.Fatalf("chooseWorkerCount(0, 200ms) = %d, want %d", got, wantNormal)
+	}
+	if got := chooseWorkerCount(3, 200*time.Millisecond); got != min(wantNormal, 3) {
+		t.Fatalf("chooseWorkerCount(3, 200ms) = %d, want %d", got, min(wantNormal, 3))
+	}
+	if got := chooseWorkerCount(1, 200*time.Millisecond); got != 1 {
+		t.Fatalf("chooseWorkerCount(1, 200ms) = %d, want 1", got)
+	}
+	if got := chooseWorkerCount(32, 10*time.Millisecond); got > 4 {
+		t.Fatalf("chooseWorkerCount(32, 10ms) = %d, expected <= 4 for tiny budget", got)
+	}
 }

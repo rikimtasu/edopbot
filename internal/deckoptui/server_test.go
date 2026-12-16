@@ -1,10 +1,16 @@
 package deckoptui
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"edopbot/internal/carddb"
@@ -100,5 +106,296 @@ func TestOfflineDeckOptUIHandler(t *testing.T) {
 	}
 	if det.JapaneseName != "灰流うらら" || det.JapaneseDesc == "" {
 		t.Fatalf("expected offline JP detail, got %+v", det)
+	}
+}
+
+func TestOfflineArtStoreAndHTTPCaching(t *testing.T) {
+	tmp := t.TempDir()
+	picsDir := filepath.Join(tmp, "pics")
+	if err := os.MkdirAll(picsDir, 0o755); err != nil {
+		t.Fatalf("mkdir pics: %v", err)
+	}
+	// Minimal JPEG/PNG magic headers
+	jpgBytes := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01}
+	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d}
+	zipJpgBytes := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'Z', 'I', 'P', '!', 0x00, 0x02}
+
+	// 1. Place card 14558127 in indexed pics/ directory
+	if err := os.WriteFile(filepath.Join(picsDir, "14558127.jpg"), jpgBytes, 0o644); err != nil {
+		t.Fatalf("write pic: %v", err)
+	}
+	// 2. Place card 89631139 inside a .ypk zip archive in pics/
+	ypkPath := filepath.Join(picsDir, "extra.ypk")
+	zf, err := os.Create(ypkPath)
+	if err != nil {
+		t.Fatalf("create ypk: %v", err)
+	}
+	zw := zip.NewWriter(zf)
+	w, err := zw.Create("pics/89631139.jpg")
+	if err != nil {
+		t.Fatalf("zip create: %v", err)
+	}
+	_, _ = w.Write(zipJpgBytes)
+	_ = zw.Close()
+	_ = zf.Close()
+
+	// 3. Open SQLite card_art.db and insert card 23434538 directly as a SQLite blob
+	artDBPath := filepath.Join(tmp, "card_art.db")
+	store, err := NewOfflineArtStore(artDBPath, picsDir)
+	if err != nil {
+		t.Fatalf("NewOfflineArtStore: %v", err)
+	}
+	defer store.Close()
+
+	if err := store.Put(23434538, "image/png", pngBytes); err != nil {
+		t.Fatalf("store.Put: %v", err)
+	}
+	if store.Count() != 3 {
+		t.Fatalf("expected 3 unique offline art entries (dir + ypk + sqlite), got %d", store.Count())
+	}
+
+	// Mock YGOProDeck image server for user-triggered /api/art/sync-deck test
+	mockImgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/10045474.jpg" {
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(jpgBytes)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockImgSrv.Close()
+	store.syncBaseURL = mockImgSrv.URL
+	store.syncDelay = 0
+
+	lookup := &search.CardLookup{
+		Cards: map[uint32]*carddb.CardRecord{
+			14558127: {ID: 14558127, Name: "Ash Blossom & Joyous Spring", Type: protocol.TypeMonster | protocol.TypeEffect},
+			23434538: {ID: 23434538, Name: `Maxx "C"`, Type: protocol.TypeMonster | protocol.TypeEffect},
+			89631139: {ID: 89631139, Name: "Blue-Eyes White Dragon", Type: protocol.TypeMonster | protocol.TypeNormal},
+		},
+	}
+	blCat, _ := deckbuilder.LoadBanlistCatalog("")
+	h := NewHandler(Config{
+		DefaultFormat: deckbuilder.FormatTCG,
+		PicsDir:       picsDir,
+		ArtStore:      store,
+		Lookup:        lookup,
+		Catalog:       &deckbuilder.DeckTypeCatalog{Source: "offline"},
+		Banlists:      blCat,
+		Locale:        deckbuilder.LoadOfflineLocaleData("", "", ""),
+	})
+
+	// Serve from indexed pics/ dir + verify Cache-Control and ETag + 304
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cards/art?code=14558127", nil))
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), jpgBytes) {
+		t.Fatalf("pics/ serve failed: code=%d len=%d", rec.Code, rec.Body.Len())
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=86400" {
+		t.Fatalf("unexpected Cache-Control: %q", cc)
+	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("expected non-empty ETag header")
+	}
+	rec304 := httptest.NewRecorder()
+	req304 := httptest.NewRequest(http.MethodGet, "/api/cards/art?code=14558127", nil)
+	req304.Header.Set("If-None-Match", etag)
+	h.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified on matching ETag, got %d", rec304.Code)
+	}
+
+	// Serve from .ypk archive
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cards/art?code=89631139", nil))
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), zipJpgBytes) {
+		t.Fatalf(".ypk serve failed: code=%d len=%d", rec.Code, rec.Body.Len())
+	}
+
+	// Serve from SQLite card_art.db blob
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cards/art?code=23434538", nil))
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), pngBytes) || rec.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("sqlite blob serve failed: code=%d ct=%q len=%d", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
+	}
+
+	// Absent card returns 404 cleanly
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cards/art?code=99999999", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for absent art, got %d", rec.Code)
+	}
+
+	// /api/meta exposes offline_art_count
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/meta", nil))
+	var meta map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &meta)
+	if int(meta["offline_art_count"].(float64)) != 3 {
+		t.Fatalf("expected offline_art_count=3 in /api/meta, got %v", meta["offline_art_count"])
+	}
+
+	// POST /api/art/import-dir packs picsDir into card_art.db
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/art/import-dir", strings.NewReader(fmt.Sprintf(`{"dir":%q}`, picsDir))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/api/art/import-dir failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var impResp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &impResp)
+	if int(impResp["imported"].(float64)) != 2 {
+		t.Fatalf("expected 2 imported images (dir + ypk), got %v", impResp)
+	}
+
+	// POST /api/art/sync-deck fetches missing code 10045474 into card_art.db and skips existing 14558127
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/art/sync-deck", strings.NewReader(`{"codes":[14558127,10045474]}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/api/art/sync-deck failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var syncResp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &syncResp)
+	if int(syncResp["synced"].(float64)) != 1 || int(syncResp["skipped"].(float64)) != 1 {
+		t.Fatalf("unexpected sync response: %v", syncResp)
+	}
+	if !store.Has(10045474) {
+		t.Fatalf("expected synced card 10045474 to now be cached in card_art.db")
+	}
+}
+
+func TestHeavyEndpointHardeningAndThrottling(t *testing.T) {
+	// Build a 40-card synthetic deck with 16 unique cards for GA optimize tests.
+	cards := make(map[uint32]*carddb.CardRecord, 20)
+	var ydkLines []string
+	ydkLines = append(ydkLines, "#main")
+	for i := 0; i < 16; i++ {
+		code := uint32(50000000 + i)
+		role := carddb.RoleExtender
+		if i < 5 {
+			role = carddb.RoleStarter
+		} else if i >= 12 {
+			role = carddb.RoleHandTrap
+		}
+		rec := &carddb.CardRecord{
+			ID:        code,
+			Name:      fmt.Sprintf("Test Card %d", i),
+			Type:      protocol.TypeMonster | protocol.TypeEffect,
+			ATK:       1800,
+			DEF:       1200,
+			Level:     4,
+			Attribute: protocol.AttributeDark,
+			Race:      0x1,
+			OT:        3,
+			RoleMask:  role,
+		}
+		rec.Scores[carddb.IdxStarter] = 0.6
+		cards[code] = rec
+		copies := 3
+		if i >= 10 {
+			copies = 2
+		}
+		for c := 0; c < copies && len(ydkLines)-1 < 40; c++ {
+			ydkLines = append(ydkLines, fmt.Sprintf("%d", code))
+		}
+	}
+	ydk := strings.Join(ydkLines, "\n") + "\n#extra\n!side\n"
+
+	lookup := &search.CardLookup{Cards: cards}
+	blCat, _ := deckbuilder.LoadBanlistCatalog("")
+	store, _ := NewOfflineArtStore("")
+	h := NewHandler(Config{
+		DefaultFormat: deckbuilder.FormatTCG,
+		Lookup:        lookup,
+		Catalog:       &deckbuilder.DeckTypeCatalog{Source: "offline"},
+		Banlists:      blCat,
+		Locale:        deckbuilder.LoadOfflineLocaleData("", "", ""),
+		ArtStore:      store,
+	})
+
+	// 1. All heavy endpoints reject non-POST methods with 405 Method Not Allowed.
+	for _, ep := range []string{"/api/autobuild", "/api/autobuild-from-cards", "/api/repair", "/api/analyze", "/api/optimize"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ep, nil))
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("GET %s: expected 405, got %d", ep, rec.Code)
+		}
+	}
+
+	// 2. clampAPIGenerations clamps > 120 and defaults <= 0.
+	if got := clampAPIGenerations(0); got != 35 {
+		t.Fatalf("clampAPIGenerations(0) = %d, want 35", got)
+	}
+	if got := clampAPIGenerations(-5); got != 35 {
+		t.Fatalf("clampAPIGenerations(-5) = %d, want 35", got)
+	}
+	if got := clampAPIGenerations(9999); got != 120 {
+		t.Fatalf("clampAPIGenerations(9999) = %d, want 120", got)
+	}
+
+	// 3. /api/optimize clamps requested Generations > 120 down to 120.
+	payload, _ := json.Marshal(map[string]any{
+		"ydk":                 ydk,
+		"format":              "tcg",
+		"target_main_size":    40,
+		"generations":         500,
+		"allow_synergy_swaps": false,
+		"seed":                1,
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/optimize", bytes.NewReader(payload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/optimize (generations=500) failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var optResp struct {
+		Result deckbuilder.OptResult `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &optResp); err != nil {
+		t.Fatalf("decode optResp: %v", err)
+	}
+	// History has initial baseline + 1 entry per generation (<= 121).
+	if len(optResp.Result.History) == 0 || len(optResp.Result.History) > 121 {
+		t.Fatalf("expected Generations clamped to <=120 (history <=121), got len(History)=%d", len(optResp.Result.History))
+	}
+
+	// 4. Oversized (> 2 MiB) request body is rejected cleanly.
+	huge := `{"ydk":"` + strings.Repeat("A", (2<<20)+1024) + `"}`
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/repair", strings.NewReader(huge)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on >2MiB body, got %d", rec.Code)
+	}
+
+	// 5. Concurrent overlapping /api/optimize runs are rejected with 409 Conflict (no stacked GA runs).
+	const concurrentN = 6
+	startCh := make(chan struct{})
+	codes := make([]int, concurrentN)
+	var wg sync.WaitGroup
+	for i := 0; i < concurrentN; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-startCh
+			r := httptest.NewRecorder()
+			h.ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/api/optimize", bytes.NewReader(payload)))
+			codes[idx] = r.Code
+		}(i)
+	}
+	close(startCh)
+	wg.Wait()
+
+	okCount, conflictCount := 0, 0
+	for _, c := range codes {
+		switch c {
+		case http.StatusOK:
+			okCount++
+		case http.StatusConflict:
+			conflictCount++
+		default:
+			t.Fatalf("unexpected concurrent /api/optimize status: %d (all=%v)", c, codes)
+		}
+	}
+	if okCount == 0 || conflictCount == 0 {
+		t.Fatalf("expected concurrent /api/optimize to allow 1+ and reject overlapping with 409, got codes=%v", codes)
 	}
 }

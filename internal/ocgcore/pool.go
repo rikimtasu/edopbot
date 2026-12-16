@@ -20,6 +20,7 @@ type poolTask struct {
 // WorkerPool runs a fixed number of runtime.LockOSThread() goroutines over a shared Env.
 type WorkerPool struct {
 	env    *Env
+	size   int
 	tasks  chan poolTask
 	quit   chan struct{}
 	wg     sync.WaitGroup
@@ -40,6 +41,7 @@ func NewWorkerPool(env *Env, numWorkers int) (*WorkerPool, error) {
 	}
 	p := &WorkerPool{
 		env:   env,
+		size:  numWorkers,
 		tasks: make(chan poolTask, numWorkers*4),
 		quit:  make(chan struct{}),
 	}
@@ -48,6 +50,14 @@ func NewWorkerPool(env *Env, numWorkers int) (*WorkerPool, error) {
 		go p.worker()
 	}
 	return p, nil
+}
+
+// Size returns the number of OS-locked worker goroutines in the pool.
+func (p *WorkerPool) Size() int {
+	if p == nil {
+		return 0
+	}
+	return p.size
 }
 
 func (p *WorkerPool) worker() {

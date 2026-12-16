@@ -21,7 +21,10 @@ func main() {
 	indexPath := flag.String("index", "./data/card_index.db", "Path to card_index.db")
 	cdbPath := flag.String("cdb", "./data/cards.cdb", "Path to cards.cdb")
 	jaCDBPath := flag.String("cdb-ja", "./data/cards_ja.cdb", "Optional offline Japanese cards.cdb for local Japanese name/text search")
+	stringsENPath := flag.String("strings-en", "", "Optional override path to English strings.conf (defaults to embedded setcodes)")
+	stringsJAPath := flag.String("strings-ja", "", "Optional override path to Japanese strings.conf (defaults to embedded setcodes)")
 	picsDir := flag.String("pics", "./pics", "Optional local EDOPro pics/ directory for offline card artwork")
+	artDBPath := flag.String("art-db", "./data/card_art.db", "Path to local SQLite offline card artwork database")
 	scriptsDir := flag.String("scripts", "./third_party/scripts", "Path to CardScripts directory")
 	lflistsDir := flag.String("lflists", "./data/lflists", "Optional directory of EDOPro .lflist.conf banlists")
 	deckTypesPath := flag.String("deck-types", "./data/deck_types.json", "Optional offline deck_types.json catalog override")
@@ -102,10 +105,18 @@ func main() {
 	}
 
 	dataDir := filepath.Dir(*deckTypesPath)
+	strEN := *stringsENPath
+	if strEN == "" {
+		strEN = filepath.Join(dataDir, "strings_en.conf")
+	}
+	strJA := *stringsJAPath
+	if strJA == "" {
+		strJA = filepath.Join(dataDir, "strings_ja.conf")
+	}
 	locale := deckbuilder.LoadOfflineLocaleData(
 		*jaCDBPath,
-		filepath.Join(dataDir, "strings_en.conf"),
-		filepath.Join(dataDir, "strings_ja.conf"),
+		strEN,
+		strJA,
 	)
 
 	var pool *ocgcore.WorkerPool
@@ -127,9 +138,10 @@ func main() {
 		DefaultFormat:   *format,
 		CDBPath:         *cdbPath,
 		JACDBPath:       *jaCDBPath,
-		StringsENPath:   filepath.Join(dataDir, "strings_en.conf"),
-		StringsJAPath:   filepath.Join(dataDir, "strings_ja.conf"),
+		StringsENPath:   strEN,
+		StringsJAPath:   strJA,
 		PicsDir:         *picsDir,
+		ArtDBPath:       *artDBPath,
 		LFListsDir:      *lflistsDir,
 		DeckTypesPath:   *deckTypesPath,
 		Lookup:          lookup,

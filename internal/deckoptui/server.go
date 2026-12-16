@@ -23,6 +23,21 @@ import (
 //go:embed ui/index.html
 var uiHTML []byte
 
+const (
+	maxAPIRequestBytes = 2 << 20 // 2 MiB max JSON request payload
+	maxAPIGenerations  = 120
+)
+
+func clampAPIGenerations(g int) int {
+	if g <= 0 {
+		return 35
+	}
+	if g > maxAPIGenerations {
+		return maxAPIGenerations
+	}
+	return g
+}
+
 // Config configures the 100% offline Deck Builder & Optimizer UI handler and MyGo desktop host.
 type Config struct {
 	DefaultDeckPath string
@@ -32,6 +47,7 @@ type Config struct {
 	StringsENPath   string
 	StringsJAPath   string
 	PicsDir         string
+	ArtDBPath       string
 	LFListsDir      string
 	DeckTypesPath   string
 
@@ -40,6 +56,7 @@ type Config struct {
 	Banlists *deckbuilder.BanlistCatalog
 	Locale   *deckbuilder.OfflineLocaleData
 	Pool     *ocgcore.WorkerPool
+	ArtStore *OfflineArtStore
 
 	NativeDesktop bool
 	OpenYDKDialog func() (path string, content string, err error)
@@ -53,6 +70,29 @@ func NewHandler(cfg Config) http.Handler {
 	mux := http.NewServeMux()
 	var dataMu sync.RWMutex
 	var updating atomic.Bool
+	var artSyncing atomic.Bool
+
+	var (
+		heavyJobMu   sync.Mutex
+		activeCancel context.CancelFunc
+	)
+	beginHeavyJob := func(parent context.Context) (context.Context, func(), bool) {
+		heavyJobMu.Lock()
+		if activeCancel != nil {
+			heavyJobMu.Unlock()
+			return nil, nil, false
+		}
+		jobCtx, cancel := context.WithCancel(parent)
+		activeCancel = cancel
+		heavyJobMu.Unlock()
+		done := func() {
+			cancel()
+			heavyJobMu.Lock()
+			activeCancel = nil
+			heavyJobMu.Unlock()
+		}
+		return jobCtx, done, true
+	}
 
 	catalog := cfg.Catalog
 	banlists := cfg.Banlists
@@ -60,37 +100,28 @@ func NewHandler(cfg Config) http.Handler {
 	if locale == nil {
 		locale = deckbuilder.LoadOfflineLocaleData(cfg.JACDBPath, cfg.StringsENPath, cfg.StringsJAPath)
 	}
+	searchIdx := deckbuilder.NewSearchIndex(cfg.Lookup, locale)
+
+	artStore := cfg.ArtStore
+	if artStore == nil {
+		picsDirs := DefaultLocalPicsDirs(cfg.PicsDir, cfg.CDBPath)
+		var err error
+		artStore, err = NewOfflineArtStore(cfg.ArtDBPath, picsDirs...)
+		if err != nil {
+			log.Printf("Warning: offline art DB unavailable (%v); using indexed pics/ only", err)
+			artStore, _ = NewOfflineArtStore("", picsDirs...)
+		}
+	}
+
 	defaultFormat := cfg.DefaultFormat
 	if defaultFormat == "" {
 		defaultFormat = deckbuilder.FormatTCG
 	}
 
-	getData := func() (*deckbuilder.DeckTypeCatalog, *deckbuilder.BanlistCatalog, *deckbuilder.OfflineLocaleData) {
+	getData := func() (*deckbuilder.DeckTypeCatalog, *deckbuilder.BanlistCatalog, *deckbuilder.OfflineLocaleData, *deckbuilder.SearchIndex) {
 		dataMu.RLock()
 		defer dataMu.RUnlock()
-		return catalog, banlists, locale
-	}
-
-	findLocalArt := func(code uint32) string {
-		if code == 0 {
-			return ""
-		}
-		dirs := []string{}
-		if strings.TrimSpace(cfg.PicsDir) != "" {
-			dirs = append(dirs, cfg.PicsDir)
-		}
-		dirs = append(dirs, "./pics", "./data/pics")
-		exts := []string{".jpg", ".png", ".jpeg", ".webp"}
-		name := strconv.FormatUint(uint64(code), 10)
-		for _, dir := range dirs {
-			for _, ext := range exts {
-				p := filepath.Join(dir, name+ext)
-				if st, err := os.Stat(p); err == nil && !st.IsDir() {
-					return p
-				}
-			}
-		}
-		return ""
+		return catalog, banlists, locale, searchIdx
 	}
 
 	collectJPNames := func(rep deckbuilder.DeckReport, loc *deckbuilder.OfflineLocaleData) map[uint32]string {
@@ -130,7 +161,7 @@ func NewHandler(cfg Config) http.Handler {
 	})
 
 	mux.HandleFunc("/api/meta", func(w http.ResponseWriter, r *http.Request) {
-		curCat, curBL, curLoc := getData()
+		curCat, curBL, curLoc, _ := getData()
 		fmtParam := r.URL.Query().Get("format")
 		if fmtParam == "" {
 			fmtParam = defaultFormat
@@ -147,6 +178,8 @@ func NewHandler(cfg Config) http.Handler {
 			"source":             curCat.Source,
 			"offline_ja_count":   curLoc.JACount(),
 			"offline_ja_path":    curLoc.JACDBPath,
+			"offline_art_count":  artStore.Count(),
+			"offline_art_db":     artStore.DBPath(),
 			"native_desktop":     cfg.NativeDesktop,
 		})
 	})
@@ -190,6 +223,7 @@ func NewHandler(cfg Config) http.Handler {
 			Name string `json:"name"`
 			YDK  string `json:"ydk"`
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONErr(w, http.StatusBadRequest, err)
 			return
@@ -210,7 +244,7 @@ func NewHandler(cfg Config) http.Handler {
 	})
 
 	mux.HandleFunc("/api/cards/search", func(w http.ResponseWriter, r *http.Request) {
-		_, curBL, curLoc := getData()
+		_, curBL, _, curSearchIdx := getData()
 		var req struct {
 			Query           string   `json:"query"`
 			Mode            string   `json:"mode"`
@@ -236,6 +270,7 @@ func NewHandler(cfg Config) http.Handler {
 			Limit           int      `json:"limit"`
 		}
 		if r.Method == http.MethodPost {
+			r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				writeJSONErr(w, http.StatusBadRequest, err)
 				return
@@ -285,7 +320,7 @@ func NewHandler(cfg Config) http.Handler {
 			req.Format = defaultFormat
 		}
 		bl := curBL.Get(req.Format)
-		res := deckbuilder.SearchCards(cfg.Lookup, curLoc, deckbuilder.CardSearchQuery{
+		res := deckbuilder.SearchCardsIndexed(curSearchIdx, deckbuilder.CardSearchQuery{
 			Query:           req.Query,
 			Mode:            req.Mode,
 			Section:         req.Section,
@@ -313,7 +348,7 @@ func NewHandler(cfg Config) http.Handler {
 	})
 
 	mux.HandleFunc("/api/cards/info", func(w http.ResponseWriter, r *http.Request) {
-		_, curBL, curLoc := getData()
+		_, curBL, curLoc, _ := getData()
 		qp := r.URL.Query()
 		v, err := strconv.ParseUint(strings.TrimSpace(qp.Get("code")), 10, 32)
 		if err != nil || v == 0 {
@@ -325,7 +360,7 @@ func NewHandler(cfg Config) http.Handler {
 			fmtParam = defaultFormat
 		}
 		code := uint32(v)
-		det, err := deckbuilder.BuildOfflineCardDetail(code, cfg.Lookup, curLoc, curBL, fmtParam, findLocalArt(code) != "")
+		det, err := deckbuilder.BuildOfflineCardDetail(code, cfg.Lookup, curLoc, curBL, fmtParam, artStore.Has(code))
 		if err != nil {
 			writeJSONErr(w, http.StatusNotFound, err)
 			return
@@ -339,12 +374,109 @@ func NewHandler(cfg Config) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		p := findLocalArt(uint32(v))
-		if p == "" {
+		data, mime, etag, ok := artStore.Get(uint32(v))
+		if !ok {
 			http.NotFound(w, r)
 			return
 		}
-		http.ServeFile(w, r, p)
+		w.Header().Set("Content-Type", mime)
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && inm == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = w.Write(data)
+	})
+
+	mux.HandleFunc("/api/art/import-dir", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		if !artSyncing.CompareAndSwap(false, true) {
+			writeJSONErr(w, http.StatusConflict, fmt.Errorf("an artwork import or sync is already in progress"))
+			return
+		}
+		defer artSyncing.Store(false)
+
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
+		var req struct {
+			Dir string `json:"dir"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		dir := strings.TrimSpace(req.Dir)
+		if dir == "" {
+			dir = strings.TrimSpace(cfg.PicsDir)
+		}
+		if dir == "" {
+			dir = "./pics"
+		}
+		imported, skipped, err := artStore.ImportDir(dir)
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, map[string]any{
+			"imported":          imported,
+			"skipped":           skipped,
+			"offline_art_count": artStore.Count(),
+			"db_path":           artStore.DBPath(),
+		})
+	})
+
+	mux.HandleFunc("/api/art/sync-deck", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		if !artSyncing.CompareAndSwap(false, true) {
+			writeJSONErr(w, http.StatusConflict, fmt.Errorf("an artwork import or sync is already in progress"))
+			return
+		}
+		defer artSyncing.Store(false)
+
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
+		var req struct {
+			YDK   string   `json:"ydk"`
+			Codes []uint32 `json:"codes"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		codes := append([]uint32(nil), req.Codes...)
+		if strings.TrimSpace(req.YDK) != "" {
+			deck, err := deckbuilder.ParseYDK(strings.NewReader(req.YDK))
+			if err != nil {
+				writeJSONErr(w, http.StatusBadRequest, err)
+				return
+			}
+			codes = append(codes, deck.Main...)
+			codes = append(codes, deck.Extra...)
+			codes = append(codes, deck.Side...)
+		}
+		if len(codes) == 0 {
+			writeJSONErr(w, http.StatusBadRequest, fmt.Errorf("no card codes provided to sync"))
+			return
+		}
+		syncCtx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+		defer cancel()
+		synced, skipped, failed, err := artStore.SyncDeckArt(syncCtx, codes)
+		if err != nil {
+			writeJSONErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, map[string]any{
+			"synced":            synced,
+			"skipped":           skipped,
+			"failed":            failed,
+			"offline_art_count": artStore.Count(),
+			"db_path":           artStore.DBPath(),
+		})
 	})
 
 	mux.HandleFunc("/api/update-meta", func(w http.ResponseWriter, r *http.Request) {
@@ -382,10 +514,12 @@ func NewHandler(cfg Config) http.Handler {
 			return
 		}
 		newLoc := deckbuilder.LoadOfflineLocaleData(cfg.JACDBPath, cfg.StringsENPath, cfg.StringsJAPath)
+		newSearchIdx := deckbuilder.NewSearchIndex(cfg.Lookup, newLoc)
 		dataMu.Lock()
 		banlists = newBL
 		catalog = newCat
 		locale = newLoc
+		searchIdx = newSearchIdx
 		dataMu.Unlock()
 
 		log.Printf("Hot-reloaded offline data: TCG=%s OCG=%s MD=%s (%d released) | %d deck-types | %d JP cards (%s)",
@@ -394,7 +528,12 @@ func NewHandler(cfg Config) http.Handler {
 	})
 
 	mux.HandleFunc("/api/autobuild", func(w http.ResponseWriter, r *http.Request) {
-		curCat, curBL, curLoc := getData()
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		curCat, curBL, curLoc, _ := getData()
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
 		var req struct {
 			DeckType        string   `json:"deck_type"`
 			Archetypes      []string `json:"archetypes"`
@@ -411,9 +550,17 @@ func NewHandler(cfg Config) http.Handler {
 			writeJSONErr(w, http.StatusBadRequest, err)
 			return
 		}
+		jobCtx, finishJob, ok := beginHeavyJob(r.Context())
+		if !ok {
+			writeJSONErr(w, http.StatusConflict, fmt.Errorf("another build or optimization job is already running"))
+			return
+		}
+		defer finishJob()
+
 		if req.Format == "" {
 			req.Format = defaultFormat
 		}
+		req.Generations = clampAPIGenerations(req.Generations)
 		if req.SimHands > 256 {
 			req.SimHands = 256
 		}
@@ -423,7 +570,7 @@ func NewHandler(cfg Config) http.Handler {
 			req.TargetSideSize = 15
 		}
 		start := time.Now()
-		res, err := deckbuilder.AutoBuildDeck(r.Context(), cfg.Lookup, curCat, curBL, cfg.Pool, deckbuilder.AutoBuildConfig{
+		res, err := deckbuilder.AutoBuildDeck(jobCtx, cfg.Lookup, curCat, curBL, cfg.Pool, deckbuilder.AutoBuildConfig{
 			DeckType:        req.DeckType,
 			Archetypes:      req.Archetypes,
 			Format:          req.Format,
@@ -447,7 +594,12 @@ func NewHandler(cfg Config) http.Handler {
 	})
 
 	mux.HandleFunc("/api/autobuild-from-cards", func(w http.ResponseWriter, r *http.Request) {
-		curCat, curBL, curLoc := getData()
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		curCat, curBL, curLoc, _ := getData()
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
 		var req struct {
 			YDK             string  `json:"ydk"`
 			Format          string  `json:"format"`
@@ -473,9 +625,17 @@ func NewHandler(cfg Config) http.Handler {
 			writeJSONErr(w, http.StatusBadRequest, fmt.Errorf("add at least one card to build from"))
 			return
 		}
+		jobCtx, finishJob, ok := beginHeavyJob(r.Context())
+		if !ok {
+			writeJSONErr(w, http.StatusConflict, fmt.Errorf("another build or optimization job is already running"))
+			return
+		}
+		defer finishJob()
+
 		if req.Format == "" {
 			req.Format = defaultFormat
 		}
+		req.Generations = clampAPIGenerations(req.Generations)
 		if req.SimHands > 256 {
 			req.SimHands = 256
 		}
@@ -489,7 +649,7 @@ func NewHandler(cfg Config) http.Handler {
 			preserve = *req.PreserveSeeds
 		}
 		start := time.Now()
-		res, err := deckbuilder.AutoBuildFromSeedDeck(r.Context(), seedDeck, cfg.Lookup, curCat, curBL, cfg.Pool, deckbuilder.AutoBuildConfig{
+		res, err := deckbuilder.AutoBuildFromSeedDeck(jobCtx, seedDeck, cfg.Lookup, curCat, curBL, cfg.Pool, deckbuilder.AutoBuildConfig{
 			Format:          req.Format,
 			TargetMainSize:  req.TargetMainSize,
 			TargetSideSize:  req.TargetSideSize,
@@ -512,7 +672,12 @@ func NewHandler(cfg Config) http.Handler {
 	})
 
 	mux.HandleFunc("/api/repair", func(w http.ResponseWriter, r *http.Request) {
-		_, curBL, curLoc := getData()
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		_, curBL, curLoc, _ := getData()
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
 		var req struct {
 			YDK    string `json:"ydk"`
 			Format string `json:"format"`
@@ -541,7 +706,12 @@ func NewHandler(cfg Config) http.Handler {
 	})
 
 	mux.HandleFunc("/api/analyze", func(w http.ResponseWriter, r *http.Request) {
-		_, curBL, curLoc := getData()
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		_, curBL, curLoc, _ := getData()
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
 		var req struct {
 			YDK             string  `json:"ydk"`
 			Format          string  `json:"format"`
@@ -564,10 +734,17 @@ func NewHandler(cfg Config) http.Handler {
 		issues := deckbuilder.ValidateWithBanlist(deck, cfg.Lookup, bl)
 		var simRep *deckbuilder.Turn1Report
 		if req.SimHands > 0 && cfg.Pool != nil {
+			jobCtx, finishJob, ok := beginHeavyJob(r.Context())
+			if !ok {
+				writeJSONErr(w, http.StatusConflict, fmt.Errorf("another build or simulation job is already running"))
+				return
+			}
+			defer finishJob()
+
 			if req.SimHands > 512 {
 				req.SimHands = 512
 			}
-			s, err := deckbuilder.SimulateTurn1(r.Context(), deck, cfg.Pool, cfg.Lookup, deckbuilder.Turn1Config{
+			s, err := deckbuilder.SimulateTurn1(jobCtx, deck, cfg.Pool, cfg.Lookup, deckbuilder.Turn1Config{
 				Hands:           req.SimHands,
 				Seed:            req.Seed,
 				OppHandTrapRate: req.OppHandTrapRate,
@@ -589,7 +766,12 @@ func NewHandler(cfg Config) http.Handler {
 	})
 
 	mux.HandleFunc("/api/optimize", func(w http.ResponseWriter, r *http.Request) {
-		_, curBL, curLoc := getData()
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		_, curBL, curLoc, _ := getData()
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
 		var req struct {
 			YDK               string  `json:"ydk"`
 			Format            string  `json:"format"`
@@ -610,6 +792,14 @@ func NewHandler(cfg Config) http.Handler {
 			writeJSONErr(w, http.StatusBadRequest, err)
 			return
 		}
+		jobCtx, finishJob, ok := beginHeavyJob(r.Context())
+		if !ok {
+			writeJSONErr(w, http.StatusConflict, fmt.Errorf("another build or optimization job is already running"))
+			return
+		}
+		defer finishJob()
+
+		req.Generations = clampAPIGenerations(req.Generations)
 		if req.SimHands > 256 {
 			req.SimHands = 256
 		}
@@ -618,7 +808,7 @@ func NewHandler(cfg Config) http.Handler {
 			allowSwaps = *req.AllowSynergySwaps
 		}
 		bl := curBL.Get(req.Format)
-		res, err := deckbuilder.OptimizeRatios(r.Context(), deck, cfg.Pool, cfg.Lookup, deckbuilder.OptConfig{
+		res, err := deckbuilder.OptimizeRatios(jobCtx, deck, cfg.Pool, cfg.Lookup, deckbuilder.OptConfig{
 			TargetMainSize:    req.TargetMainSize,
 			Generations:       req.Generations,
 			SimHands:          req.SimHands,

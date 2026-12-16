@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -188,7 +189,7 @@ func TestSearchCards_OfflineJapaneseAndCardText(t *testing.T) {
 }
 
 func TestOfflineLocaleData_RealJACDB(t *testing.T) {
-	locale := LoadOfflineLocaleData("../../data/cards_ja.cdb", "../../data/strings_en.conf", "../../data/strings_ja.conf")
+	locale := LoadOfflineLocaleData("../../data/cards_ja.cdb", "", "")
 	if locale.JACount() == 0 {
 		t.Skip("data/cards_ja.cdb not present")
 	}
@@ -385,5 +386,71 @@ func TestAutoBuildDeck_MultiArchetypeCombo(t *testing.T) {
 	}
 	if !hasBE || !hasFS {
 		t.Fatalf("expected cards from both engines: BE=%v FS=%v", hasBE, hasFS)
+	}
+}
+
+func TestSearchCardsIndexedMatchesSearchCards(t *testing.T) {
+	lookup := buildSearchTestLookup()
+	// Add a Token (should be skipped) and a base-aliased alt art of Blue-Eyes (should be skipped
+	// on name/text queries, but still found on exact passcode query).
+	lookup.Cards[99990001] = &carddb.CardRecord{
+		ID:   99990001,
+		Name: "Blue-Eyes Token",
+		Type: protocol.TypeMonster | protocol.TypeToken,
+	}
+	lookup.Cards[89631140] = &carddb.CardRecord{
+		ID:        89631140,
+		Alias:     89631139,
+		Name:      "Blue-Eyes White Dragon",
+		Desc:      "This legendary dragon is a powerful engine of destruction.",
+		Type:      protocol.TypeMonster | protocol.TypeNormal,
+		ATK:       3000,
+		DEF:       2500,
+		Level:     8,
+		Attribute: protocol.AttributeLight,
+		Race:      0x2000,
+		Setcodes:  [4]uint16{0x00dd},
+		OT:        3,
+	}
+
+	jaPath := writeTestJACDB(t)
+	locale := LoadOfflineLocaleData(jaPath, "", "")
+	idx := NewSearchIndex(lookup, locale)
+
+	queries := []struct {
+		name string
+		q    CardSearchQuery
+	}{
+		{name: "en-name", q: CardSearchQuery{Query: "Blue-Eyes", Mode: "name"}},
+		{name: "jp-kanji", q: CardSearchQuery{Query: "灰流", Mode: "jp"}},
+		{name: "jp-katakana-fold", q: CardSearchQuery{Query: "ウララ", Mode: "jp"}},
+		{name: "jp-hiragana-fold", q: CardSearchQuery{Query: "ぶるーあいず", Mode: "jp"}},
+		{name: "archetype-en", q: CardSearchQuery{Query: "Blue-Eyes", Mode: "all"}},
+		{name: "archetype-jp", q: CardSearchQuery{Query: "ブルーアイズ", Mode: "jp"}},
+		{name: "passcode-base", q: CardSearchQuery{Query: "89631139", Mode: "code"}},
+		{name: "passcode-alt-art", q: CardSearchQuery{Query: "89631140", Mode: "code"}},
+		{name: "card-text-en", q: CardSearchQuery{Query: "discard negate", Mode: "text"}},
+		{name: "card-text-jp", q: CardSearchQuery{Query: "手札から捨てて発動", Mode: "text"}},
+		{name: "browse-empty", q: CardSearchQuery{Query: "", Mode: "all"}},
+	}
+
+	for _, tc := range queries {
+		gotIdx := SearchCardsIndexed(idx, tc.q)
+		gotDirect := SearchCards(lookup, locale, tc.q)
+		if !reflect.DeepEqual(gotIdx, gotDirect) {
+			t.Fatalf("%s: SearchCardsIndexed != SearchCards:\n idx=%+v\n dir=%+v", tc.name, gotIdx, gotDirect)
+		}
+		if len(gotIdx.Results) == 0 {
+			t.Fatalf("%s: expected >=1 result, got 0", tc.name)
+		}
+		// Ensure tokens never appear and alt arts only appear on exact passcode match.
+		for _, r := range gotIdx.Results {
+			if r.Code == 99990001 {
+				t.Fatalf("%s: token card 99990001 should never appear in results", tc.name)
+			}
+			if r.Code == 89631140 && tc.name != "passcode-alt-art" {
+				t.Fatalf("%s: base-aliased alt-art 89631140 should be skipped on non-exact-passcode queries", tc.name)
+			}
+		}
 	}
 }

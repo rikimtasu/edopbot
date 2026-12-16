@@ -123,12 +123,118 @@ type OfflineCardDetail struct {
 	HasLocalArt   bool              `json:"has_local_art"`
 }
 
+type indexedCard struct {
+	cd         *carddb.CardRecord
+	codeStr    string
+	nameNorm   string
+	jaName     string
+	jaNameNorm string
+	descNorm   string
+	jaDesc     string
+	jaDescNorm string
+	archEN     []string
+	archJA     []string
+	archENNorm []string
+	archJANorm []string
+	hasJA      bool
+}
+
+// SearchIndex stores a pre-normalized flat slice of searchable cards built once from CardLookup
+// and OfflineLocaleData so queries perform zero per-card NormalizeSearchText calls or map scans.
+type SearchIndex struct {
+	cards          []indexedCard
+	altArtByCode   map[uint32]indexedCard
+	offlineJACount int
+	hasLocale      bool
+}
+
+// NewSearchIndex precomputes normalized English/Japanese names, card texts, archetype labels,
+// and passcode strings once, skipping tokens and separating base-aliased alt arts.
+func NewSearchIndex(lookup *search.CardLookup, locale *OfflineLocaleData) *SearchIndex {
+	idx := &SearchIndex{
+		offlineJACount: locale.JACount(),
+		hasLocale:      locale != nil,
+	}
+	if lookup == nil || len(lookup.Cards) == 0 {
+		return idx
+	}
+
+	idx.cards = make([]indexedCard, 0, len(lookup.Cards))
+	idx.altArtByCode = make(map[uint32]indexedCard)
+
+	buildEntry := func(code uint32, cd *carddb.CardRecord) indexedCard {
+		ja, hasJA := locale.GetJA(code)
+		archEN, archJA := locale.CardArchetypes(cd)
+		var archENNorm, archJANorm []string
+		if len(archEN) > 0 {
+			archENNorm = make([]string, len(archEN))
+			for i, a := range archEN {
+				archENNorm[i] = NormalizeSearchText(a)
+			}
+		}
+		if len(archJA) > 0 {
+			archJANorm = make([]string, len(archJA))
+			for i, a := range archJA {
+				archJANorm[i] = NormalizeSearchText(a)
+			}
+		}
+		ic := indexedCard{
+			cd:         cd,
+			codeStr:    strconv.FormatUint(uint64(cd.ID), 10),
+			nameNorm:   NormalizeSearchText(cd.Name),
+			descNorm:   NormalizeSearchText(cd.Desc),
+			archEN:     archEN,
+			archJA:     archJA,
+			archENNorm: archENNorm,
+			archJANorm: archJANorm,
+			hasJA:      hasJA,
+		}
+		if hasJA {
+			ic.jaName = ja.Name
+			ic.jaDesc = ja.Desc
+			if ja.Name != "" {
+				ic.jaNameNorm = NormalizeSearchText(ja.Name)
+			}
+			if ja.Desc != "" {
+				ic.jaDescNorm = NormalizeSearchText(ja.Desc)
+			}
+		}
+		return ic
+	}
+
+	for code, cd := range lookup.Cards {
+		if cd == nil || (cd.Type&protocol.TypeToken) != 0 {
+			continue
+		}
+		ic := buildEntry(code, cd)
+		if cd.Alias != 0 {
+			if _, hasBase := lookup.Cards[cd.Alias]; hasBase {
+				idx.altArtByCode[code] = ic
+				continue
+			}
+		}
+		idx.cards = append(idx.cards, ic)
+	}
+
+	sort.Slice(idx.cards, func(i, j int) bool {
+		return idx.cards[i].cd.ID < idx.cards[j].cd.ID
+	})
+	return idx
+}
+
 // SearchCards performs 100% offline card search over lookup + locale (cards_ja.cdb + strings*.conf).
+// For repeated queries (e.g. GUI/API), build a SearchIndex once with NewSearchIndex and call SearchCardsIndexed.
 func SearchCards(
 	lookup *search.CardLookup,
 	locale *OfflineLocaleData,
 	q CardSearchQuery,
 ) CardSearchResponse {
+	return SearchCardsIndexed(NewSearchIndex(lookup, locale), q)
+}
+
+// SearchCardsIndexed executes a 100% offline card search against a pre-normalized SearchIndex
+// without per-card text normalization or map iteration.
+func SearchCardsIndexed(idx *SearchIndex, q CardSearchQuery) CardSearchResponse {
 	mode := strings.ToLower(strings.TrimSpace(q.Mode))
 	if mode == "" {
 		mode = "all"
@@ -141,11 +247,14 @@ func SearchCards(
 	}
 	rawQuery := strings.TrimSpace(q.Query)
 	resp := CardSearchResponse{
-		Query:          rawQuery,
-		Mode:           mode,
-		OfflineJACount: locale.JACount(),
+		Query: rawQuery,
+		Mode:  mode,
 	}
-	if lookup == nil {
+	if idx == nil {
+		return resp
+	}
+	resp.OfflineJACount = idx.offlineJACount
+	if len(idx.cards) == 0 && len(idx.altArtByCode) == 0 {
 		return resp
 	}
 
@@ -286,18 +395,18 @@ func SearchCards(
 		return maxC, true
 	}
 
-	buildResult := func(cd *carddb.CardRecord, ja OfflineCardText, hasJA bool, maxC int, reason string, sc float64) CardSearchResult {
+	buildResult := func(ic *indexedCard, maxC int, reason string, sc float64) CardSearchResult {
+		cd := ic.cd
 		sec := "Main"
 		if isExtraCard(cd) {
 			sec = "Extra"
 		}
-		archEN, archJA := locale.CardArchetypes(cd)
 		r := CardSearchResult{
 			Code:         cd.ID,
 			Name:         cd.Name,
 			Desc:         cd.Desc,
-			Archetypes:   archEN,
-			ArchetypesJA: archJA,
+			Archetypes:   ic.archEN,
+			ArchetypesJA: ic.archJA,
 			Section:      sec,
 			TypeLabel:    FormatCardTypeLabel(cd),
 			ATK:          int(cd.ATK),
@@ -319,14 +428,15 @@ func SearchCards(
 			r.LinkMarkers = cd.LinkMarker
 			r.LinkArrows = FormatLinkArrows(cd.LinkMarker)
 		}
-		if hasJA {
-			r.JapaneseName = ja.Name
-			r.JapaneseDesc = ja.Desc
+		if ic.hasJA {
+			r.JapaneseName = ic.jaName
+			r.JapaneseDesc = ic.jaDesc
 		}
 		return r
 	}
 
-	scoreCard := func(cd *carddb.CardRecord, ja OfflineCardText, hasJA bool) (float64, string, bool) {
+	scoreCard := func(ic *indexedCard) (float64, string, bool) {
+		cd := ic.cd
 		if rawQuery == "" {
 			sc := cd.Scores[carddb.IdxStarter]*3.0 + cd.Scores[carddb.IdxHandTrap]*2.8 +
 				cd.Scores[carddb.IdxExtender]*2.0 + cd.Scores[carddb.IdxBoardBreaker]*1.8 +
@@ -347,45 +457,41 @@ func SearchCards(
 		if numericCode > 0 && (mode == "all" || mode == "code" || mode == "name") {
 			if cd.ID == numericCode {
 				consider(200.0, "passcode")
-			} else if strings.HasPrefix(strconv.FormatUint(uint64(cd.ID), 10), rawQuery) {
+			} else if strings.HasPrefix(ic.codeStr, rawQuery) {
 				consider(110.0, "passcode")
 			}
 		}
 
 		// 2. English name match
 		if mode == "all" || mode == "name" {
-			nameNorm := NormalizeSearchText(cd.Name)
-			if nameNorm == normQuery {
+			if ic.nameNorm == normQuery {
 				consider(180.0, "name")
-			} else if strings.HasPrefix(nameNorm, normQuery) {
+			} else if strings.HasPrefix(ic.nameNorm, normQuery) {
 				consider(145.0, "name")
-			} else if strings.Contains(nameNorm, normQuery) {
+			} else if strings.Contains(ic.nameNorm, normQuery) {
 				consider(120.0, "name")
-			} else if len(tokens) > 1 && containsAllTokens(nameNorm, tokens) {
+			} else if len(tokens) > 1 && containsAllTokens(ic.nameNorm, tokens) {
 				consider(105.0, "name")
 			}
 		}
 
 		// 3. Japanese name match (offline cards_ja.cdb)
-		if hasJA && ja.Name != "" && (mode == "all" || mode == "name" || mode == "jp") {
-			jpNorm := NormalizeSearchText(ja.Name)
-			if jpNorm == normQuery {
+		if ic.hasJA && ic.jaName != "" && (mode == "all" || mode == "name" || mode == "jp") {
+			if ic.jaNameNorm == normQuery {
 				consider(185.0, "japanese_name")
-			} else if strings.HasPrefix(jpNorm, normQuery) {
+			} else if strings.HasPrefix(ic.jaNameNorm, normQuery) {
 				consider(155.0, "japanese_name")
-			} else if strings.Contains(jpNorm, normQuery) {
+			} else if strings.Contains(ic.jaNameNorm, normQuery) {
 				consider(135.0, "japanese_name")
-			} else if len(tokens) > 1 && containsAllTokens(jpNorm, tokens) {
+			} else if len(tokens) > 1 && containsAllTokens(ic.jaNameNorm, tokens) {
 				consider(118.0, "japanese_name")
 			}
 		}
 
 		// 4. Offline archetype / setname match (EN & JA)
-		if locale != nil && (mode == "all" || mode == "name" || mode == "jp") {
-			archEN, archJA := locale.CardArchetypes(cd)
+		if idx.hasLocale && (mode == "all" || mode == "name" || mode == "jp") {
 			if mode != "jp" {
-				for _, a := range archEN {
-					an := NormalizeSearchText(a)
+				for _, an := range ic.archENNorm {
 					if an == normQuery {
 						consider(115.0, "archetype")
 					} else if strings.Contains(an, normQuery) {
@@ -393,8 +499,7 @@ func SearchCards(
 					}
 				}
 			}
-			for _, a := range archJA {
-				an := NormalizeSearchText(a)
+			for _, an := range ic.archJANorm {
 				if an == normQuery {
 					consider(125.0, "japanese_archetype")
 				} else if strings.Contains(an, normQuery) {
@@ -405,19 +510,17 @@ func SearchCards(
 
 		// 5. Card text / effect description match (English Desc + offline Japanese Desc)
 		if mode == "all" || mode == "text" {
-			descNorm := NormalizeSearchText(cd.Desc)
-			if descNorm != "" {
-				if strings.Contains(descNorm, normQuery) {
+			if ic.descNorm != "" {
+				if strings.Contains(ic.descNorm, normQuery) {
 					consider(85.0, "card_text")
-				} else if len(tokens) > 1 && containsAllTokens(descNorm, tokens) {
+				} else if len(tokens) > 1 && containsAllTokens(ic.descNorm, tokens) {
 					consider(68.0, "card_text")
 				}
 			}
-			if hasJA && ja.Desc != "" {
-				jpDescNorm := NormalizeSearchText(ja.Desc)
-				if strings.Contains(jpDescNorm, normQuery) {
+			if ic.hasJA && ic.jaDescNorm != "" {
+				if strings.Contains(ic.jaDescNorm, normQuery) {
 					consider(90.0, "japanese_text")
-				} else if len(tokens) > 1 && containsAllTokens(jpDescNorm, tokens) {
+				} else if len(tokens) > 1 && containsAllTokens(ic.jaDescNorm, tokens) {
 					consider(72.0, "japanese_text")
 				}
 			}
@@ -434,22 +537,28 @@ func SearchCards(
 	}
 
 	all := make([]CardSearchResult, 0, q.Limit*2)
-	for code, cd := range lookup.Cards {
-		maxC, ok := matchesFilters(cd)
+	for i := range idx.cards {
+		ic := &idx.cards[i]
+		maxC, ok := matchesFilters(ic.cd)
 		if !ok {
 			continue
 		}
-		if cd.Alias != 0 && numericCode != code {
-			if _, hasBase := lookup.Cards[cd.Alias]; hasBase {
-				continue
-			}
-		}
-		ja, hasJA := locale.GetJA(code)
-		sc, reason, hit := scoreCard(cd, ja, hasJA)
+		sc, reason, hit := scoreCard(ic)
 		if !hit {
 			continue
 		}
-		all = append(all, buildResult(cd, ja, hasJA, maxC, reason, sc))
+		all = append(all, buildResult(ic, maxC, reason, sc))
+	}
+
+	// Preserve exact passcode lookup for base-aliased alt-art cards.
+	if numericCode > 0 {
+		if ic, ok := idx.altArtByCode[numericCode]; ok {
+			if maxC, fok := matchesFilters(ic.cd); fok {
+				if sc, reason, hit := scoreCard(&ic); hit {
+					all = append(all, buildResult(&ic, maxC, reason, sc))
+				}
+			}
+		}
 	}
 
 	sort.Slice(all, func(i, j int) bool {

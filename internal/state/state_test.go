@@ -121,3 +121,81 @@ func TestBoardStateMsgHintTracking(t *testing.T) {
 		t.Fatalf("expected hints cleared on Reset(), got type=%d hints=%v", bs.LastHintType, bs.LastSelectHint)
 	}
 }
+
+func TestBoardStateHashChangesOnCardMovement(t *testing.T) {
+	bs := NewBoardState()
+	bs.Turn = 1
+	bs.Phase = protocol.PhaseMain1
+	bs.Players[0].DeckCount = 35
+	bs.Players[1].DeckCount = 35
+	bs.Players[0].Hand = []CardInstance{
+		{Code: 1362589, Position: protocol.PosFaceDown},
+		{Code: 32807846, Position: protocol.PosFaceDown},
+	}
+
+	h0 := bs.StateHash()
+	if h0 == 0 {
+		t.Fatalf("expected non-zero StateHash")
+	}
+	if bs.StateHash() != h0 {
+		t.Fatalf("expected deterministic StateHash on identical state")
+	}
+
+	// Move card from Hand -> MZone[0]
+	bs.Players[0].Hand = bs.Players[0].Hand[1:]
+	bs.Players[0].MZone[0] = &CardInstance{Code: 1362589, Position: protocol.PosFaceUpAttack}
+	h1 := bs.StateHash()
+	if h1 == h0 {
+		t.Fatalf("expected StateHash to change after Hand -> MZone[0] move")
+	}
+
+	// Change monster battle position (ATK -> DEF)
+	bs.Players[0].MZone[0].Position = protocol.PosFaceUpDefense
+	h2 := bs.StateHash()
+	if h2 == h1 {
+		t.Fatalf("expected StateHash to change after MZone position change")
+	}
+
+	// Shift monster from MZone[0] -> MZone[1]
+	bs.Players[0].MZone[1] = bs.Players[0].MZone[0]
+	bs.Players[0].MZone[0] = nil
+	h3 := bs.StateHash()
+	if h3 == h2 {
+		t.Fatalf("expected StateHash to change after MZone[0] -> MZone[1] move")
+	}
+
+	// Move monster from MZone[1] -> Grave
+	bs.Players[0].MZone[1] = nil
+	bs.Players[0].Grave = append(bs.Players[0].Grave, CardInstance{Code: 1362589})
+	h4 := bs.StateHash()
+	if h4 == h3 {
+		t.Fatalf("expected StateHash to change after MZone -> Grave move")
+	}
+
+	// Move card from Grave -> Removed
+	bs.Players[0].Grave = nil
+	bs.Players[0].Removed = append(bs.Players[0].Removed, CardInstance{Code: 1362589})
+	h5 := bs.StateHash()
+	if h5 == h4 {
+		t.Fatalf("expected StateHash to change after Grave -> Removed move")
+	}
+
+	// Set a Spell/Trap in SZone[0]
+	bs.Players[0].SZone[0] = &CardInstance{Code: 32807846, Position: protocol.PosFaceDown}
+	h6 := bs.StateHash()
+	if h6 == h5 {
+		t.Fatalf("expected StateHash to change after SZone placement")
+	}
+
+	// Change LP and DeckCount
+	bs.Players[1].LP -= 1000
+	h7 := bs.StateHash()
+	if h7 == h6 {
+		t.Fatalf("expected StateHash to change after LP change")
+	}
+	bs.Players[0].DeckCount--
+	h8 := bs.StateHash()
+	if h8 == h7 {
+		t.Fatalf("expected StateHash to change after DeckCount change")
+	}
+}

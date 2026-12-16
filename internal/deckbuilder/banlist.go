@@ -598,10 +598,13 @@ func RepairDeckForBanlist(d *Deck, lookup *search.CardLookup, bl *Banlist) (*Dec
 
 	// Pad Main back up to 40 if trimming dropped it below 40
 	if len(out.Main) < 40 {
-		staples := formatMainStaples(bl)
+		staples := FilterCompatibleStaples(formatMainStaples(bl), out, lookup)
 		for _, code := range staples {
 			if len(out.Main) >= 40 {
 				break
+			}
+			if !StapleCompatibleWithDeck(code, out, lookup) {
+				continue
 			}
 			cd := lookup.Get(code)
 			if cd == nil {

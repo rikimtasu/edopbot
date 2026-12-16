@@ -173,7 +173,7 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 	}
 
 	if calcMaxPossible() < cfg.TargetMainSize {
-		for _, code := range formatMainStaples(cfg.Banlist) {
+		for _, code := range FilterCompatibleStaples(formatMainStaples(cfg.Banlist), base, lookup) {
 			if calcMaxPossible() >= cfg.TargetMainSize {
 				break
 			}

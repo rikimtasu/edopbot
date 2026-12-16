@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"edopbot/internal/carddb"
 	"edopbot/internal/ocgcore"
+	"edopbot/internal/protocol"
 	"edopbot/internal/search"
 )
 
@@ -389,5 +391,90 @@ func TestMasterDuelBanlistReleasedPoolAndAutoBuild(t *testing.T) {
 			res.Report.GoingFirst5.AtLeast1Starter*100,
 			res.Report.SynergyDensity*100,
 			len(res.BanlistAdjustments))
+	}
+}
+
+func TestFilterCompatibleStaplesAttributeAndFusionLocks(t *testing.T) {
+	lookup := &search.CardLookup{
+		Cards: map[uint32]*carddb.CardRecord{
+			// Blue-Eyes core (LIGHT)
+			89631139: {ID: 89631139, Name: "Blue-Eyes White Dragon", Type: protocol.TypeMonster | protocol.TypeNormal, Attribute: protocol.AttributeLight, Race: 0x2000},
+			8240199:  {ID: 8240199, Name: "Sage with Eyes of Blue", Type: protocol.TypeMonster | protocol.TypeEffect | protocol.TypeTuner, Attribute: protocol.AttributeLight, Race: 0x2},
+			59822133: {ID: 59822133, Name: "Blue-Eyes Spirit Dragon", Type: protocol.TypeMonster | protocol.TypeEffect | protocol.TypeSynchro, Attribute: protocol.AttributeLight, Race: 0x2000},
+			// Snake-Eye / Tearlaments core (FIRE / DARK / WATER)
+			99188141: {ID: 99188141, Name: "Snake-Eye Ash", Type: protocol.TypeMonster | protocol.TypeEffect, Attribute: protocol.AttributeFire, Race: 0x80},
+			572850:   {ID: 572850, Name: "Tearlaments Scheiren", Type: protocol.TypeMonster | protocol.TypeEffect, Attribute: protocol.AttributeDark, Race: 0x40},
+			73956664: {ID: 73956664, Name: "Tearlaments Reinoheart", Type: protocol.TypeMonster | protocol.TypeEffect, Attribute: protocol.AttributeWater, Race: 0x1},
+			// Generic Spell
+			10045474: {ID: 10045474, Name: "Infinite Impermanence", Type: protocol.TypeTrap},
+			24299458: {ID: 24299458, Name: "Forbidden Droplet", Type: protocol.TypeSpell | protocol.TypeQuickPlay},
+			// Fusion target
+			11765832: {ID: 11765832, Name: "Garura, Wings of Resonant Life", Type: protocol.TypeMonster | protocol.TypeEffect | protocol.TypeFusion, Attribute: protocol.AttributeDark, Race: 0x200},
+			// Staples under test
+			codeDominusImpulse: {ID: codeDominusImpulse, Name: "Dominus Impulse", Type: protocol.TypeTrap},
+			codeDominusPurge:   {ID: codeDominusPurge, Name: "Dominus Purge", Type: protocol.TypeTrap},
+			codeSuperPoly:      {ID: codeSuperPoly, Name: "Super Polymerization", Type: protocol.TypeSpell | protocol.TypeQuickPlay},
+		},
+	}
+
+	cands := []uint32{10045474, codeDominusImpulse, codeDominusPurge, codeSuperPoly}
+	contains := func(list []uint32, target uint32) bool {
+		for _, c := range list {
+			if c == target {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Blue-Eyes (LIGHT effect monsters, Synchro Extra Deck, no Fusion) ->
+	//    excludes Dominus Impulse and Super Poly, keeps Dominus Purge & Imperm.
+	blueEyes := &Deck{
+		Main:  []uint32{89631139, 8240199},
+		Extra: []uint32{59822133},
+	}
+	gotBE := FilterCompatibleStaples(cands, blueEyes, lookup)
+	if contains(gotBE, codeDominusImpulse) {
+		t.Fatalf("expected Dominus Impulse to be excluded for LIGHT Blue-Eyes deck, got %v", gotBE)
+	}
+	if !contains(gotBE, codeDominusPurge) {
+		t.Fatalf("expected Dominus Purge to remain allowed for pure LIGHT Blue-Eyes deck, got %v", gotBE)
+	}
+	if contains(gotBE, codeSuperPoly) {
+		t.Fatalf("expected Super Polymerization to be excluded when Extra Deck has no Fusion targets, got %v", gotBE)
+	}
+
+	// 2. Snake-Eye / Tearlaments (FIRE/DARK/WATER effect monsters + Garura Fusion in Extra) ->
+	//    excludes Dominus Purge, keeps Dominus Impulse & Super Poly.
+	snakeTear := &Deck{
+		Main:  []uint32{99188141, 572850, 73956664},
+		Extra: []uint32{11765832},
+	}
+	gotST := FilterCompatibleStaples(cands, snakeTear, lookup)
+	if contains(gotST, codeDominusPurge) {
+		t.Fatalf("expected Dominus Purge to be excluded for DARK/FIRE/WATER deck, got %v", gotST)
+	}
+	if !contains(gotST, codeDominusImpulse) {
+		t.Fatalf("expected Dominus Impulse to remain allowed for DARK/FIRE/WATER deck, got %v", gotST)
+	}
+	if !contains(gotST, codeSuperPoly) {
+		t.Fatalf("expected Super Polymerization to be allowed when Extra Deck has Fusion target Garura, got %v", gotST)
+	}
+
+	// 3. Spell/Trap deck with no conflicting monster attributes -> keeps both Dominus Impulse and Dominus Purge.
+	spellOnly := &Deck{
+		Main: []uint32{10045474, 24299458},
+	}
+	gotSpell := FilterCompatibleStaples(cands, spellOnly, lookup)
+	if !contains(gotSpell, codeDominusImpulse) || !contains(gotSpell, codeDominusPurge) {
+		t.Fatalf("expected both Dominus traps available when no conflicting attributes exist, got %v", gotSpell)
+	}
+
+	// 4. Explicitly user-seeded Dominus Impulse in a LIGHT deck is preserved.
+	seededBE := &Deck{
+		Main: []uint32{8240199, codeDominusImpulse},
+	}
+	if !StapleCompatibleWithDeck(codeDominusImpulse, seededBE, lookup) {
+		t.Fatalf("expected explicitly seeded Dominus Impulse to remain compatible")
 	}
 }

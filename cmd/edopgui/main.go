@@ -32,12 +32,38 @@ func resolvePath(p string) string {
 	return p
 }
 
+func resolveDataTargetPath(flagVal, defaultVal, dataDir string) string {
+	if flagVal == defaultVal {
+		if _, err := os.Stat(flagVal); err == nil {
+			return flagVal
+		}
+		cand := filepath.Join(dataDir, filepath.Base(defaultVal))
+		return cand
+	}
+	return resolvePath(flagVal)
+}
+
+func resolveOptionalOverride(flagVal, fallbackDiskPath string) string {
+	if flagVal != "" {
+		return resolvePath(flagVal)
+	}
+	if fallbackDiskPath != "" {
+		if _, err := os.Stat(fallbackDiskPath); err == nil {
+			return fallbackDiskPath
+		}
+	}
+	return ""
+}
+
 func main() {
 	deckPath := flag.String("deck", "./decks/starter_warrior.ydk", "Path to initial .ydk deck")
 	indexPath := flag.String("index", "./data/card_index.db", "Path to offline card_index.db")
 	cdbPath := flag.String("cdb", "./data/cards.cdb", "Path to offline English cards.cdb")
 	jaCDBPath := flag.String("cdb-ja", "./data/cards_ja.cdb", "Path to offline Japanese cards_ja.cdb")
+	stringsENPath := flag.String("strings-en", "", "Optional override path to English strings.conf (defaults to embedded setcodes)")
+	stringsJAPath := flag.String("strings-ja", "", "Optional override path to Japanese strings.conf (defaults to embedded setcodes)")
 	picsDir := flag.String("pics", "./pics", "Optional local EDOPro pics/ directory for offline artwork")
+	artDBPath := flag.String("art-db", "./data/card_art.db", "Path to local SQLite offline card artwork database")
 	scriptsDir := flag.String("scripts", "./third_party/scripts", "Path to CardScripts directory")
 	lflistsDir := flag.String("lflists", "./data/lflists", "Directory of EDOPro .lflist.conf banlists")
 	deckTypesPath := flag.String("deck-types", "./data/deck_types.json", "Path to offline deck_types.json")
@@ -53,6 +79,9 @@ func main() {
 	resolvedDeck := resolvePath(*deckPath)
 	resolvedPics := resolvePath(*picsDir)
 	dataDir := filepath.Dir(resolvedDeckTypes)
+	resolvedArtDB := resolveDataTargetPath(*artDBPath, "./data/card_art.db", dataDir)
+	resolvedStringsEN := resolveOptionalOverride(*stringsENPath, filepath.Join(dataDir, "strings_en.conf"))
+	resolvedStringsJA := resolveOptionalOverride(*stringsJAPath, filepath.Join(dataDir, "strings_ja.conf"))
 
 	banlists, err := deckbuilder.LoadBanlistCatalog(resolvedLFLists)
 	if err != nil {
@@ -68,8 +97,8 @@ func main() {
 	}
 	locale := deckbuilder.LoadOfflineLocaleData(
 		resolvedJACDB,
-		filepath.Join(dataDir, "strings_en.conf"),
-		filepath.Join(dataDir, "strings_ja.conf"),
+		resolvedStringsEN,
+		resolvedStringsJA,
 	)
 
 	var pool *ocgcore.WorkerPool
@@ -92,9 +121,10 @@ func main() {
 		DefaultFormat:   *format,
 		CDBPath:         resolvedCDB,
 		JACDBPath:       resolvedJACDB,
-		StringsENPath:   filepath.Join(dataDir, "strings_en.conf"),
-		StringsJAPath:   filepath.Join(dataDir, "strings_ja.conf"),
+		StringsENPath:   resolvedStringsEN,
+		StringsJAPath:   resolvedStringsJA,
 		PicsDir:         resolvedPics,
+		ArtDBPath:       resolvedArtDB,
 		LFListsDir:      resolvedLFLists,
 		DeckTypesPath:   resolvedDeckTypes,
 		Lookup:          lookup,

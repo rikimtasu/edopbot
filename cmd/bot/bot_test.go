@@ -14,6 +14,7 @@ import (
 	"edopbot/internal/ocgcore"
 	"edopbot/internal/protocol"
 	"edopbot/internal/search"
+	"edopbot/internal/state"
 )
 
 // TestFullLiveTCPDuelWithOCGCore spins up a real local TCP EDOPro-protocol server backed by
@@ -238,4 +239,65 @@ func runMockEDOProServer(ln net.Listener, env *ocgcore.Env) error {
 		_ = protocol.WriteFrame(conns[p], protocol.STOCDuelEnd, nil)
 	}
 	return nil
+}
+
+func TestIdleCycleDetectorAllowsLongCombosAndBreaksRepeatedLoops(t *testing.T) {
+	guard := newIdleCycleDetector()
+	bs := state.NewBoardState()
+	bs.Turn = 1
+	bs.Phase = protocol.PhaseMain1
+	bs.Players[0].DeckCount = 40
+
+	idle := &protocol.SelectIdleCmdPrompt{
+		PlayerID: 0,
+		Activatables: []protocol.ActivatableCard{
+			{Code: 55144522, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0, Desc: 1},
+		},
+		CanBP: false,
+		CanEP: true,
+	}
+	actResp := protocol.EncodeCmdResponse(5, 0)
+
+	// 1. 40 distinct combo steps in Turn 1 (each moving a card / updating board state) must NOT trigger.
+	for step := 0; step < 40; step++ {
+		bs.Players[0].Grave = append(bs.Players[0].Grave, state.CardInstance{Code: uint32(10000 + step)})
+		got, broke := guard.Check(bs, idle, actResp)
+		if broke {
+			t.Fatalf("combo step %d with distinct state unexpectedly triggered cycle cutoff", step)
+		}
+		if binary.LittleEndian.Uint32(got) != binary.LittleEndian.Uint32(actResp) {
+			t.Fatalf("combo step %d modified response: got %x want %x", step, got, actResp)
+		}
+	}
+
+	// 2. Repeating the exact same (stateHash, action) pair on Turn 1 breaks on the 3rd occurrence -> CanEP (7).
+	bs.Players[0].MZone[0] = &state.CardInstance{Code: 55144522, Position: protocol.PosFaceUpAttack}
+	for rep := 1; rep <= 2; rep++ {
+		if _, broke := guard.Check(bs, idle, actResp); broke {
+			t.Fatalf("cycle detector triggered prematurely on repeat %d", rep)
+		}
+	}
+	got, broke := guard.Check(bs, idle, actResp)
+	if !broke {
+		t.Fatalf("expected cycle detector to trigger on 3rd identical (stateHash, action)")
+	}
+	if binary.LittleEndian.Uint32(got) != binary.LittleEndian.Uint32(protocol.EncodeCmdResponse(7, 0)) {
+		t.Fatalf("expected CanEP fallback (7, 0) when CanBP=false, got %x", got)
+	}
+
+	// 3. New turn resets seen counts and prefers CanBP (6) when CanBP=true.
+	bs.Turn = 2
+	idle.CanBP = true
+	for rep := 1; rep <= 2; rep++ {
+		if _, broke := guard.Check(bs, idle, actResp); broke {
+			t.Fatalf("expected fresh counts on Turn 2, triggered on repeat %d", rep)
+		}
+	}
+	got, broke = guard.Check(bs, idle, actResp)
+	if !broke {
+		t.Fatalf("expected cycle detector to trigger on Turn 2 repeat 3")
+	}
+	if binary.LittleEndian.Uint32(got) != binary.LittleEndian.Uint32(protocol.EncodeCmdResponse(6, 0)) {
+		t.Fatalf("expected CanBP fallback (6, 0) when CanBP=true, got %x", got)
+	}
 }

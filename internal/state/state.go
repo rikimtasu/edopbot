@@ -95,6 +95,82 @@ func (bs *BoardState) RecordAction(resp []byte) {
 	bs.ActionLog = append(bs.ActionLog, cp)
 }
 
+// StateHash computes a lightweight, allocation-free 64-bit FNV-1a hash of the visible board state
+// (Turn, Phase, both players' LP, DeckCount, Hand codes, MZone/SZone codes+positions, Grave codes,
+// and Removed codes) for cycle detection.
+func (bs *BoardState) StateHash() uint64 {
+	if bs == nil {
+		return 0
+	}
+	const (
+		fnvOffset64 uint64 = 14695981039346656037
+		fnvPrime64  uint64 = 1099511628211
+	)
+	mixU32 := func(h uint64, v uint32) uint64 {
+		h ^= uint64(v & 0xff)
+		h *= fnvPrime64
+		h ^= uint64((v >> 8) & 0xff)
+		h *= fnvPrime64
+		h ^= uint64((v >> 16) & 0xff)
+		h *= fnvPrime64
+		h ^= uint64((v >> 24) & 0xff)
+		h *= fnvPrime64
+		return h
+	}
+	mixU8 := func(h uint64, v uint8) uint64 {
+		h ^= uint64(v)
+		h *= fnvPrime64
+		return h
+	}
+
+	h := fnvOffset64
+	h = mixU32(h, uint32(bs.Turn))
+	h = mixU8(h, bs.TurnPlayer)
+	h = mixU32(h, uint32(bs.Phase))
+
+	for p := 0; p < 2; p++ {
+		ps := &bs.Players[p]
+		h = mixU32(h, uint32(ps.LP))
+		h = mixU32(h, uint32(ps.DeckCount))
+
+		h = mixU32(h, uint32(len(ps.Hand)))
+		for _, c := range ps.Hand {
+			h = mixU32(h, c.Code)
+		}
+
+		for _, c := range ps.MZone {
+			if c == nil {
+				h = mixU8(h, 0)
+				continue
+			}
+			h = mixU8(h, 1)
+			h = mixU32(h, c.Code)
+			h = mixU32(h, c.Position)
+		}
+
+		for _, c := range ps.SZone {
+			if c == nil {
+				h = mixU8(h, 0)
+				continue
+			}
+			h = mixU8(h, 1)
+			h = mixU32(h, c.Code)
+			h = mixU32(h, c.Position)
+		}
+
+		h = mixU32(h, uint32(len(ps.Grave)))
+		for _, c := range ps.Grave {
+			h = mixU32(h, c.Code)
+		}
+
+		h = mixU32(h, uint32(len(ps.Removed)))
+		for _, c := range ps.Removed {
+			h = mixU32(h, c.Code)
+		}
+	}
+	return h
+}
+
 // ApplyBatch decodes a concatenated OCG_DuelGetMessage buffer and applies all frames.
 func (bs *BoardState) ApplyBatch(batch []byte) error {
 	frames, err := protocol.SplitCoreBatch(batch)

@@ -217,10 +217,63 @@ func main() {
 	}
 }
 
+type idleCycleDetector struct {
+	lastTurn       int
+	seenIdleStates map[uint64]int
+}
+
+func newIdleCycleDetector() *idleCycleDetector {
+	return &idleCycleDetector{
+		lastTurn:       -1,
+		seenIdleStates: make(map[uint64]int),
+	}
+}
+
+func (d *idleCycleDetector) Reset() {
+	d.lastTurn = -1
+	clear(d.seenIdleStates)
+}
+
+func idleStateActionHash(stateHash uint64, actionKey string) uint64 {
+	const fnvPrime64 uint64 = 1099511628211
+	h := stateHash ^ 0x9e3779b97f4a7c15
+	h *= fnvPrime64
+	for i := 0; i < len(actionKey); i++ {
+		h ^= uint64(actionKey[i])
+		h *= fnvPrime64
+	}
+	return h
+}
+
+// Check records (board.StateHash(), canonicalIdleKey) for the current turn.
+// When the exact same (stateHash, action) pair repeats >= 3 times in the same turn,
+// it forces Battle Phase (if CanBP) or End Phase (if CanEP) to break true non-HOPT loops
+// without cutting off long distinct combo lines.
+func (d *idleCycleDetector) Check(board *state.BoardState, idle *protocol.SelectIdleCmdPrompt, resp []byte) ([]byte, bool) {
+	if board.Turn != d.lastTurn {
+		d.lastTurn = board.Turn
+		clear(d.seenIdleStates)
+	}
+	actionKey := search.CanonicalActionKey(idle, resp)
+	if actionKey == "idle:6" || actionKey == "idle:7" {
+		return resp, false
+	}
+	key := idleStateActionHash(board.StateHash(), actionKey)
+	d.seenIdleStates[key]++
+	if d.seenIdleStates[key] >= 3 {
+		if idle.CanBP {
+			return protocol.EncodeCmdResponse(6, 0), true
+		}
+		if idle.CanEP {
+			return protocol.EncodeCmdResponse(7, 0), true
+		}
+	}
+	return resp, false
+}
+
 func runSession(ctx context.Context, cfg protocol.ClientConfig, engine *search.Engine, liveCtx *search.LiveContext, verbose bool) error {
 	board := state.NewBoardState()
-	lastTurn := -1
-	turnIdleCount := 0
+	cycleGuard := newIdleCycleDetector()
 
 	cli := protocol.NewClient(cfg, protocol.ClientHandlers{
 		OnLog: func(format string, args ...any) {
@@ -228,8 +281,7 @@ func runSession(ctx context.Context, cfg protocol.ClientConfig, engine *search.E
 		},
 		OnDuelStart: func() {
 			board.Reset()
-			lastTurn = -1
-			turnIdleCount = 0
+			cycleGuard.Reset()
 		},
 		OnGameMsg: func(msg protocol.RawMsg) {
 			board.ApplyMsg(msg)
@@ -239,33 +291,23 @@ func runSession(ctx context.Context, cfg protocol.ClientConfig, engine *search.E
 			}
 		},
 		OnPrompt: func(pCtx context.Context, prompt protocol.Prompt) ([]byte, error) {
-			if board.Turn != lastTurn {
-				lastTurn = board.Turn
-				turnIdleCount = 0
-			}
-			// Guard against infinite non-HOPT idle loops on arbitrary user decks.
-			if idle, ok := prompt.(*protocol.SelectIdleCmdPrompt); ok {
-				turnIdleCount++
-				if turnIdleCount > 35 {
-					if idle.CanBP {
-						return protocol.EncodeCmdResponse(6, 0), nil
-					}
-					if idle.CanEP {
-						return protocol.EncodeCmdResponse(7, 0), nil
-					}
-				}
-			}
-
 			res, err := engine.ChooseAction(pCtx, board, prompt, nil, board.ActionLog, liveCtx)
 			if err != nil {
 				return nil, fmt.Errorf("engine.ChooseAction: %w", err)
 			}
-			board.RecordAction(res.Response)
+			resp := res.Response
+			// Guard against infinite non-HOPT idle loops on arbitrary user decks.
+			if idle, ok := prompt.(*protocol.SelectIdleCmdPrompt); ok {
+				if override, broke := cycleGuard.Check(board, idle, resp); broke {
+					resp = override
+				}
+			}
+			board.RecordAction(resp)
 			if verbose {
 				log.Printf("[bot] turn=%d phase=%#x prompt=%d -> resp=%x sims=%d (%s)",
-					board.Turn, board.Phase, prompt.MsgType(), res.Response, res.Simulations, res.String())
+					board.Turn, board.Phase, prompt.MsgType(), resp, res.Simulations, res.String())
 			}
-			return res.Response, nil
+			return resp, nil
 		},
 	})
 	return cli.Run(ctx)

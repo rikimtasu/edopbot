@@ -938,13 +938,20 @@
         <label>Main Deck Size<input id="targetSize" type="number" value="40" min="40" max="60" onchange="syncSettingsMeta()"></label>
         <label>Sim Hands<input id="simHands" type="number" value="64" min="0" max="512" onchange="syncSettingsMeta()"></label>
         <label>Opp HT Rate<input id="oppHtRate" type="number" value="0" min="0" max="1" step="0.1" onchange="syncSettingsMeta()"></label>
-        <label>GA Generations<input id="gens" type="number" value="35" min="5" max="200" onchange="syncSettingsMeta()"></label>
+        <label>GA Generations<input id="gens" type="number" value="35" min="5" max="120" onchange="syncSettingsMeta()"></label>
         <label>RNG Seed<input id="seed" type="number" value="42" min="1" onchange="syncSettingsMeta()"></label>
         <label class="inline" style="margin-bottom:8px"><input id="autoOpt" type="checkbox" checked onchange="syncSettingsMeta()"> GA Ratio Polish on Auto-Build</label>
         <label class="inline" style="margin-bottom:8px"><input id="allowSynergySwaps" type="checkbox" checked onchange="syncSettingsMeta()"> Allow Synergy Swaps</label>
       </div>
       <div id="banlistInfo" style="margin-top:10px; font-size:12px; color:var(--muted)"></div>
       <div id="offlineJAInfo" style="margin-top:6px; font-size:12px; color:var(--muted)"></div>
+      <div id="offlineArtInfo" style="margin-top:6px; font-size:12px; color:var(--muted)"></div>
+      <div class="row" style="margin-top:10px; align-items:center">
+        <input id="importArtDir" type="text" placeholder="Local pics/ folder or .ypk/.zip path (default: ./pics)" style="min-width:260px; flex:1; max-width:380px">
+        <button id="btnImportArtDir" class="secondary" onclick="runImportArtDir()">Import Local pics/ to DB</button>
+        <button id="btnSyncDeckArt" class="secondary" onclick="runSyncDeckArt()">Sync Active Deck Art (Online)</button>
+        <span id="artSyncStatus" style="font-size:12px; color:var(--muted)">Artwork stays 100% offline unless clicked.</span>
+      </div>
       <div class="row" style="margin-top:12px; align-items:center">
         <button id="btnUpdateMeta" class="secondary" onclick="runUpdateMeta()">Update Offline Banlists, Meta &amp; JP Card DB</button>
         <span id="updateMetaStatus" style="font-size:12px; color:var(--muted)">Manual sync only (stays 100% offline unless clicked).</span>
@@ -1016,6 +1023,13 @@ async function loadMeta(fmt) {
     $('offlineJAInfo').textContent = jaCount > 0
       ? `Offline Japanese DB: ${jaCount.toLocaleString()} cards loaded locally (${data.offline_ja_path || 'cards_ja.cdb'}) · ${(data.setcode_archetypes || []).length} official archetypes.`
       : `Offline Japanese DB: not loaded (place Japanese cards.cdb at ./data/cards_ja.cdb or click Update Offline Data) · ${(data.setcode_archetypes || []).length} official archetypes loaded.`;
+  }
+  const artCount = data.offline_art_count || 0;
+  if ($('offlineArtInfo')) {
+    const dbLabel = data.offline_art_db ? ` (${data.offline_art_db})` : '';
+    $('offlineArtInfo').textContent = artCount > 0
+      ? `Offline Card Artwork: ${artCount.toLocaleString()} card images cached locally${dbLabel}.`
+      : `Offline Card Artwork: 0 local images cached${dbLabel} — import an EDOPro pics/ folder or click Sync Active Deck Art.`;
   }
 
   isNativeDesktop = !!data.native_desktop;
@@ -1572,6 +1586,52 @@ async function runCardSearch() {
   }
 }
 
+function buildCardPlaceholderSVG(c) {
+  const tl = String(c.type_label || '');
+  let bgTop = '#9a5b2c', bgBot = '#5b3316', accent = '#f59e0b';
+  if (tl.includes('Spell')) {
+    bgTop = '#0f766e'; bgBot = '#115e59'; accent = '#2dd4bf';
+  } else if (tl.includes('Trap')) {
+    bgTop = '#9d174d'; bgBot = '#701a49'; accent = '#f472b6';
+  } else if (tl.includes('Fusion')) {
+    bgTop = '#6d28d9'; bgBot = '#4c1d95'; accent = '#c4b5fd';
+  } else if (tl.includes('Synchro')) {
+    bgTop = '#cbd5e1'; bgBot = '#64748b'; accent = '#f8fafc';
+  } else if (tl.includes('Xyz')) {
+    bgTop = '#1e293b'; bgBot = '#0f172a'; accent = '#facc15';
+  } else if (tl.includes('Link')) {
+    bgTop = '#0369a1'; bgBot = '#0c4a6e'; accent = '#38bdf8';
+  } else if (tl.includes('Ritual')) {
+    bgTop = '#1d4ed8'; bgBot = '#1e3a8a'; accent = '#93c5fd';
+  } else if (tl.includes('Normal')) {
+    bgTop = '#b89452'; bgBot = '#7c5f2c'; accent = '#fde68a';
+  }
+  const isPend = !!c.is_pendulum;
+  const titleText = escHtml(String(c.name || ('Card #' + c.code)).slice(0, 22));
+  const badgeText = escHtml(c.link_arrows || c.attribute || (tl.includes('Spell') ? 'SPELL' : tl.includes('Trap') ? 'TRAP' : 'CARD'));
+  const typeText = escHtml(tl.slice(0, 24));
+  const gid = 'cg' + String(c.code || 0);
+  return `<svg class="modal-art" viewBox="0 0 180 262" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${titleText}">
+    <defs>
+      <linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="${bgTop}"/>
+        <stop offset="${isPend ? '55%' : '100%'}" stop-color="${bgBot}"/>
+        ${isPend ? '<stop offset="100%" stop-color="#0f766e"/>' : ''}
+      </linearGradient>
+    </defs>
+    <rect x="2" y="2" width="176" height="258" rx="9" fill="url(#${gid})" stroke="${accent}" stroke-width="2.5"/>
+    <rect x="10" y="10" width="160" height="22" rx="4" fill="rgba(15,23,42,0.55)" stroke="rgba(255,255,255,0.2)"/>
+    <text x="16" y="25" fill="#f8fafc" font-size="10.5" font-weight="700" font-family="system-ui,sans-serif">${titleText}</text>
+    <rect x="14" y="40" width="152" height="132" rx="5" fill="rgba(15,23,42,0.45)" stroke="${accent}" stroke-opacity="0.5"/>
+    <text x="90" y="98" text-anchor="middle" fill="${accent}" font-size="18" font-weight="700" font-family="system-ui,sans-serif">${badgeText}</text>
+    <text x="90" y="122" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-weight="600" font-family="system-ui,sans-serif">${typeText}</text>
+    <text x="90" y="142" text-anchor="middle" fill="#94a3b8" font-size="10" font-family="ui-monospace,monospace">#${c.code}</text>
+    <rect x="12" y="182" width="156" height="68" rx="4" fill="rgba(15,23,42,0.5)" stroke="rgba(255,255,255,0.18)"/>
+    <text x="90" y="210" text-anchor="middle" fill="#cbd5e1" font-size="10" font-family="system-ui,sans-serif">Offline Card Frame</text>
+    <text x="90" y="228" text-anchor="middle" fill="#94a3b8" font-size="9" font-family="system-ui,sans-serif">Import pics/ or Sync Deck Art</text>
+  </svg>`;
+}
+
 async function openCardInfo(code, name) {
   $('cardInfoModal').classList.remove('hidden');
   $('modalTitle').textContent = name || ('Card #' + code);
@@ -1591,14 +1651,11 @@ async function openCardInfo(code, name) {
     $('modalTitle').textContent = title;
     $('modalSubtitle').textContent = subParts.join(' · ');
 
+    const placeholderSvg = buildCardPlaceholderSVG(c);
     const artHtml = c.has_local_art
-      ? `<img class="modal-art" src="/api/cards/art?code=${c.code}" alt="${escHtml(title)}">`
-      : `<div class="modal-art" style="height:230px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--muted);font-size:12px;text-align:center;padding:12px">
-           <div style="font-size:24px;color:var(--accent)">${c.link_arrows || (c.attribute ? escHtml(c.attribute) : '🃏')}</div>
-           <div style="font-weight:600;color:var(--text)">${escHtml(c.type_label || '')}</div>
-           <div>${c.code}</div>
-           <div style="font-size:11px">Drop EDOPro pics/ into ./pics for local artwork</div>
-         </div>`;
+      ? `<div id="modalArtWrap"><img class="modal-art" src="/api/cards/art?code=${c.code}" alt="${escHtml(title)}" onerror="this.parentElement.innerHTML=window._lastCardPlaceholderSvg"></div>`
+      : placeholderSvg;
+    window._lastCardPlaceholderSvg = placeholderSvg;
 
     const metaLines = [];
     if (c.type_label) metaLines.push(`<strong>Type:</strong> ${escHtml(c.type_label)}`);
@@ -1692,6 +1749,54 @@ async function runAutoBuildFromCards() {
     setBusy(false, `Auto-built ${r.deck_type_name} (${data.elapsed}).`);
   } catch (e) {
     setBusy(false, 'Error: ' + e.message);
+  }
+}
+
+async function runImportArtDir() {
+  const dir = ($('importArtDir') ? $('importArtDir').value.trim() : '');
+  setBusy(true, 'Importing local card artwork into card_art.db...');
+  if ($('artSyncStatus')) $('artSyncStatus').textContent = 'Packing local pics/ into SQLite card_art.db...';
+  try {
+    const res = await fetch('/api/art/import-dir', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ dir }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    await loadMeta($('format').value);
+    const msg = `Imported ${data.imported} images (skipped ${data.skipped}) · Total cached: ${(data.offline_art_count || 0).toLocaleString()}.`;
+    if ($('artSyncStatus')) $('artSyncStatus').textContent = msg;
+    setBusy(false, msg);
+  } catch (e) {
+    if ($('artSyncStatus')) $('artSyncStatus').textContent = 'Import failed: ' + e.message;
+    setBusy(false, 'Import failed: ' + e.message);
+  }
+}
+
+async function runSyncDeckArt() {
+  const ydk = $('ydk').value;
+  if (!ydk.trim()) {
+    setBusy(false, 'Load or build a deck first before syncing deck artwork.');
+    return;
+  }
+  setBusy(true, 'Downloading missing artwork for active deck into card_art.db...');
+  if ($('artSyncStatus')) $('artSyncStatus').textContent = 'Fetching missing deck artwork from YGOProDeck...';
+  try {
+    const res = await fetch('/api/art/sync-deck', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ ydk }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    await loadMeta($('format').value);
+    const msg = `Synced ${data.synced} images (${data.skipped} already cached, ${data.failed} failed) · Total cached: ${(data.offline_art_count || 0).toLocaleString()}.`;
+    if ($('artSyncStatus')) $('artSyncStatus').textContent = msg;
+    setBusy(false, msg);
+  } catch (e) {
+    if ($('artSyncStatus')) $('artSyncStatus').textContent = 'Sync failed: ' + e.message;
+    setBusy(false, 'Sync failed: ' + e.message);
   }
 }
 

@@ -51,6 +51,170 @@ func isExtraCard(cd *carddb.CardRecord) bool {
 	return (cd.Type & (protocol.TypeFusion | protocol.TypeSynchro | protocol.TypeXyz | protocol.TypeLink)) != 0
 }
 
+const (
+	codeDominusImpulse  uint32 = 40366667 // Locks LIGHT, EARTH, WIND monster effects
+	codeDominusPurge    uint32 = 97045737 // Locks DARK, WATER, FIRE monster effects
+	codeSuperPoly       uint32 = 48130397 // Requires Fusion target in Extra Deck
+	codeGozenMatch      uint32 = 53334471 // Attribute floodgate: only 1 Attribute per player
+	codeRivalryWarlords uint32 = 90846359 // Type floodgate: only 1 Monster Type per player
+	codeTCBOO           uint32 = 24207889 // Type floodgate: max 1 monster of each Type
+)
+
+var universalStapleCodes = map[uint32]bool{
+	23434538: true, // Maxx "C"
+	14558127: true, // Ash Blossom & Joyous Spring
+	42141493: true, // Mulcharmy Fuwalos
+	10045474: true, // Infinite Impermanence
+	97268402: true, // Effect Veiler
+	65681983: true, // Crossout Designator
+	24224830: true, // Called by the Grave
+	94145021: true, // Droll & Lock Bird
+	27204311: true, // Nibiru, the Primal Being
+	40366667: true, // Dominus Impulse
+	24299458: true, // Forbidden Droplet
+	25311006: true, // Triple Tactics Talent
+	59438930: true, // Ghost Ogre & Snow Rabbit
+	73642296: true, // Ghost Belle & Haunted Mansion
+	84192580: true, // Mulcharmy Purulia
+	97045737: true, // Dominus Purge
+	18144506: true, // Harpie's Feather Duster
+	14532163: true, // Lightning Storm
+	8267140:  true, // Cosmic Cyclone
+	48130397: true, // Super Polymerization
+	41420027: true, // Solemn Judgment
+}
+
+type deckStapleProfile struct {
+	seededMain     map[uint32]bool
+	effAttrs       uint32
+	allMonAttrs    uint32
+	allMonRaces    uint64
+	coreMonAttrs   uint32
+	coreMonRaces   uint64
+	hasExtraFusion bool
+	hasSideFusion  bool
+	extraCount     int
+}
+
+func isSingleBitU32(v uint32) bool { return v != 0 && (v&(v-1)) == 0 }
+func isSingleBitU64(v uint64) bool { return v != 0 && (v&(v-1)) == 0 }
+
+func buildDeckStapleProfile(deck *Deck, lookup *search.CardLookup) deckStapleProfile {
+	p := deckStapleProfile{
+		seededMain: make(map[uint32]bool, len(deck.Main)),
+		extraCount: len(deck.Extra),
+	}
+	inspectMon := func(code uint32) {
+		cd := lookup.Get(code)
+		if cd == nil || (cd.Type&protocol.TypeMonster) == 0 {
+			return
+		}
+		p.allMonAttrs |= cd.Attribute
+		p.allMonRaces |= cd.Race
+		if (cd.Type & protocol.TypeEffect) != 0 {
+			p.effAttrs |= cd.Attribute
+		}
+		if !universalStapleCodes[code] {
+			p.coreMonAttrs |= cd.Attribute
+			p.coreMonRaces |= cd.Race
+		}
+	}
+	for _, code := range deck.Main {
+		p.seededMain[code] = true
+		inspectMon(code)
+	}
+	for _, code := range deck.Extra {
+		if cd := lookup.Get(code); cd != nil && (cd.Type&protocol.TypeFusion) != 0 {
+			p.hasExtraFusion = true
+		}
+		inspectMon(code)
+	}
+	for _, code := range deck.Side {
+		if cd := lookup.Get(code); cd != nil && (cd.Type&protocol.TypeFusion) != 0 {
+			p.hasSideFusion = true
+		}
+	}
+	return p
+}
+
+func (p *deckStapleProfile) compatible(code uint32) bool {
+	// Respect staples explicitly seeded by the user in Main Deck.
+	if p.seededMain[code] {
+		return true
+	}
+	switch code {
+	case codeDominusImpulse:
+		const impulseLocked = protocol.AttributeLight | protocol.AttributeEarth | protocol.AttributeWind
+		if (p.effAttrs & impulseLocked) != 0 {
+			return false
+		}
+		if isSingleBitU32(p.coreMonAttrs) && (p.coreMonAttrs&impulseLocked) != 0 {
+			return false
+		}
+		return true
+
+	case codeDominusPurge:
+		const purgeLocked = protocol.AttributeDark | protocol.AttributeWater | protocol.AttributeFire
+		if (p.effAttrs & purgeLocked) != 0 {
+			return false
+		}
+		if isSingleBitU32(p.coreMonAttrs) && (p.coreMonAttrs&purgeLocked) != 0 {
+			return false
+		}
+		return true
+
+	case codeSuperPoly:
+		if p.hasExtraFusion {
+			return true
+		}
+		return p.extraCount < 15 && p.hasSideFusion
+
+	case codeGozenMatch:
+		return p.allMonAttrs == 0 || isSingleBitU32(p.allMonAttrs)
+
+	case codeRivalryWarlords:
+		return p.allMonRaces == 0 || isSingleBitU64(p.allMonRaces)
+
+	case codeTCBOO:
+		return !isSingleBitU64(p.coreMonRaces)
+
+	default:
+		return true
+	}
+}
+
+// StapleCompatibleWithDeck reports whether injecting staple code into deck avoids attribute-lock,
+// type-xenolock, and missing-Extra-Deck-target conflicts (e.g. Dominus Impulse/Purge, Super Poly).
+func StapleCompatibleWithDeck(code uint32, deck *Deck, lookup *search.CardLookup) bool {
+	if deck == nil || lookup == nil {
+		return true
+	}
+	prof := buildDeckStapleProfile(deck, lookup)
+	return prof.compatible(code)
+}
+
+// FilterCompatibleStaples filters candidate staple codes against deck's existing Main + Extra
+// monsters so attribute-locking traps, conflicting floodgates, and unsupported Fusion staples
+// are not blindly injected.
+func FilterCompatibleStaples(staples []uint32, deck *Deck, lookup *search.CardLookup) []uint32 {
+	if len(staples) == 0 {
+		return nil
+	}
+	if deck == nil || lookup == nil {
+		out := make([]uint32, len(staples))
+		copy(out, staples)
+		return out
+	}
+	prof := buildDeckStapleProfile(deck, lookup)
+	out := make([]uint32, 0, len(staples))
+	for _, code := range staples {
+		if prof.compatible(code) {
+			out = append(out, code)
+		}
+	}
+	return out
+}
+
 // formatMainStaples returns verified Konami passcodes for universal format staples.
 // Every candidate is still gated by bl.MaxCopies(cd) at runtime.
 func formatMainStaples(bl *Banlist) []uint32 {
@@ -75,6 +239,11 @@ func formatMainStaples(bl *Banlist) []uint32 {
 			14532163, // Lightning Storm
 			8267140,  // Cosmic Cyclone
 			48130397, // Super Polymerization
+			54693926, // Dark Ruler No More
+			15693423, // Evenly Matched
+			35480699, // Book of Eclipse
+			14087893, // Book of Moon
+			40605147, // Solemn Strike
 		}
 	}
 	// TCG & Unlimited staple priority
@@ -97,6 +266,11 @@ func formatMainStaples(bl *Banlist) []uint32 {
 		8267140,  // Cosmic Cyclone
 		48130397, // Super Polymerization
 		41420027, // Solemn Judgment
+		54693926, // Dark Ruler No More
+		15693423, // Evenly Matched
+		35480699, // Book of Eclipse
+		14087893, // Book of Moon
+		40605147, // Solemn Strike
 	}
 }
 
@@ -468,11 +642,21 @@ func buildFromCatalogEntry(
 			addCard(&deck.Main, targetMain, code, 2, false)
 		}
 	}
-	// 3. Top up remaining Main slots with format-legal universal staples
+	// 3. Top up remaining Main slots with format-legal attribute/lock-compatible universal staples
 	if len(deck.Main) < targetMain {
-		for _, code := range formatMainStaples(bl) {
+		plannedExtra := make([]uint32, 0, len(deck.Extra)+len(extraCands))
+		plannedExtra = append(plannedExtra, deck.Extra...)
+		for _, cw := range extraCands {
+			plannedExtra = append(plannedExtra, cw.Code)
+		}
+		compatDeck := &Deck{Main: deck.Main, Extra: plannedExtra, Side: deck.Side}
+		for _, code := range FilterCompatibleStaples(formatMainStaples(bl), compatDeck, lookup) {
 			if len(deck.Main) >= targetMain {
 				break
+			}
+			compatDeck.Main = deck.Main
+			if !StapleCompatibleWithDeck(code, compatDeck, lookup) {
+				continue
 			}
 			addCard(&deck.Main, targetMain, code, 3, false)
 		}
@@ -744,10 +928,20 @@ func buildFromDynamicArchetype(
 		}
 		add(&deck.Main, engineTarget, sc.code, sc.want)
 	}
-	// Fill remaining Main Deck slots with format-legal staples (then more engine if needed).
-	for _, code := range formatMainStaples(bl) {
+	// Fill remaining Main Deck slots with format-legal attribute/lock-compatible staples (then more engine if needed).
+	plannedExtra := make([]uint32, 0, len(deck.Extra)+len(extraPool))
+	plannedExtra = append(plannedExtra, deck.Extra...)
+	for _, sc := range extraPool {
+		plannedExtra = append(plannedExtra, sc.code)
+	}
+	compatDeck := &Deck{Main: deck.Main, Extra: plannedExtra, Side: deck.Side}
+	for _, code := range FilterCompatibleStaples(formatMainStaples(bl), compatDeck, lookup) {
 		if len(deck.Main) >= targetMain {
 			break
+		}
+		compatDeck.Main = deck.Main
+		if !StapleCompatibleWithDeck(code, compatDeck, lookup) {
+			continue
 		}
 		add(&deck.Main, targetMain, code, 3)
 	}
@@ -1301,9 +1495,22 @@ func buildFromSeedDeck(
 		}
 		addCard(&deck.Main, targetMain, cw.Code, cw.Copies, false)
 	}
-	for _, code := range formatMainStaples(bl) {
+	plannedExtra := make([]uint32, 0, len(deck.Extra)+len(catalogExtra)+len(extraPool))
+	plannedExtra = append(plannedExtra, deck.Extra...)
+	for _, cw := range catalogExtra {
+		plannedExtra = append(plannedExtra, cw.Code)
+	}
+	for _, sc := range extraPool {
+		plannedExtra = append(plannedExtra, sc.code)
+	}
+	compatDeck := &Deck{Main: deck.Main, Extra: plannedExtra, Side: deck.Side}
+	for _, code := range FilterCompatibleStaples(formatMainStaples(bl), compatDeck, lookup) {
 		if len(deck.Main) >= targetMain {
 			break
+		}
+		compatDeck.Main = deck.Main
+		if !StapleCompatibleWithDeck(code, compatDeck, lookup) {
+			continue
 		}
 		addCard(&deck.Main, targetMain, code, 3, false)
 	}
@@ -1921,10 +2128,22 @@ func buildFromArchetypeCombination(
 		}
 	}
 
-	// Pass 3: top up Main Deck to targetMain with format-legal staples, then overflow engine cards.
-	for _, code := range formatMainStaples(bl) {
+	// Pass 3: top up Main Deck to targetMain with format-legal attribute/lock-compatible staples, then overflow engine cards.
+	plannedExtra := make([]uint32, 0, len(deck.Extra)+15)
+	plannedExtra = append(plannedExtra, deck.Extra...)
+	for _, pkg := range pkgs {
+		for _, cand := range pkg.extraCands {
+			plannedExtra = append(plannedExtra, cand.code)
+		}
+	}
+	compatDeck := &Deck{Main: deck.Main, Extra: plannedExtra, Side: deck.Side}
+	for _, code := range FilterCompatibleStaples(formatMainStaples(bl), compatDeck, lookup) {
 		if len(deck.Main) >= targetMain {
 			break
+		}
+		compatDeck.Main = deck.Main
+		if !StapleCompatibleWithDeck(code, compatDeck, lookup) {
+			continue
 		}
 		addCard(&deck.Main, targetMain, code, 3)
 	}

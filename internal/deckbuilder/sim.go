@@ -424,15 +424,18 @@ func SimulateTurn1(ctx context.Context, d *Deck, pool *ocgcore.WorkerPool, looku
 	return rep, nil
 }
 
-// CardRef represents one card entry in a test-hand trace or end-board summary.
+// CardRef represents one card entry in a test-hand trace, end-board summary, or splash preview.
 type CardRef struct {
 	Code     uint32   `json:"code"`
 	Name     string   `json:"name"`
+	Copies   int      `json:"copies,omitempty"`
+	Section  string   `json:"section,omitempty"`
 	Roles    []string `json:"roles,omitempty"`
 	Type     string   `json:"type_label,omitempty"`
 	Position string   `json:"position,omitempty"`
 	ATK      int32    `json:"atk,omitempty"`
 	DEF      int32    `json:"def,omitempty"`
+	Reason   string   `json:"reason,omitempty"`
 }
 
 // TraceStep captures one Turn-1 decision taken by the bot during SimulateSingleHandTrace.

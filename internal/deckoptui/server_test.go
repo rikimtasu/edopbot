@@ -531,3 +531,246 @@ func TestBotEndpointsAndTestHandTraceHandler(t *testing.T) {
 			len(playResp.Trace.OpeningHand), playResp.Trace.PlayedOut, len(playResp.Trace.Steps), playResp.Trace.EndBoard)
 	}
 }
+
+func TestRandomizeDeckEndpoint(t *testing.T) {
+	lookup, err := search.LoadCardLookup("../../data/card_index.db")
+	if err != nil {
+		t.Fatalf("LoadCardLookup: %v", err)
+	}
+	cat, err := deckbuilder.LoadDeckTypeCatalog("../../data/deck_types.json")
+	if err != nil {
+		t.Fatalf("LoadDeckTypeCatalog: %v", err)
+	}
+	blCat, err := deckbuilder.LoadBanlistCatalog("../../data/lflists")
+	if err != nil {
+		t.Fatalf("LoadBanlistCatalog: %v", err)
+	}
+	locale := deckbuilder.LoadOfflineLocaleData("", "", "")
+	store, _ := NewOfflineArtStore("")
+
+	h := NewHandler(Config{
+		DefaultFormat: deckbuilder.FormatTCG,
+		Lookup:        lookup,
+		Catalog:       cat,
+		Banlists:      blCat,
+		Locale:        locale,
+		ArtStore:      store,
+	})
+
+	// 1. Non-POST returns 405 Method Not Allowed
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/randomize-deck", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /api/randomize-deck: expected 405, got %d", rec.Code)
+	}
+
+	// 2. POST /api/randomize-deck succeeds across modes and returns expected payload
+	for _, mode := range []string{"archetype", "hybrid", "freeform", "any"} {
+		body, _ := json.Marshal(map[string]any{
+			"mode":             mode,
+			"format":           deckbuilder.FormatTCG,
+			"target_main_size": 40,
+			"target_side_size": 15,
+			"optimize":         false,
+			"sim_hands":        0,
+			"seed":             777,
+		})
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/randomize-deck", bytes.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/randomize-deck (mode=%s) failed: code=%d body=%s", mode, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Result       deckbuilder.AutoBuildResult `json:"result"`
+			ModeUsed     string                      `json:"mode_used"`
+			ThemeSummary string                      `json:"theme_summary"`
+			Suggestions  deckbuilder.DeckSuggestions `json:"suggestions"`
+			JPNames      map[uint32]string           `json:"jp_names"`
+			Elapsed      string                      `json:"elapsed"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode /api/randomize-deck (mode=%s): %v", mode, err)
+		}
+		if mode != "any" && resp.ModeUsed != mode {
+			t.Errorf("mode=%s: got mode_used=%q", mode, resp.ModeUsed)
+		}
+		if strings.TrimSpace(resp.ThemeSummary) == "" {
+			t.Errorf("mode=%s: empty theme_summary", mode)
+		}
+		if resp.Elapsed == "" {
+			t.Errorf("mode=%s: empty elapsed", mode)
+		}
+		if resp.Result.Deck == nil || len(resp.Result.Deck.Main) < 40 {
+			t.Fatalf("mode=%s: expected >=40 Main cards, got %+v", mode, resp.Result.Deck)
+		}
+		if len(resp.Result.ValidationIssues) != 0 {
+			t.Errorf("mode=%s (%s): banlist validation issues: %v", mode, resp.ThemeSummary, resp.Result.ValidationIssues)
+		}
+		if len(resp.Suggestions.Additions) == 0 {
+			t.Errorf("mode=%s (%s): expected non-empty suggestions.additions", mode, resp.ThemeSummary)
+		}
+	}
+
+	// 3. POST /api/suggest-cards returns valid suggestions for a YDK deck
+	ydkRaw, err := os.ReadFile("../../decks/starter_warrior.ydk")
+	if err == nil {
+		body, _ := json.Marshal(map[string]any{
+			"ydk":    string(ydkRaw),
+			"format": deckbuilder.FormatTCG,
+			"limit":  8,
+		})
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/suggest-cards", bytes.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/suggest-cards failed: code=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var sugResp struct {
+			Suggestions deckbuilder.DeckSuggestions `json:"suggestions"`
+			Elapsed     string                      `json:"elapsed"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &sugResp); err != nil {
+			t.Fatalf("decode /api/suggest-cards: %v", err)
+		}
+		if len(sugResp.Suggestions.Additions) == 0 {
+			t.Errorf("expected non-empty suggestions from /api/suggest-cards")
+		}
+	}
+}
+
+func TestComboOddsSmallWorldAndSplashEndpoints(t *testing.T) {
+	lookup, err := search.LoadCardLookup("../../data/card_index.db")
+	if err != nil {
+		t.Fatalf("LoadCardLookup: %v", err)
+	}
+	cat, err := deckbuilder.LoadDeckTypeCatalog("../../data/deck_types.json")
+	if err != nil {
+		t.Fatalf("LoadDeckTypeCatalog: %v", err)
+	}
+	blCat, err := deckbuilder.LoadBanlistCatalog("../../data/lflists")
+	if err != nil {
+		t.Fatalf("LoadBanlistCatalog: %v", err)
+	}
+	locale := deckbuilder.LoadOfflineLocaleData("", "", "")
+	store, _ := NewOfflineArtStore("")
+
+	h := NewHandler(Config{
+		DefaultFormat: deckbuilder.FormatTCG,
+		Lookup:        lookup,
+		Catalog:       cat,
+		Banlists:      blCat,
+		Locale:        locale,
+		ArtStore:      store,
+	})
+
+	// 1. Non-POST returns 405 on all three endpoints
+	for _, ep := range []string{"/api/combo-odds", "/api/small-world", "/api/splash/preview"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ep, nil))
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("GET %s: expected 405, got %d", ep, rec.Code)
+		}
+	}
+
+	// Build a real legal deck via /api/autobuild to feed into all three endpoints.
+	abBody, _ := json.Marshal(map[string]any{
+		"deck_type":        "Sky Striker",
+		"format":           deckbuilder.FormatTCG,
+		"target_main_size": 40,
+		"target_side_size": 15,
+		"optimize":         false,
+		"seed":             42,
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/autobuild", bytes.NewReader(abBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/api/autobuild failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var abResp struct {
+		Result deckbuilder.AutoBuildResult `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &abResp); err != nil {
+		t.Fatalf("decode autobuild: %v", err)
+	}
+	ydk := abResp.Result.YDK
+
+	// 2. POST /api/combo-odds (first get suggested_groups, then evaluate a rule)
+	coReq1, _ := json.Marshal(map[string]any{"ydk": ydk, "groups": []any{}, "rules": []any{}})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/combo-odds", bytes.NewReader(coReq1)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/combo-odds (auto-fill) failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var coResp1 deckbuilder.ComboOddsResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &coResp1); err != nil {
+		t.Fatalf("decode combo-odds 1: %v", err)
+	}
+	if coResp1.DeckSize != 40 || len(coResp1.SuggestedGroups) == 0 {
+		t.Fatalf("expected 40-card deck and suggested groups, got size=%d groups=%d", coResp1.DeckSize, len(coResp1.SuggestedGroups))
+	}
+
+	coReq2, _ := json.Marshal(map[string]any{
+		"ydk":    ydk,
+		"groups": coResp1.SuggestedGroups,
+		"rules": []deckbuilder.ComboRule{
+			{
+				Name: "Open Primary Group",
+				Conditions: []deckbuilder.GroupCondition{
+					{GroupID: coResp1.SuggestedGroups[0].ID, Min: 1},
+				},
+			},
+		},
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/combo-odds", bytes.NewReader(coReq2)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/combo-odds (eval) failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var coResp2 deckbuilder.ComboOddsResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &coResp2); err != nil {
+		t.Fatalf("decode combo-odds 2: %v", err)
+	}
+	if len(coResp2.PerRule) != 1 || coResp2.AnyRule5 <= 0 || coResp2.AnyRule6 < coResp2.AnyRule5 {
+		t.Fatalf("unexpected combo-odds result: %+v", coResp2)
+	}
+
+	// 3. POST /api/small-world
+	swReq, _ := json.Marshal(map[string]any{
+		"ydk":    ydk,
+		"format": deckbuilder.FormatTCG,
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/small-world", bytes.NewReader(swReq)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/small-world failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var swResp deckbuilder.SmallWorldReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &swResp); err != nil {
+		t.Fatalf("decode small-world: %v", err)
+	}
+	if swResp.TotalMainMonsters == 0 || len(swResp.Targets) == 0 || len(swResp.ExternalBridges) == 0 {
+		t.Fatalf("expected populated SmallWorldReport, got monsters=%d targets=%d ext=%d",
+			swResp.TotalMainMonsters, len(swResp.Targets), len(swResp.ExternalBridges))
+	}
+
+	// 4. POST /api/splash/preview
+	spReq, _ := json.Marshal(map[string]any{
+		"ydk":    ydk,
+		"engine": "Fiendsmith",
+		"format": deckbuilder.FormatTCG,
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/splash/preview", bytes.NewReader(spReq)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/splash/preview failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var spResp deckbuilder.SplashPreview
+	if err := json.Unmarshal(rec.Body.Bytes(), &spResp); err != nil {
+		t.Fatalf("decode splash preview: %v", err)
+	}
+	if len(spResp.MainAdded) == 0 || strings.TrimSpace(spResp.PreviewYDK) == "" {
+		t.Fatalf("expected MainAdded and PreviewYDK, got main=%d ydkLen=%d", len(spResp.MainAdded), len(spResp.PreviewYDK))
+	}
+	if len(spResp.ValidationIssues) != 0 {
+		t.Errorf("expected 0 validation issues on splash preview, got: %v", spResp.ValidationIssues)
+	}
+}

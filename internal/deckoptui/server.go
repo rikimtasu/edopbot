@@ -600,6 +600,241 @@ func NewHandler(cfg Config) http.Handler {
 		})
 	})
 
+	mux.HandleFunc("/api/randomize-deck", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		curCat, curBL, curLoc, _ := getData()
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
+		var req struct {
+			Mode            string  `json:"mode"`
+			Format          string  `json:"format"`
+			TargetMainSize  int     `json:"target_main_size"`
+			TargetExtraSize int     `json:"target_extra_size"`
+			TargetSideSize  int     `json:"target_side_size"`
+			Optimize        bool    `json:"optimize"`
+			Generations     int     `json:"generations"`
+			SimHands        int     `json:"sim_hands"`
+			OppHandTrapRate float64 `json:"opp_ht_rate"`
+			Seed            uint64  `json:"seed"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		jobCtx, finishJob, ok := beginHeavyJob(r.Context())
+		if !ok {
+			writeJSONErr(w, http.StatusConflict, fmt.Errorf("another build or optimization job is already running"))
+			return
+		}
+		defer finishJob()
+
+		if req.Format == "" {
+			req.Format = defaultFormat
+		}
+		req.Generations = clampAPIGenerations(req.Generations)
+		if req.SimHands > 256 {
+			req.SimHands = 256
+		}
+		if deckbuilder.NormalizeFormat(req.Format) == deckbuilder.FormatMD {
+			req.TargetSideSize = 0
+		} else if req.TargetSideSize <= 0 {
+			req.TargetSideSize = 15
+		}
+		start := time.Now()
+		randRes, err := deckbuilder.RandomizeNewDeck(jobCtx, cfg.Lookup, curCat, curBL, cfg.Pool, deckbuilder.RandomizeDeckConfig{
+			Mode:            req.Mode,
+			Format:          req.Format,
+			Locale:          curLoc,
+			TargetMainSize:  req.TargetMainSize,
+			TargetExtraSize: req.TargetExtraSize,
+			TargetSideSize:  req.TargetSideSize,
+			Optimize:        req.Optimize,
+			Generations:     req.Generations,
+			SimHands:        req.SimHands,
+			OppHandTrapRate: req.OppHandTrapRate,
+			Seed:            req.Seed,
+		})
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		jpNames := collectJPNames(randRes.Result.Report, curLoc)
+		if curLoc != nil && curLoc.JACount() > 0 {
+			if jpNames == nil {
+				jpNames = make(map[uint32]string)
+			}
+			for _, a := range randRes.Suggestions.Additions {
+				if a.JapaneseName != "" {
+					jpNames[a.Code] = a.JapaneseName
+				} else if ja, ok := curLoc.GetJA(a.Code); ok && ja.Name != "" {
+					jpNames[a.Code] = ja.Name
+				}
+			}
+			for _, sw := range randRes.Suggestions.Swaps {
+				if ja, ok := curLoc.GetJA(sw.OutCode); ok && ja.Name != "" {
+					jpNames[sw.OutCode] = ja.Name
+				}
+				if ja, ok := curLoc.GetJA(sw.InCode); ok && ja.Name != "" {
+					jpNames[sw.InCode] = ja.Name
+				}
+			}
+		}
+		writeJSON(w, map[string]any{
+			"result":        randRes.Result,
+			"mode_used":     randRes.ModeUsed,
+			"theme_summary": randRes.ThemeSummary,
+			"suggestions":   randRes.Suggestions,
+			"jp_names":      jpNames,
+			"elapsed":       time.Since(start).Round(time.Millisecond).String(),
+		})
+	})
+
+	mux.HandleFunc("/api/suggest-cards", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		_, curBL, curLoc, _ := getData()
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
+		var req struct {
+			YDK    string `json:"ydk"`
+			Format string `json:"format"`
+			Limit  int    `json:"limit"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		deck, err := deckbuilder.ParseYDK(strings.NewReader(req.YDK))
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if req.Format == "" {
+			req.Format = defaultFormat
+		}
+		start := time.Now()
+		bl := curBL.Get(req.Format)
+		sugs := deckbuilder.SuggestCardsForDeck(deck, cfg.Lookup, bl, curLoc, req.Limit)
+		var jpNames map[uint32]string
+		if curLoc != nil && curLoc.JACount() > 0 {
+			jpNames = make(map[uint32]string)
+			for _, a := range sugs.Additions {
+				if a.JapaneseName != "" {
+					jpNames[a.Code] = a.JapaneseName
+				} else if ja, ok := curLoc.GetJA(a.Code); ok && ja.Name != "" {
+					jpNames[a.Code] = ja.Name
+				}
+			}
+			for _, sw := range sugs.Swaps {
+				if ja, ok := curLoc.GetJA(sw.OutCode); ok && ja.Name != "" {
+					jpNames[sw.OutCode] = ja.Name
+				}
+				if ja, ok := curLoc.GetJA(sw.InCode); ok && ja.Name != "" {
+					jpNames[sw.InCode] = ja.Name
+				}
+			}
+		}
+		writeJSON(w, map[string]any{
+			"suggestions": sugs,
+			"jp_names":    jpNames,
+			"elapsed":     time.Since(start).Round(time.Millisecond).String(),
+		})
+	})
+
+	mux.HandleFunc("/api/combo-odds", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
+		var req struct {
+			YDK    string                   `json:"ydk"`
+			Groups []deckbuilder.ComboGroup `json:"groups"`
+			Rules  []deckbuilder.ComboRule  `json:"rules"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		deck := &deckbuilder.Deck{}
+		if strings.TrimSpace(req.YDK) != "" {
+			parsed, err := deckbuilder.ParseYDK(strings.NewReader(req.YDK))
+			if err != nil {
+				writeJSONErr(w, http.StatusBadRequest, err)
+				return
+			}
+			deck = parsed
+		}
+		res := deckbuilder.CalculateComboOdds(deck, req.Groups, req.Rules, cfg.Lookup)
+		writeJSON(w, res)
+	})
+
+	mux.HandleFunc("/api/small-world", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		_, curBL, _, _ := getData()
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
+		var req struct {
+			YDK         string   `json:"ydk"`
+			Format      string   `json:"format"`
+			TargetCodes []uint32 `json:"target_codes"`
+			TopExternal int      `json:"top_external"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		deck, err := deckbuilder.ParseYDK(strings.NewReader(req.YDK))
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if req.Format == "" {
+			req.Format = defaultFormat
+		}
+		bl := curBL.Get(req.Format)
+		rep := deckbuilder.AnalyzeSmallWorld(deck, req.TargetCodes, cfg.Lookup, bl, req.TopExternal)
+		writeJSON(w, rep)
+	})
+
+	mux.HandleFunc("/api/splash/preview", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		curCat, curBL, _, _ := getData()
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
+		var req struct {
+			YDK    string `json:"ydk"`
+			Engine string `json:"engine"`
+			Format string `json:"format"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(req.Engine) == "" {
+			writeJSONErr(w, http.StatusBadRequest, fmt.Errorf("engine is required"))
+			return
+		}
+		deck, err := deckbuilder.ParseYDK(strings.NewReader(req.YDK))
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if req.Format == "" {
+			req.Format = defaultFormat
+		}
+		bl := curBL.Get(req.Format)
+		prev := deckbuilder.PreviewSplashEngine(deck, req.Engine, cfg.Lookup, curCat, bl)
+		writeJSON(w, prev)
+	})
+
 	mux.HandleFunc("/api/autobuild-from-cards", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))

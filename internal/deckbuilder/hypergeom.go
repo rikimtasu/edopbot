@@ -170,13 +170,14 @@ type SidePlan struct {
 
 // DeckReport is the complete offline analytical summary of a deck.
 type DeckReport struct {
-	MainSize       int             `json:"main_size"`
-	ExtraSize      int             `json:"extra_size"`
-	SideSize       int             `json:"side_size"`
-	RoleCounts     map[string]int  `json:"role_counts"`
-	PlayableCount  int             `json:"playable_count"`
-	BrickCount     int             `json:"brick_count"`
-	SynergyDensity float64         `json:"synergy_density"`
+	MainSize          int             `json:"main_size"`
+	ExtraSize         int             `json:"extra_size"`
+	SideSize          int             `json:"side_size"`
+	RoleCounts        map[string]int  `json:"role_counts"`
+	PlayableCount     int             `json:"playable_count"`
+	BrickCount        int             `json:"brick_count"`
+	NormalSummonCount int             `json:"normal_summon_count"`
+	SynergyDensity    float64         `json:"synergy_density"`
 	GoingFirst5    HandOdds        `json:"going_first_5"`
 	GoingSecond6   HandOdds        `json:"going_second_6"`
 	ExtraAudit     ExtraDeckAudit  `json:"extra_audit"`
@@ -232,6 +233,9 @@ func AnalyzeDeck(d *Deck, lookup *search.CardLookup) DeckReport {
 		isBreaker := cd.RoleMask.Has(carddb.RoleBoardBreaker)
 		isDraw := cd.RoleMask.Has(carddb.RoleDrawPower)
 		isLowMonster := (cd.Type&protocol.TypeMonster) != 0 && (cd.Type&(protocol.TypeRitual|protocol.TypeSpSummon)) == 0 && cd.Level <= 4 && !isHT
+		if isLowMonster && (isStarter || strings.Contains(strings.ToLower(cd.Desc), "normal summoned")) {
+			rep.NormalSummonCount++
+		}
 
 		if isStarter {
 			nStarter++

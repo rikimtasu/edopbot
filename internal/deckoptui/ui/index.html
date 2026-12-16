@@ -733,6 +733,209 @@
     color: var(--muted);
     font-family: ui-monospace, monospace;
   }
+  .randomize-group {
+    display: inline-flex;
+    align-items: stretch;
+    border: 1px solid var(--accent2);
+    border-radius: 7px;
+    overflow: hidden;
+    background: var(--panel2);
+  }
+  .randomize-group select {
+    width: auto;
+    border: none;
+    border-radius: 0;
+    padding: 7px 10px;
+    font-size: 12.5px;
+    background: var(--panel2);
+    color: var(--text);
+  }
+  .randomize-group button {
+    border-radius: 0;
+    padding: 7px 13px;
+    white-space: nowrap;
+  }
+  .randomizer-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, rgba(167, 139, 250, 0.14), rgba(56, 189, 248, 0.10));
+    border: 1px solid var(--accent2);
+  }
+  .randomizer-banner-title {
+    font-size: 14.5px;
+    font-weight: 700;
+    color: #f8fafc;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .randomizer-banner-stats {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 3px;
+  }
+  .mode-pill {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    background: rgba(167, 139, 250, 0.22);
+    border: 1px solid var(--accent2);
+    color: #e9d5ff;
+  }
+  .suggest-gap-list {
+    margin: 0 0 12px;
+    padding: 8px 12px 8px 26px;
+    border-radius: 7px;
+    background: rgba(251, 191, 36, 0.08);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    font-size: 12.5px;
+    color: #fde68a;
+  }
+  .suggest-gap-list li { margin: 2px 0; }
+  .suggest-swaps-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+  .suggest-swap-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 7px;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    font-size: 12.5px;
+  }
+  .cat-pill {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: var(--panel2);
+    color: var(--accent);
+  }
+  .inline-tool-group {
+    display: inline-flex;
+    align-items: stretch;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    overflow: hidden;
+    background: var(--panel2);
+  }
+  .inline-tool-group select {
+    width: auto;
+    border: none;
+    border-radius: 0;
+    padding: 7px 9px;
+    font-size: 12.5px;
+    background: var(--panel2);
+    color: var(--text);
+  }
+  .inline-tool-group button {
+    border-radius: 0;
+    padding: 7px 11px;
+    white-space: nowrap;
+  }
+  .combo-groups-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .combo-group-card {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    cursor: pointer;
+  }
+  .combo-group-card.active {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+  }
+  .combo-rule-card {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 11px;
+    margin-top: 8px;
+  }
+  .combo-cond-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    font-size: 12px;
+  }
+  .combo-cond-row select, .combo-cond-row input[type="number"] {
+    width: auto;
+    padding: 4px 7px;
+    font-size: 12px;
+  }
+  .combo-card-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 3px 9px;
+    font-size: 11.5px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .combo-card-chip:hover { border-color: var(--accent); }
+  .combo-card-chip.in-active {
+    background: rgba(56, 189, 248, 0.2);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .combo-card-chip.in-other {
+    border-color: rgba(167, 139, 250, 0.5);
+    color: #cbd5e1;
+  }
+  .diff-plus { color: var(--ok); font-weight: 700; }
+  .diff-minus { color: var(--bad); font-weight: 700; }
+  .snap-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 7px;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    font-size: 12.5px;
+    margin-bottom: 6px;
+  }
+  .warn-box {
+    margin: 8px 0;
+    padding: 8px 12px;
+    border-radius: 7px;
+    background: rgba(248, 113, 113, 0.1);
+    border: 1px solid rgba(248, 113, 113, 0.4);
+    font-size: 12px;
+    color: #fecaca;
+  }
 </style>
 </head>
 <body>
@@ -790,7 +993,27 @@
 
     <div class="actions">
       <button id="btnAutoBuild" class="primary2" onclick="runAutoBuild()">Auto-Build Deck</button>
+      <span class="randomize-group">
+        <select id="randomizeMode" title="Deck Randomizer Mode">
+          <option value="any">Surprise Me (Any)</option>
+          <option value="archetype">Random Archetype</option>
+          <option value="hybrid">Random Hybrid</option>
+          <option value="freeform">Random Freeform Theme</option>
+        </select>
+        <button id="btnRandomizeDeck" class="primary2" onclick="runRandomizeDeck()">Randomize Deck</button>
+      </span>
       <button id="btnAutoBuildSeed" onclick="runAutoBuildFromCards()">Auto-Build from Added Cards</button>
+      <span class="inline-tool-group" title="Preview injecting a splash engine before applying">
+        <select id="splashEngineSelect">
+          <option value="">Splash Engine...</option>
+        </select>
+        <button id="btnSplashPreview" class="secondary" onclick="runSplashPreview()">Preview</button>
+      </span>
+      <span class="inline-tool-group" title="Save deck snapshots and compare A vs B">
+        <button id="btnSaveSnapshot" class="secondary" onclick="saveDeckSnapshot()">Save Snapshot</button>
+        <button id="btnCompareSnapshots" class="secondary" onclick="openSnapshotsModal()">Snapshots A/B (0)</button>
+      </span>
+      <button id="btnSmartSuggest" class="secondary" onclick="runSmartSuggest(false)">Smart Suggest</button>
       <button id="btnAnalyze" onclick="runAnalyze()">Analyze</button>
       <button id="btnOpt" onclick="runOptimize()">Optimize Ratios (GA)</button>
       <button id="btnRepair" class="secondary" onclick="runRepair()">Fix for Banlist</button>
@@ -804,6 +1027,9 @@
       <span id="status"></span>
     </div>
   </section>
+
+  <!-- Deck Randomizer Theme & Consistency Banner -->
+  <div id="randomizerBanner" class="randomizer-banner hidden"></div>
 
   <!-- Card Search & Manual Deckbuilder -->
   <section class="card">
@@ -981,6 +1207,22 @@
   </section>
 
   <!-- Collapsible Drawers (Hidden by default; click to expand) -->
+  <details id="smartSuggestDrawer" class="drawer hidden">
+    <summary>
+      <span>Smart Suggest &mdash; Upgrades, Techs &amp; 1-Click Swaps</span>
+      <span id="smartSuggestMeta" class="drawer-meta">Click Randomize Deck or Smart Suggest</span>
+    </summary>
+    <div class="drawer-body">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+        <span id="smartSuggestSummary" style="font-size:12.5px;color:var(--muted)"></span>
+        <button type="button" class="secondary mini-btn" onclick="runSmartSuggest(false)">Refresh Suggestions</button>
+      </div>
+      <div id="smartSuggestGaps"></div>
+      <div id="smartSuggestSwaps"></div>
+      <div id="smartSuggestAdditions"></div>
+    </div>
+  </details>
+
   <details id="issuesDrawer" class="drawer hidden">
     <summary>
       <span>Banlist Issues &amp; Adjustments</span>
@@ -1057,6 +1299,57 @@
     </summary>
     <div class="drawer-body">
       <div id="sidePlanContent"></div>
+    </div>
+  </details>
+
+  <details id="comboOddsDrawer" class="drawer">
+    <summary>
+      <span>Combo Odds &mdash; Custom Multi-Card Probability Calculator</span>
+      <span id="comboOddsMeta" class="drawer-meta">Exact 5c (1st) &amp; 6c (2nd) multivariate hypergeometric odds</span>
+    </summary>
+    <div class="drawer-body">
+      <div class="row" style="align-items:center;margin-bottom:8px">
+        <button type="button" id="btnAutoFillComboGroups" onclick="autoFillComboGroups()">Auto-Fill Groups</button>
+        <button type="button" class="secondary" onclick="addComboGroup()">+ Add Group</button>
+        <button type="button" class="secondary" onclick="addComboRule()">+ Add Combo Line (OR)</button>
+        <button type="button" class="primary2" onclick="runComboOdds()">Recalculate Odds</button>
+        <span id="comboOddsStatus" style="font-size:12px;color:var(--muted)">Click Auto-Fill Groups or build custom disjoint groups below.</span>
+      </div>
+
+      <div id="comboOddsWarnings"></div>
+      <div id="comboOddsKPI" class="kpi-grid" style="margin-bottom:10px"></div>
+      <div id="comboPerRuleTable" style="margin-bottom:12px"></div>
+
+      <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase">1. Disjoint Card Groups (click a group card to select, then click Main Deck cards below to assign)</div>
+      <div id="comboGroupsWrap" class="combo-groups-grid"></div>
+
+      <div style="margin-top:10px">
+        <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:5px">Main Deck Cards (click to toggle in active group)</div>
+        <div id="comboDeckPicker" class="chips" style="margin-top:0"></div>
+      </div>
+
+      <div style="margin-top:14px">
+        <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase">2. Combo Lines (AND conditions inside each line · exact OR union across lines)</div>
+        <div id="comboRulesWrap"></div>
+      </div>
+    </div>
+  </details>
+
+  <details id="smallWorldDrawer" class="drawer">
+    <summary>
+      <span>Small World &mdash; Offline Bridge Finder</span>
+      <span id="smallWorldMeta" class="drawer-meta">Find in-deck bridges &amp; best external bridge monsters</span>
+    </summary>
+    <div class="drawer-body">
+      <div class="row" style="align-items:center;margin-bottom:8px">
+        <button type="button" id="btnRunSmallWorld" onclick="runSmallWorldAnalysis()">Analyze Small World</button>
+        <button type="button" class="secondary mini-btn" onclick="clearSmallWorldTargets()">Auto Targets (Starters)</button>
+        <span id="smallWorldStatus" style="font-size:12px;color:var(--muted)">Defaults to Main Deck Starters; click monsters below to customize targets.</span>
+      </div>
+      <div id="smallWorldTargetPicker" class="chips" style="margin-top:0;margin-bottom:10px"></div>
+      <div id="smallWorldKPI" class="kpi-grid" style="margin-bottom:10px"></div>
+      <div id="smallWorldPathsWrap" style="margin-bottom:12px"></div>
+      <div id="smallWorldExternalWrap"></div>
     </div>
   </details>
 
@@ -1186,6 +1479,40 @@
   </div>
 </div>
 
+<!-- Splash Engine Preview Modal -->
+<div id="splashPreviewModal" class="modal-backdrop hidden" onclick="if(event.target===this) closeSplashPreview()">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div>
+        <div id="splashModalTitle" style="font-size:17px;font-weight:700">Splash Engine Preview</div>
+        <div id="splashModalSub" style="font-size:12.5px;color:var(--muted);margin-top:2px"></div>
+      </div>
+      <div style="display:flex;gap:6px">
+        <button id="btnApplySplash" class="primary2 mini-btn" onclick="applySplashPreview()">Apply to Deck</button>
+        <button class="secondary mini-btn" onclick="closeSplashPreview()">Close</button>
+      </div>
+    </div>
+    <div id="splashModalBody"></div>
+  </div>
+</div>
+
+<!-- Deck Snapshots & A/B Compare Modal -->
+<div id="snapshotsModal" class="modal-backdrop hidden" onclick="if(event.target===this) closeSnapshotsModal()">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div>
+        <div style="font-size:17px;font-weight:700">Deck Snapshots &amp; A/B Diff Compare</div>
+        <div id="snapshotsModalSub" style="font-size:12.5px;color:var(--muted);margin-top:2px">Stored locally in browser/app storage (100% offline).</div>
+      </div>
+      <div style="display:flex;gap:6px">
+        <button class="mini-btn" onclick="saveDeckSnapshot(true)">+ Save Current</button>
+        <button class="secondary mini-btn" onclick="closeSnapshotsModal()">Close</button>
+      </div>
+    </div>
+    <div id="snapshotsModalBody"></div>
+  </div>
+</div>
+
 <script>
 const $ = id => document.getElementById(id);
 const pct = v => (v * 100).toFixed(1) + '%';
@@ -1270,6 +1597,14 @@ async function loadMeta(fmt) {
   $('engineChips').innerHTML = allSplashEngines.slice(0, 12).map(name =>
     `<span class="chip" data-name="${escHtml(name)}" onclick="addArchetypeToCombo(this.dataset.name)">+ ${escHtml(name)}</span>`
   ).join('');
+
+  const splashSel = $('splashEngineSelect');
+  if (splashSel) {
+    const prevSplash = splashSel.value;
+    splashSel.innerHTML = `<option value="">Splash Engine...</option>` +
+      allSplashEngines.map(name => `<option value="${escHtml(name)}">${escHtml(name)}</option>`).join('');
+    if (prevSplash && allSplashEngines.includes(prevSplash)) splashSel.value = prevSplash;
+  }
 
   renderArchDropdown(false);
   renderComboBar();
@@ -1487,7 +1822,7 @@ async function loadDefault() {
 }
 
 function setBusy(busy, msg) {
-  ['btnAnalyze', 'btnOpt', 'btnAutoBuild', 'btnAutoBuildSeed', 'btnRepair', 'btnUpdateMeta', 'btnOpenYDK', 'btnSaveYDK'].forEach(id => {
+  ['btnAnalyze', 'btnOpt', 'btnAutoBuild', 'btnRandomizeDeck', 'btnSmartSuggest', 'btnAutoBuildSeed', 'btnRepair', 'btnUpdateMeta', 'btnOpenYDK', 'btnSaveYDK'].forEach(id => {
     if ($(id)) $(id).disabled = busy;
   });
   $('status').textContent = msg || '';
@@ -2071,6 +2406,12 @@ function renderBanlistStatus(bl, issues, adjustments) {
 }
 
 function renderReport(rep, sim) {
+  window.lastAnalyzedReport = rep;
+  if (rep && Array.isArray(rep.cards)) {
+    for (const c of rep.cards) {
+      if (c.code && c.name) cardNameCache[c.code] = c.name;
+    }
+  }
   const g1 = rep.going_first_5, g2 = rep.going_second_6;
 
   // Compact top KPI strip
@@ -2175,6 +2516,9 @@ function renderReport(rep, sim) {
 
   renderAuditAndGarnets(rep);
   renderSidePlan(rep.side_plan);
+  renderComboDeckPicker();
+  renderSmallWorldTargetPicker();
+  updateSnapshotsButtonLabel();
 }
 
 function renderAuditAndGarnets(rep) {
@@ -2292,6 +2636,211 @@ async function runAutoBuild() {
     renderBanlistStatus(r.banlist, r.validation_issues, r.banlist_adjustments);
     renderDiffs(r.opt_result, data.elapsed);
     setBusy(false, `Built ${r.deck_type_name} (${data.elapsed}).`);
+  } catch (e) {
+    setBusy(false, 'Error: ' + e.message);
+  }
+}
+
+function dismissRandomizerBanner() {
+  const b = $('randomizerBanner');
+  if (b) b.classList.add('hidden');
+}
+
+function renderRandomizerBanner(modeUsed, themeSummary, rep, sim, elapsed) {
+  const b = $('randomizerBanner');
+  if (!b) return;
+  const g1 = (rep && rep.going_first_5) ? rep.going_first_5 : null;
+  const stats = [];
+  if (rep) stats.push(`${rep.main_size}M / ${rep.extra_size}E / ${rep.side_size}S`);
+  if (g1) {
+    stats.push(`>=1 Starter: ${pct(g1.at_least_1_starter)}`);
+    stats.push(`>=1 HandTrap: ${pct(g1.at_least_1_handtrap)}`);
+    stats.push(`Brick: ${pct(g1.brick_hand)}`);
+  }
+  if (sim) {
+    stats.push(`Turn-1 Playable: ${pct(sim.playable_rate)}`);
+    stats.push(`Avg Score: ${Number(sim.avg_board_score || 0).toFixed(1)}`);
+  }
+  if (elapsed) stats.push(elapsed);
+
+  b.innerHTML = `
+    <div>
+      <div class="randomizer-banner-title">
+        <span class="mode-pill">${escHtml(modeUsed || 'random')}</span>
+        <span>${escHtml(themeSummary || 'Randomized Deck')}</span>
+      </div>
+      <div class="randomizer-banner-stats">${escHtml(stats.join(' · '))}</div>
+    </div>
+    <div style="display:flex;gap:6px;align-items:center">
+      <button type="button" class="mini-btn" onclick="runRandomizeDeck()">Re-Roll</button>
+      <button type="button" class="secondary mini-btn" onclick="dismissRandomizerBanner()">Dismiss</button>
+    </div>`;
+  b.classList.remove('hidden');
+}
+
+function renderSmartSuggestions(sugs, autoOpen) {
+  const drawer = $('smartSuggestDrawer');
+  if (!drawer) return;
+  if (!sugs) {
+    drawer.classList.add('hidden');
+    drawer.open = false;
+    return;
+  }
+  const gaps = sugs.gap_notes || [];
+  const swaps = sugs.swaps || [];
+  const adds = sugs.additions || [];
+
+  drawer.classList.remove('hidden');
+  if (autoOpen) drawer.open = true;
+
+  $('smartSuggestMeta').textContent = `${adds.length} suggestion${adds.length === 1 ? '' : 's'} · ${swaps.length} swap${swaps.length === 1 ? '' : 's'}${gaps.length > 0 ? ` · ${gaps.length} note${gaps.length === 1 ? '' : 's'}` : ''}`;
+  $('smartSuggestSummary').textContent = sugs.summary || '';
+
+  if (gaps.length > 0) {
+    $('smartSuggestGaps').innerHTML = `<ul class="suggest-gap-list">${gaps.map(g => `<li>${escHtml(g)}</li>`).join('')}</ul>`;
+  } else {
+    $('smartSuggestGaps').innerHTML = '';
+  }
+
+  if (swaps.length > 0) {
+    $('smartSuggestSwaps').innerHTML =
+      `<div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:6px">1-Click Swap Ideas</div>` +
+      `<div class="suggest-swaps-wrap">` +
+      swaps.map(sw => {
+        const outSec = escHtml(sw.out_section || 'Main');
+        const inSec = escHtml(sw.in_section || 'Main');
+        const outJP = currentJPNames[sw.out_code] ? ` <span class="jp-sub">${escHtml(currentJPNames[sw.out_code])}</span>` : '';
+        const inJP = currentJPNames[sw.in_code] ? ` <span class="jp-sub">${escHtml(currentJPNames[sw.in_code])}</span>` : '';
+        return `<div class="suggest-swap-row">
+          <div>
+            <span class="bad">−1</span> <button class="card-title-btn" data-name="${escHtml(sw.out_name || '')}" onclick="openCardInfo(${sw.out_code}, this.dataset.name)">${escHtml(sw.out_name || sw.out_code)}</button>${outJP}
+            <span style="color:var(--muted);margin:0 4px">→</span>
+            <span class="ok">+1</span> <button class="card-title-btn" data-name="${escHtml(sw.in_name || '')}" onclick="openCardInfo(${sw.in_code}, this.dataset.name)">${escHtml(sw.in_name || sw.in_code)}</button>${inJP}
+            <div style="font-size:11px;color:var(--muted)">${escHtml(sw.reason || '')}</div>
+          </div>
+          <button type="button" class="mini-btn" onclick="applySuggestedSwap(${sw.out_code}, '${outSec}', ${sw.in_code}, '${inSec}')">Apply Swap</button>
+        </div>`;
+      }).join('') +
+      `</div>`;
+  } else {
+    $('smartSuggestSwaps').innerHTML = '';
+  }
+
+  if (adds.length > 0) {
+    $('smartSuggestAdditions').innerHTML =
+      `<div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:6px">Suggested Techs, Extenders &amp; Upgrades</div>` +
+      `<table><thead><tr><th>Card / 日本語</th><th>Category</th><th>Reason</th><th style="width:170px">Actions</th></tr></thead><tbody>` +
+      adds.map(c => {
+        const jp = c.japanese_name || currentJPNames[c.code] || '';
+        const jpLine = jp ? `<div class="jp-sub">${escHtml(jp)}</div>` : '';
+        const addTarget = c.section === 'Extra' ? 'Extra' : 'Main';
+        const capTxt = `${c.current_count || 0}/${c.max_copies || 3}x`;
+        return `<tr>
+          <td>
+            <button class="card-title-btn" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">${escHtml(c.name || c.code)}</button>
+            <span style="color:var(--muted);font-size:11px"> (${capTxt})</span>
+            ${jpLine}
+            <div>${(c.roles || []).map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</div>
+          </td>
+          <td><span class="cat-pill">${escHtml(c.category || 'Tech')}</span></td>
+          <td style="font-size:12px;color:var(--muted)">${escHtml(c.reason || '')}</td>
+          <td style="white-space:nowrap">
+            <button type="button" class="mini-btn" onclick="addSuggestedCard(${c.code}, '${addTarget}')">+ ${addTarget}</button>
+            <button type="button" class="mini-btn secondary" onclick="addSuggestedCard(${c.code}, 'Side')">+ Side</button>
+            <button type="button" class="mini-btn secondary" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">Info</button>
+          </td>
+        </tr>`;
+      }).join('') +
+      `</tbody></table>`;
+  } else {
+    $('smartSuggestAdditions').innerHTML = '<div style="font-size:12px;color:var(--muted)">No additional legal upgrades found for this deck.</div>';
+  }
+}
+
+async function addSuggestedCard(code, section) {
+  adjustCardInDeck(code, section, 1);
+  await runSmartSuggest(true);
+}
+
+async function applySuggestedSwap(outCode, outSection, inCode, inSection) {
+  const outKey = String(outSection || 'Main').toLowerCase();
+  const inKey = String(inSection || 'Main').toLowerCase();
+  const deck = parseYDKText($('ydk').value);
+  const oList = deck[outKey === 'extra' || outKey === 'side' ? outKey : 'main'];
+  const iList = deck[inKey === 'extra' || inKey === 'side' ? inKey : 'main'];
+  const idx = oList.lastIndexOf(outCode);
+  if (idx >= 0) oList.splice(idx, 1);
+  const totalIn = deck.main.filter(c => c === inCode).length +
+    deck.extra.filter(c => c === inCode).length +
+    deck.side.filter(c => c === inCode).length;
+  if (totalIn < 3) {
+    iList.push(inCode);
+  }
+  $('ydk').value = formatYDKText(deck);
+  $('cardsDrawer').open = true;
+  await runQuickAnalyze(`Swapped #${outCode} → #${inCode}.`);
+  await runSmartSuggest(true);
+}
+
+async function runSmartSuggest(silent) {
+  const ydk = $('ydk').value;
+  if (!ydk.trim()) {
+    if (!silent) $('status').textContent = 'Build or load a deck first to get smart suggestions.';
+    return;
+  }
+  if (!silent) setBusy(true, 'Computing smart card suggestions...');
+  try {
+    const res = await fetch('/api/suggest-cards', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        ydk: ydk,
+        format: $('format').value,
+        limit: 12
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    if (data.jp_names) Object.assign(currentJPNames, data.jp_names);
+    renderSmartSuggestions(data.suggestions, !silent);
+    if (!silent) setBusy(false, `Smart suggestions ready (${data.elapsed}).`);
+  } catch (e) {
+    if (!silent) setBusy(false, 'Error: ' + e.message);
+  }
+}
+
+async function runRandomizeDeck() {
+  const mode = $('randomizeMode') ? $('randomizeMode').value : 'any';
+  const fmt = $('format').value;
+  setBusy(true, `Randomizing fresh ${mode} deck (${fmt.toUpperCase()})...`);
+  try {
+    const res = await fetch('/api/randomize-deck', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        mode: mode,
+        format: fmt,
+        target_main_size: parseInt($('targetSize').value || '40', 10),
+        target_side_size: fmt === 'md' ? 0 : 15,
+        optimize: $('autoOpt').checked,
+        generations: parseInt($('gens').value || '35', 10),
+        sim_hands: parseInt($('simHands').value || '0', 10),
+        opp_ht_rate: parseFloat($('oppHtRate').value || '0'),
+        seed: 0
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    if (data.jp_names) Object.assign(currentJPNames, data.jp_names);
+    const r = data.result;
+    $('ydk').value = r.ydk;
+    currentDeckName = (r.deck && r.deck.name) ? r.deck.name : 'randomized_deck';
+    renderReport(r.report, r.sim);
+    renderBanlistStatus(r.banlist, r.validation_issues, r.banlist_adjustments);
+    renderDiffs(r.opt_result, data.elapsed);
+    renderRandomizerBanner(data.mode_used, data.theme_summary, r.report, r.sim, data.elapsed);
+    renderSmartSuggestions(data.suggestions, true);
+    setBusy(false, `Randomized ${data.theme_summary} (${data.elapsed}).`);
   } catch (e) {
     setBusy(false, 'Error: ' + e.message);
   }
@@ -2643,6 +3192,774 @@ async function runTestHand(goingSecond, playOut) {
   }
 }
 
+// --- 1. Custom Multi-Card Combo Probability Calculator ---
+let cardNameCache = {};
+let comboGroups = [];
+let comboRules = [];
+let activeComboGroupIdx = 0;
+
+function renderComboGroupsUI() {
+  const wrap = $('comboGroupsWrap');
+  if (!wrap) return;
+  if (comboGroups.length === 0) {
+    wrap.innerHTML = '<div style="font-size:12px;color:var(--muted)">No groups yet. Click "Auto-Fill Groups" or "+ Add Group".</div>';
+    renderComboDeckPicker();
+    return;
+  }
+  if (activeComboGroupIdx >= comboGroups.length) activeComboGroupIdx = comboGroups.length - 1;
+  if (activeComboGroupIdx < 0) activeComboGroupIdx = 0;
+
+  const parsed = parseYDKText($('ydk').value);
+  const mainCounts = {};
+  for (const c of parsed.main) mainCounts[c] = (mainCounts[c] || 0) + 1;
+
+  wrap.innerHTML = comboGroups.map((g, idx) => {
+    const copies = (g.codes || []).reduce((acc, code) => acc + (mainCounts[code] || 0), 0);
+    g.copies = copies;
+    const isAct = idx === activeComboGroupIdx;
+    const names = (g.codes || []).slice(0, 4).map(c => cardNameCache[c] || ('#' + c)).join(', ');
+    const more = (g.codes || []).length > 4 ? ` +${g.codes.length - 4} more` : '';
+    return `<div class="combo-group-card ${isAct ? 'active' : ''}" onclick="selectComboGroup(${idx})">
+      <div style="display:flex;align-items:center;gap:6px">
+        <input type="text" value="${escHtml(g.name)}" onclick="event.stopPropagation()" onchange="renameComboGroup(${idx}, this.value)" style="padding:3px 6px;font-size:12.5px;font-weight:600;flex:1">
+        <span class="cat-pill">${copies}c</span>
+        <button type="button" class="secondary mini-btn" onclick="event.stopPropagation(); removeComboGroup(${idx})" title="Remove group">×</button>
+      </div>
+      <div style="font-size:11px;color:var(--muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(names + more || 'Click Main Deck cards below to add')}</div>
+    </div>`;
+  }).join('');
+  renderComboDeckPicker();
+}
+
+function selectComboGroup(idx) {
+  activeComboGroupIdx = idx;
+  renderComboGroupsUI();
+}
+
+function renameComboGroup(idx, val) {
+  if (!comboGroups[idx]) return;
+  comboGroups[idx].name = String(val || '').trim() || ('Group ' + (idx + 1));
+  renderComboRulesUI();
+  runComboOdds();
+}
+
+function addComboGroup() {
+  const n = comboGroups.length + 1;
+  comboGroups.push({ id: 'grp_' + Date.now() + '_' + n, name: 'Group ' + n, codes: [], copies: 0 });
+  activeComboGroupIdx = comboGroups.length - 1;
+  renderComboGroupsUI();
+  renderComboRulesUI();
+}
+
+function removeComboGroup(idx) {
+  const removed = comboGroups.splice(idx, 1)[0];
+  if (removed) {
+    for (const r of comboRules) {
+      r.conditions = (r.conditions || []).filter(c => c.group_id !== removed.id);
+    }
+  }
+  renderComboGroupsUI();
+  renderComboRulesUI();
+  if (comboRules.length > 0) runComboOdds();
+}
+
+function renderComboDeckPicker() {
+  const picker = $('comboDeckPicker');
+  if (!picker) return;
+  const rep = window.lastAnalyzedReport;
+  const mainCards = (rep && Array.isArray(rep.cards))
+    ? rep.cards.filter(c => String(c.section || '').toLowerCase() === 'main')
+    : [];
+  if (mainCards.length === 0) {
+    picker.innerHTML = '<span style="font-size:12px;color:var(--muted)">Analyze or build a deck to pick Main Deck cards.</span>';
+    return;
+  }
+  const activeG = comboGroups[activeComboGroupIdx];
+  picker.innerHTML = mainCards.map(c => {
+    const owner = comboGroups.find(g => (g.codes || []).includes(c.code));
+    const inAct = activeG && (activeG.codes || []).includes(c.code);
+    const cls = inAct ? 'in-active' : (owner ? 'in-other' : '');
+    const tag = owner ? ` <small>[${escHtml(owner.name)}]</small>` : '';
+    return `<span class="combo-card-chip ${cls}" onclick="toggleCardInActiveComboGroup(${c.code})">${c.copies}x ${escHtml(c.name || c.code)}${tag}</span>`;
+  }).join('');
+}
+
+function toggleCardInActiveComboGroup(code) {
+  if (comboGroups.length === 0) addComboGroup();
+  const activeG = comboGroups[activeComboGroupIdx];
+  if (!activeG) return;
+  const hadInActive = (activeG.codes || []).includes(code);
+  // Keep groups disjoint automatically: remove from all groups first.
+  for (const g of comboGroups) {
+    g.codes = (g.codes || []).filter(c => c !== code);
+  }
+  if (!hadInActive) {
+    activeG.codes.push(code);
+  }
+  renderComboGroupsUI();
+  if (comboRules.length > 0) runComboOdds();
+}
+
+function addComboRule() {
+  if (comboGroups.length === 0) addComboGroup();
+  const firstG = comboGroups[0];
+  comboRules.push({
+    name: 'Combo Line ' + (comboRules.length + 1),
+    conditions: firstG ? [{ group_id: firstG.id, min: 1, max: null }] : []
+  });
+  renderComboRulesUI();
+  runComboOdds();
+}
+
+function removeComboRule(rIdx) {
+  comboRules.splice(rIdx, 1);
+  renderComboRulesUI();
+  runComboOdds();
+}
+
+function addComboCondition(rIdx) {
+  if (!comboRules[rIdx] || comboGroups.length === 0) return;
+  const used = new Set((comboRules[rIdx].conditions || []).map(c => c.group_id));
+  const nextG = comboGroups.find(g => !used.has(g.id)) || comboGroups[0];
+  comboRules[rIdx].conditions.push({ group_id: nextG.id, min: 1, max: null });
+  renderComboRulesUI();
+  runComboOdds();
+}
+
+function removeComboCondition(rIdx, cIdx) {
+  if (!comboRules[rIdx]) return;
+  comboRules[rIdx].conditions.splice(cIdx, 1);
+  renderComboRulesUI();
+  runComboOdds();
+}
+
+function updateComboCondition(rIdx, cIdx, field, rawVal) {
+  const cond = comboRules[rIdx] && comboRules[rIdx].conditions[cIdx];
+  if (!cond) return;
+  if (field === 'group_id') {
+    cond.group_id = rawVal;
+  } else if (field === 'min') {
+    const v = parseInt(rawVal, 10);
+    cond.min = isNaN(v) || v < 0 ? 0 : v;
+  } else if (field === 'max') {
+    const s = String(rawVal || '').trim();
+    if (s === '') cond.max = null;
+    else {
+      const v = parseInt(s, 10);
+      cond.max = isNaN(v) || v < 0 ? null : v;
+    }
+  }
+  runComboOdds();
+}
+
+function renderComboRulesUI() {
+  const wrap = $('comboRulesWrap');
+  if (!wrap) return;
+  if (comboRules.length === 0) {
+    wrap.innerHTML = '<div style="font-size:12px;color:var(--muted);margin-top:6px">No combo lines yet. Click "+ Add Combo Line (OR)" or "Auto-Fill Groups".</div>';
+    return;
+  }
+  wrap.innerHTML = comboRules.map((rule, rIdx) => {
+    const orBadge = rIdx > 0 ? '<span class="mode-pill" style="margin-right:6px">OR</span>' : '';
+    const condsHtml = (rule.conditions || []).map((cond, cIdx) => {
+      const opts = comboGroups.map(g => `<option value="${escHtml(g.id)}" ${g.id === cond.group_id ? 'selected' : ''}>${escHtml(g.name)} (${g.copies || 0})</option>`).join('');
+      const maxVal = (cond.max === null || cond.max === undefined) ? '' : String(cond.max);
+      return `<div class="combo-cond-row">
+        <span style="color:var(--muted);font-weight:600">${cIdx > 0 ? 'AND' : 'Need'}</span>
+        <select onchange="updateComboCondition(${rIdx}, ${cIdx}, 'group_id', this.value)">${opts}</select>
+        <span>&ge;</span>
+        <input type="number" min="0" max="6" value="${cond.min || 0}" style="width:56px" onchange="updateComboCondition(${rIdx}, ${cIdx}, 'min', this.value)">
+        <span>&le;</span>
+        <input type="number" min="0" max="6" value="${escHtml(maxVal)}" placeholder="any" style="width:62px" onchange="updateComboCondition(${rIdx}, ${cIdx}, 'max', this.value)">
+        <button type="button" class="secondary mini-btn" onclick="removeComboCondition(${rIdx}, ${cIdx})">×</button>
+      </div>`;
+    }).join('');
+    return `<div class="combo-rule-card">
+      <div style="display:flex;align-items:center;gap:6px">
+        ${orBadge}
+        <input type="text" value="${escHtml(rule.name)}" onchange="comboRules[${rIdx}].name=this.value; runComboOdds()" style="padding:4px 8px;font-size:12.5px;font-weight:600;flex:1">
+        <button type="button" class="secondary mini-btn" onclick="addComboCondition(${rIdx})">+ Condition</button>
+        <button type="button" class="secondary mini-btn" onclick="removeComboRule(${rIdx})">Remove</button>
+      </div>
+      ${condsHtml}
+    </div>`;
+  }).join('');
+}
+
+async function autoFillComboGroups() {
+  const ydk = $('ydk').value;
+  if (!ydk.trim()) {
+    $('comboOddsStatus').textContent = 'Build or load a deck first.';
+    return;
+  }
+  $('comboOddsStatus').textContent = 'Detecting Starter / Extender / HandTrap / Brick groups...';
+  try {
+    const res = await fetch('/api/combo-odds', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ ydk, groups: [], rules: [] })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    comboGroups = (data.suggested_groups || []).map(g => ({
+      id: g.id, name: g.name, codes: g.codes || [], copies: g.copies || 0
+    }));
+    activeComboGroupIdx = 0;
+
+    // Build sensible starter / combo rules automatically.
+    comboRules = [];
+    const has = id => comboGroups.some(g => g.id === id && g.copies > 0);
+    if (has('starters') && has('bricks')) {
+      comboRules.push({
+        name: '1-Card Starter (No Brick)',
+        conditions: [
+          { group_id: 'starters', min: 1, max: null },
+          { group_id: 'bricks', min: 0, max: 0 }
+        ]
+      });
+    } else if (has('starters')) {
+      comboRules.push({
+        name: '1-Card Starter',
+        conditions: [{ group_id: 'starters', min: 1, max: null }]
+      });
+    }
+    if (has('starters') && has('extenders')) {
+      comboRules.push({
+        name: 'Starter + Extender',
+        conditions: [
+          { group_id: 'starters', min: 1, max: null },
+          { group_id: 'extenders', min: 1, max: null }
+        ]
+      });
+    } else if (has('extenders')) {
+      comboRules.push({
+        name: '2-Card Extender Combo',
+        conditions: [{ group_id: 'extenders', min: 2, max: null }]
+      });
+    }
+    if (comboRules.length === 0 && comboGroups.length > 0) {
+      comboRules.push({
+        name: 'Open >=1 ' + comboGroups[0].name,
+        conditions: [{ group_id: comboGroups[0].id, min: 1, max: null }]
+      });
+    }
+
+    renderComboGroupsUI();
+    renderComboRulesUI();
+    await runComboOdds();
+  } catch (e) {
+    $('comboOddsStatus').textContent = 'Error: ' + e.message;
+  }
+}
+
+async function runComboOdds() {
+  const ydk = $('ydk').value;
+  if (!ydk.trim() || comboRules.length === 0) {
+    $('comboOddsKPI').innerHTML = '';
+    $('comboPerRuleTable').innerHTML = '';
+    return;
+  }
+  try {
+    const payloadRules = comboRules.map(r => ({
+      name: r.name,
+      conditions: (r.conditions || []).map(c => {
+        const out = { group_id: c.group_id, min: c.min || 0 };
+        if (c.max !== null && c.max !== undefined && c.max !== '') out.max = Number(c.max);
+        return out;
+      })
+    }));
+    const res = await fetch('/api/combo-odds', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        ydk,
+        groups: comboGroups.map(g => ({ id: g.id, name: g.name, codes: g.codes || [] })),
+        rules: payloadRules
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+
+    const warns = data.warnings || [];
+    $('comboOddsWarnings').innerHTML = warns.length > 0
+      ? `<div class="warn-box">${warns.map(w => `<div>${escHtml(w)}</div>`).join('')}</div>`
+      : '';
+
+    const p5 = data.any_rule_5 || 0;
+    const p6 = data.any_rule_6 || 0;
+    $('comboOddsKPI').innerHTML = [
+      ['Deck Size', `${data.deck_size || 0} Main`, ''],
+      ['Going 1st (5c) Any Combo', pct(p5), p5 >= 0.75 ? 'ok' : (p5 >= 0.55 ? 'warn' : 'bad')],
+      ['Going 2nd (6c) Any Combo', pct(p6), p6 >= 0.82 ? 'ok' : (p6 >= 0.62 ? 'warn' : 'bad')],
+    ].map(([k, v, cls]) => `<div class="stat"><div class="k">${k}</div><div class="v ${cls}">${v}</div></div>`).join('');
+
+    const per = data.per_rule || [];
+    $('comboPerRuleTable').innerHTML = per.length > 0
+      ? `<table><thead><tr><th>Combo Line</th><th>Going 1st (5c)</th><th>Going 2nd (6c)</th></tr></thead><tbody>` +
+        per.map(r => `<tr><td>${escHtml(r.name)}</td><td class="${r.going_first_5 >= 0.7 ? 'ok' : ''}">${pct(r.going_first_5 || 0)}</td><td class="${r.going_second_6 >= 0.78 ? 'ok' : ''}">${pct(r.going_second_6 || 0)}</td></tr>`).join('') +
+        `</tbody></table>`
+      : '';
+
+    $('comboOddsMeta').textContent = `5c: ${pct(p5)} · 6c: ${pct(p6)} (${per.length} line${per.length === 1 ? '' : 's'})`;
+    $('comboOddsStatus').textContent = `Exact multivariate hypergeometric odds across ${data.deck_size} Main cards.`;
+  } catch (e) {
+    $('comboOddsStatus').textContent = 'Error: ' + e.message;
+  }
+}
+
+// --- 2. Offline Small World Bridge Finder ---
+let smallWorldTargetCodes = [];
+
+function renderSmallWorldTargetPicker() {
+  const picker = $('smallWorldTargetPicker');
+  if (!picker) return;
+  const rep = window.lastAnalyzedReport;
+  const mainCards = (rep && Array.isArray(rep.cards))
+    ? rep.cards.filter(c => String(c.section || '').toLowerCase() === 'main')
+    : [];
+  if (mainCards.length === 0) {
+    picker.innerHTML = '';
+    return;
+  }
+  const tSet = new Set(smallWorldTargetCodes);
+  picker.innerHTML = mainCards.slice(0, 24).map(c =>
+    `<span class="combo-card-chip ${tSet.has(c.code) ? 'in-active' : ''}" onclick="toggleSmallWorldTarget(${c.code})">${escHtml(c.name || c.code)}</span>`
+  ).join('');
+}
+
+function toggleSmallWorldTarget(code) {
+  if (smallWorldTargetCodes.includes(code)) {
+    smallWorldTargetCodes = smallWorldTargetCodes.filter(c => c !== code);
+  } else {
+    smallWorldTargetCodes.push(code);
+  }
+  renderSmallWorldTargetPicker();
+  runSmallWorldAnalysis();
+}
+
+function clearSmallWorldTargets() {
+  smallWorldTargetCodes = [];
+  renderSmallWorldTargetPicker();
+  runSmallWorldAnalysis();
+}
+
+async function addSmallWorldBridge(code) {
+  adjustCardInDeck(code, 'Main', 1);
+  await runSmallWorldAnalysis();
+}
+
+async function runSmallWorldAnalysis() {
+  const ydk = $('ydk').value;
+  if (!ydk.trim()) {
+    $('smallWorldStatus').textContent = 'Build or load a deck first.';
+    return;
+  }
+  $('smallWorldStatus').textContent = 'Scanning offline card DB for Small World bridges...';
+  try {
+    const res = await fetch('/api/small-world', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        ydk,
+        format: $('format').value,
+        target_codes: smallWorldTargetCodes,
+        top_external: 15
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+
+    const rate = data.reachable_rate || 0;
+    const paths = data.in_deck_paths || [];
+    const exts = data.external_bridges || [];
+    const targets = data.targets || [];
+
+    $('smallWorldMeta').textContent = `Coverage ${pct(rate)} (${data.reachable_copies}/${data.total_main_monsters} monsters) · ${paths.length} in-deck path${paths.length === 1 ? '' : 's'}`;
+    $('smallWorldStatus').textContent = targets.length > 0
+      ? `Targets: ${targets.map(t => t.name).join(', ')}`
+      : 'No Main Deck monster targets found.';
+
+    $('smallWorldKPI').innerHTML = [
+      ['Reachable Monsters', pct(rate), rate >= 0.7 ? 'ok' : (rate >= 0.4 ? 'warn' : 'bad')],
+      ['Monster Copies', `${data.reachable_copies || 0} / ${data.total_main_monsters || 0}`, ''],
+      ['In-Deck Paths', paths.length, ''],
+      ['External Bridges', exts.length, ''],
+    ].map(([k, v, cls]) => `<div class="stat"><div class="k">${k}</div><div class="v ${cls}">${v}</div></div>`).join('');
+
+    if (paths.length > 0) {
+      const shownPaths = paths.slice(0, 30);
+      $('smallWorldPathsWrap').innerHTML =
+        `<div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:6px">In-Deck Bridge Paths (showing ${shownPaths.length} of ${paths.length})</div>` +
+        `<table><thead><tr><th>Reveal</th><th>Stat 1</th><th>Bridge</th><th>Stat 2</th><th>Target</th></tr></thead><tbody>` +
+        shownPaths.map(p => `<tr>
+          <td>${escHtml(p.reveal.name)}</td>
+          <td style="font-size:11px;color:var(--accent)">${escHtml(p.stat1)}</td>
+          <td><strong>${escHtml(p.bridge.name)}</strong></td>
+          <td style="font-size:11px;color:var(--accent2)">${escHtml(p.stat2)}</td>
+          <td class="ok">${escHtml(p.target.name)}</td>
+        </tr>`).join('') +
+        `</tbody></table>`;
+    } else {
+      $('smallWorldPathsWrap').innerHTML = '<div style="font-size:12px;color:var(--muted)">No in-deck Small World bridge paths found for the selected targets. Add a top external bridge below!</div>';
+    }
+
+    if (exts.length > 0) {
+      $('smallWorldExternalWrap').innerHTML =
+        `<div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:6px">Top External Bridge Monsters (100% Banlist-Legal)</div>` +
+        `<table><thead><tr><th>Bridge Monster</th><th>Stats</th><th>Pairs / New</th><th>Sample Line</th><th style="width:120px">Action</th></tr></thead><tbody>` +
+        exts.map(e => {
+          const c = e.card;
+          const stats = `${c.attribute || '-'} / ${c.race || '-'} / Lv${c.level} · ${c.atk}/${c.def}`;
+          const sample = (e.sample_paths && e.sample_paths[0]) ? e.sample_paths[0] : '';
+          return `<tr>
+            <td>
+              <button class="card-title-btn" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">${escHtml(c.name || c.code)}</button>
+              <div>${(c.roles || []).map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</div>
+            </td>
+            <td style="font-size:11.5px;color:var(--muted)">${escHtml(stats)}</td>
+            <td style="font-size:12px"><strong>${e.pairs_connected}</strong>${e.new_reveals_unlocked > 0 ? ` <span class="ok">(+${e.new_reveals_unlocked} new)</span>` : ''}</td>
+            <td style="font-size:11.5px;color:var(--muted)">${escHtml(sample)}</td>
+            <td><button type="button" class="mini-btn" onclick="addSmallWorldBridge(${c.code})">+1 Add Bridge</button></td>
+          </tr>`;
+        }).join('') +
+        `</tbody></table>`;
+    } else {
+      $('smallWorldExternalWrap').innerHTML = '';
+    }
+  } catch (e) {
+    $('smallWorldStatus').textContent = 'Error: ' + e.message;
+  }
+}
+
+// --- 3. Splash Engine Previewer & Injector ---
+let lastSplashPreview = null;
+
+function fmtDeltaPct(d) {
+  const sign = d > 0 ? '+' : '';
+  return `${sign}${(d * 100).toFixed(1)}%`;
+}
+
+async function runSplashPreview() {
+  const eng = $('splashEngineSelect') ? $('splashEngineSelect').value : '';
+  if (!eng) {
+    $('status').textContent = 'Pick a Splash Engine from the dropdown first.';
+    return;
+  }
+  const ydk = $('ydk').value;
+  if (!ydk.trim()) {
+    $('status').textContent = 'Load or build a deck before previewing a splash engine.';
+    return;
+  }
+  $('splashPreviewModal').classList.remove('hidden');
+  $('splashModalTitle').textContent = `Splash Preview: ${eng}`;
+  $('splashModalSub').textContent = 'Calculating cards, locks, bricks, and consistency deltas...';
+  $('splashModalBody').innerHTML = '<div style="color:var(--muted);padding:12px 0">Loading...</div>';
+  $('btnApplySplash').disabled = true;
+
+  try {
+    const res = await fetch('/api/splash/preview', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ ydk, engine: eng, format: $('format').value })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    lastSplashPreview = data;
+    $('btnApplySplash').disabled = !data.preview_ydk;
+
+    const br = data.before_report || {};
+    const ar = data.after_report || {};
+    const bg1 = br.going_first_5 || {};
+    const ag1 = ar.going_first_5 || {};
+
+    $('splashModalTitle').textContent = `Splash Engine Preview: ${data.engine_name || eng}`;
+    $('splashModalSub').textContent = `Adds ${data.main_slots_needed || 0} Main + ${data.extra_slots_needed || 0} Extra · Normal Summons ${(data.normal_summon_delta || 0) >= 0 ? '+' : ''}${data.normal_summon_delta || 0}`;
+
+    const deltaGrid = [
+      ['Deck Size', `${br.main_size || 0}/${br.extra_size || 0} → ${ar.main_size || 0}/${ar.extra_size || 0}`, ''],
+      ['>=1 Starter', `${pct(bg1.at_least_1_starter || 0)} → ${pct(ag1.at_least_1_starter || 0)} (${fmtDeltaPct(data.starter_delta || 0)})`, (data.starter_delta || 0) >= 0 ? 'ok' : 'bad'],
+      ['>=1 HandTrap', `${pct(bg1.at_least_1_handtrap || 0)} → ${pct(ag1.at_least_1_handtrap || 0)} (${fmtDeltaPct(data.handtrap_delta || 0)})`, (data.handtrap_delta || 0) >= -0.03 ? '' : 'warn'],
+      ['Brick Rate', `${pct(bg1.brick_hand || 0)} → ${pct(ag1.brick_hand || 0)} (${fmtDeltaPct(data.brick_delta || 0)})`, (data.brick_delta || 0) <= 0.01 ? 'ok' : 'bad'],
+      ['Normal Summons', `${br.normal_summon_count || 0} → ${ar.normal_summon_count || 0} (+${data.normal_summon_delta || 0})`, (data.normal_summon_delta || 0) > 2 ? 'warn' : ''],
+    ].map(([k, v, cls]) => `<div class="stat"><div class="k">${k}</div><div class="v ${cls}" style="font-size:13.5px">${v}</div></div>`).join('');
+
+    const conflicts = data.lock_conflicts || [];
+    const conflictHtml = conflicts.length > 0
+      ? `<div class="warn-box"><strong>Lock &amp; Compatibility Warnings:</strong><ul class="notes" style="margin:4px 0 0">${conflicts.map(w => `<li>${escHtml(w)}</li>`).join('')}</ul></div>`
+      : `<div style="font-size:12px;color:var(--ok);margin:8px 0">No Attribute/Type/Extra Deck lock conflicts detected.</div>`;
+
+    const bricks = data.added_bricks || [];
+    const bricksHtml = bricks.length > 0
+      ? `<div style="margin:8px 0;font-size:12px;color:var(--warn)"><strong>Added Bricks / Garnets:</strong> ${bricks.map(b => `${b.copies}x ${escHtml(b.name)}${b.reason ? ` (${escHtml(b.reason)})` : ''}`).join(', ')}</div>`
+      : '';
+
+    const renderList = (title, list) => {
+      if (!list || list.length === 0) return '';
+      return `<div style="margin-top:10px;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase">${title}</div>` +
+        `<table><thead><tr><th>Qty</th><th>Card</th><th>Roles</th></tr></thead><tbody>` +
+        list.map(c => `<tr><td class="ok">+${c.copies}x</td><td><button class="card-title-btn" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">${escHtml(c.name || c.code)}</button></td><td>${(c.roles || []).map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</td></tr>`).join('') +
+        `</tbody></table>`;
+    };
+
+    $('splashModalBody').innerHTML =
+      `<div class="kpi-grid">${deltaGrid}</div>` +
+      conflictHtml +
+      bricksHtml +
+      renderList('Main Deck Additions', data.main_added) +
+      renderList('Extra Deck Additions', data.extra_added);
+  } catch (e) {
+    $('splashModalBody').innerHTML = `<div class="bad">Preview failed: ${escHtml(e.message)}</div>`;
+  }
+}
+
+function closeSplashPreview() {
+  $('splashPreviewModal').classList.add('hidden');
+}
+
+function applySplashPreview() {
+  if (!lastSplashPreview || !lastSplashPreview.preview_ydk) return;
+  $('ydk').value = lastSplashPreview.preview_ydk;
+  const eng = lastSplashPreview.engine_name || 'Splash';
+  closeSplashPreview();
+  $('cardsDrawer').open = true;
+  runQuickAnalyze(`Applied ${eng} splash engine to deck.`);
+}
+
+// --- 4. Deck Snapshots & A/B Diff Compare (localStorage) ---
+const SNAPSHOTS_STORAGE_KEY = 'edopbot_deck_snapshots_v1';
+
+function loadDeckSnapshots() {
+  try {
+    const raw = localStorage.getItem(SNAPSHOTS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function persistDeckSnapshots(list) {
+  try {
+    localStorage.setItem(SNAPSHOTS_STORAGE_KEY, JSON.stringify(list));
+  } catch (_) {}
+  updateSnapshotsButtonLabel();
+}
+
+function updateSnapshotsButtonLabel() {
+  const btn = $('btnCompareSnapshots');
+  if (!btn) return;
+  const list = loadDeckSnapshots();
+  btn.textContent = `Snapshots A/B (${list.length})`;
+}
+
+function saveDeckSnapshot(rerenderModal) {
+  const ydk = $('ydk').value;
+  if (!ydk.trim()) {
+    $('status').textContent = 'Load or build a deck before saving a snapshot.';
+    return;
+  }
+  const list = loadDeckSnapshots();
+  const nextVer = list.reduce((mx, s) => Math.max(mx, s.ver || 0), 0) + 1;
+  const rep = window.lastAnalyzedReport || null;
+  const g1 = (rep && rep.going_first_5) ? rep.going_first_5 : {};
+  const snap = {
+    id: 'snap_' + Date.now() + '_' + nextVer,
+    ver: nextVer,
+    label: `v${nextVer}`,
+    deckName: currentDeckName || 'deck',
+    savedAt: new Date().toLocaleTimeString(),
+    ydk: ydk,
+    metrics: rep ? {
+      main_size: rep.main_size || 0,
+      extra_size: rep.extra_size || 0,
+      side_size: rep.side_size || 0,
+      starter_5: g1.at_least_1_starter || 0,
+      ht_5: g1.at_least_1_handtrap || 0,
+      brick_5: g1.brick_hand || 0,
+      dup_hopt_5: g1.duplicate_hopt_rate || 0,
+      normal_summons: rep.normal_summon_count || 0,
+      extra_audit_issues: (rep.extra_audit && rep.extra_audit.warnings) ? rep.extra_audit.warnings.length : 0
+    } : null
+  };
+  list.push(snap);
+  // Keep latest 25 snapshots to stay tidy in localStorage.
+  while (list.length > 25) list.shift();
+  persistDeckSnapshots(list);
+  $('status').textContent = `Saved snapshot ${snap.label} (${snap.deckName} · ${snap.savedAt}).`;
+  if (rerenderModal) renderSnapshotsModal();
+}
+
+function restoreDeckSnapshot(id) {
+  const snap = loadDeckSnapshots().find(s => s.id === id);
+  if (!snap) return;
+  $('ydk').value = snap.ydk;
+  currentDeckName = snap.deckName || currentDeckName;
+  closeSnapshotsModal();
+  $('cardsDrawer').open = true;
+  runQuickAnalyze(`Restored snapshot ${snap.label} (${snap.savedAt}).`);
+}
+
+function deleteDeckSnapshot(id) {
+  const list = loadDeckSnapshots().filter(s => s.id !== id);
+  persistDeckSnapshots(list);
+  renderSnapshotsModal();
+}
+
+function openSnapshotsModal() {
+  $('snapshotsModal').classList.remove('hidden');
+  renderSnapshotsModal();
+}
+
+function closeSnapshotsModal() {
+  $('snapshotsModal').classList.add('hidden');
+}
+
+function countDeckBySection(ydkText) {
+  const parsed = parseYDKText(ydkText);
+  const countArr = arr => {
+    const m = {};
+    for (const c of arr) m[c] = (m[c] || 0) + 1;
+    return m;
+  };
+  return { main: countArr(parsed.main), extra: countArr(parsed.extra), side: countArr(parsed.side) };
+}
+
+function buildCurrentTempSnapshot() {
+  const rep = window.lastAnalyzedReport || null;
+  const g1 = (rep && rep.going_first_5) ? rep.going_first_5 : {};
+  return {
+    id: '__current__',
+    label: 'Current Editor',
+    deckName: currentDeckName || 'deck',
+    savedAt: 'live',
+    ydk: $('ydk').value || '',
+    metrics: rep ? {
+      main_size: rep.main_size || 0,
+      extra_size: rep.extra_size || 0,
+      side_size: rep.side_size || 0,
+      starter_5: g1.at_least_1_starter || 0,
+      ht_5: g1.at_least_1_handtrap || 0,
+      brick_5: g1.brick_hand || 0,
+      dup_hopt_5: g1.duplicate_hopt_rate || 0,
+      normal_summons: rep.normal_summon_count || 0,
+      extra_audit_issues: (rep.extra_audit && rep.extra_audit.warnings) ? rep.extra_audit.warnings.length : 0
+    } : null
+  };
+}
+
+function renderSnapshotsModal() {
+  const list = loadDeckSnapshots();
+  const body = $('snapshotsModalBody');
+  if (!body) return;
+  $('snapshotsModalSub').textContent = `${list.length} saved snapshot${list.length === 1 ? '' : 's'} in localStorage.`;
+
+  const listHtml = list.length > 0
+    ? list.slice().reverse().map(s => {
+        const m = s.metrics;
+        const mTxt = m
+          ? `${m.main_size}M/${m.extra_size}E/${m.side_size}S · Starter ${pct(m.starter_5)} · Brick ${pct(m.brick_5)}`
+          : 'metrics unavailable';
+        return `<div class="snap-row">
+          <div>
+            <strong>${escHtml(s.label)}</strong> <span style="color:var(--muted)">(${escHtml(s.deckName)} · ${escHtml(s.savedAt)})</span>
+            <div style="font-size:11.5px;color:var(--muted)">${escHtml(mTxt)}</div>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="mini-btn" onclick="restoreDeckSnapshot('${escHtml(s.id)}')">Restore</button>
+            <button type="button" class="secondary mini-btn" onclick="deleteDeckSnapshot('${escHtml(s.id)}')">Delete</button>
+          </div>
+        </div>`;
+      }).join('')
+    : '<div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">No snapshots saved yet. Click "+ Save Current" to capture v1!</div>';
+
+  const curSnap = buildCurrentTempSnapshot();
+  const allChoices = [...list, curSnap];
+  const defA = list.length >= 2 ? list[list.length - 2].id : (list.length === 1 ? list[0].id : '__current__');
+  const defB = list.length >= 2 ? list[list.length - 1].id : '__current__';
+  const prevA = $('snapCompareA') ? $('snapCompareA').value : defA;
+  const prevB = $('snapCompareB') ? $('snapCompareB').value : defB;
+  const selA = allChoices.some(x => x.id === prevA) ? prevA : defA;
+  const selB = allChoices.some(x => x.id === prevB) ? prevB : defB;
+
+  const opts = chosen => allChoices.map(x => `<option value="${escHtml(x.id)}" ${x.id === chosen ? 'selected' : ''}>${escHtml(x.label)} (${escHtml(x.savedAt)})</option>`).join('');
+
+  body.innerHTML = `
+    <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:6px">Saved Snapshots</div>
+    ${listHtml}
+    <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;margin:12px 0 6px">Compare A vs B</div>
+    <div class="row" style="align-items:center;margin-bottom:10px">
+      <label style="margin:0">Snapshot A<select id="snapCompareA" onchange="renderSnapshotDiffAB()">${opts(selA)}</select></label>
+      <label style="margin:0">Snapshot B<select id="snapCompareB" onchange="renderSnapshotDiffAB()">${opts(selB)}</select></label>
+    </div>
+    <div id="snapDiffOutput"></div>`;
+  renderSnapshotDiffAB();
+}
+
+function renderSnapshotDiffAB() {
+  const out = $('snapDiffOutput');
+  if (!out) return;
+  const list = loadDeckSnapshots();
+  const curSnap = buildCurrentTempSnapshot();
+  const allChoices = [...list, curSnap];
+  const snapA = allChoices.find(x => x.id === ($('snapCompareA') ? $('snapCompareA').value : ''));
+  const snapB = allChoices.find(x => x.id === ($('snapCompareB') ? $('snapCompareB').value : ''));
+  if (!snapA || !snapB) {
+    out.innerHTML = '';
+    return;
+  }
+
+  let metricsHtml = '';
+  if (snapA.metrics && snapB.metrics) {
+    const a = snapA.metrics, b = snapB.metrics;
+    const rows = [
+      ['Starter % (5c)', pct(a.starter_5), pct(b.starter_5), fmtDeltaPct(b.starter_5 - a.starter_5), (b.starter_5 - a.starter_5) >= 0],
+      ['HandTrap % (5c)', pct(a.ht_5), pct(b.ht_5), fmtDeltaPct(b.ht_5 - a.ht_5), (b.ht_5 - a.ht_5) >= 0],
+      ['Brick % (5c)', pct(a.brick_5), pct(b.brick_5), fmtDeltaPct(b.brick_5 - a.brick_5), (b.brick_5 - a.brick_5) <= 0],
+      ['Duplicate HOPT %', pct(a.dup_hopt_5), pct(b.dup_hopt_5), fmtDeltaPct(b.dup_hopt_5 - a.dup_hopt_5), (b.dup_hopt_5 - a.dup_hopt_5) <= 0],
+      ['Normal Summons', String(a.normal_summons), String(b.normal_summons), `${(b.normal_summons - a.normal_summons) >= 0 ? '+' : ''}${b.normal_summons - a.normal_summons}`, (b.normal_summons - a.normal_summons) <= 0],
+      ['Extra Audit Issues', String(a.extra_audit_issues), String(b.extra_audit_issues), `${(b.extra_audit_issues - a.extra_audit_issues) >= 0 ? '+' : ''}${b.extra_audit_issues - a.extra_audit_issues}`, (b.extra_audit_issues - a.extra_audit_issues) <= 0],
+    ];
+    metricsHtml = `<table><thead><tr><th>Metric</th><th>${escHtml(snapA.label)}</th><th>${escHtml(snapB.label)}</th><th>Delta</th></tr></thead><tbody>` +
+      rows.map(([lbl, va, vb, d, good]) => {
+        const cls = d === '+0.0%' || d === '0.0%' || d === '+0' || d === '0' ? '' : (good ? 'ok' : 'bad');
+        return `<tr><td>${lbl}</td><td>${va}</td><td>${vb}</td><td class="${cls}">${d}</td></tr>`;
+      }).join('') +
+      `</tbody></table>`;
+  }
+
+  const cA = countDeckBySection(snapA.ydk);
+  const cB = countDeckBySection(snapB.ydk);
+  const diffs = [];
+  for (const [secKey, secLabel] of [['main', 'Main'], ['extra', 'Extra'], ['side', 'Side']]) {
+    const keys = new Set([...Object.keys(cA[secKey]), ...Object.keys(cB[secKey])]);
+    for (const codeStr of keys) {
+      const code = Number(codeStr);
+      const nA = cA[secKey][codeStr] || 0;
+      const nB = cB[secKey][codeStr] || 0;
+      if (nA !== nB) {
+        diffs.push({ sec: secLabel, code, name: cardNameCache[code] || ('Card #' + code), a: nA, b: nB, delta: nB - nA });
+      }
+    }
+  }
+  diffs.sort((x, y) => x.sec.localeCompare(y.sec) || y.delta - x.delta || x.code - y.code);
+
+  const diffHtml = diffs.length > 0
+    ? `<div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;margin:10px 0 5px">Card Diffs (${diffs.length} change${diffs.length === 1 ? '' : 's'})</div>` +
+      `<table><thead><tr><th>Section</th><th>Card</th><th>${escHtml(snapA.label)}</th><th>${escHtml(snapB.label)}</th><th>Diff</th></tr></thead><tbody>` +
+      diffs.map(d => `<tr>
+        <td>${d.sec}</td>
+        <td><button class="card-title-btn" data-name="${escHtml(d.name)}" onclick="openCardInfo(${d.code}, this.dataset.name)">${escHtml(d.name)}</button></td>
+        <td>${d.a}x</td>
+        <td>${d.b}x</td>
+        <td class="${d.delta > 0 ? 'diff-plus' : 'diff-minus'}">${d.delta > 0 ? '+' + d.delta : d.delta}</td>
+      </tr>`).join('') +
+      `</tbody></table>`
+    : '<div style="font-size:12px;color:var(--muted);margin-top:8px">No card differences between selected snapshots.</div>';
+
+  out.innerHTML = metricsHtml + diffHtml;
+}
+
+updateSnapshotsButtonLabel();
 loadDefault();
 </script>
 </body>

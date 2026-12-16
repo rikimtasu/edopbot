@@ -22,8 +22,9 @@ type OptConfig struct {
 	SimHands             int      // if > 0 and pool != nil, evaluates top finalists with headless Turn-1 sim
 	SimFinalists         int      // defaults to 6 (used when SimHands > 0 && pool != nil)
 	OppHandTrapRate      float64  // optional opponent hand-trap rate passed to SimulateTurn1 (0.0..1.0)
-	AllowSynergySwaps    bool     // expand candidate pool with synergy-backed Main Deck cards
-	MaxSynergyCandidates int      // defaults to 12 when AllowSynergySwaps is true
+	AllowSynergySwaps    bool           // expand candidate pool with synergy-backed Main Deck cards
+	MaxSynergyCandidates int            // defaults to 12 when AllowSynergySwaps is true
+	MinCopies            map[uint32]int // optional per-card minimum copy floor (e.g. preserved manual seed cards)
 	Seed                 uint64
 	Banlist              *Banlist // optional TCG/OCG/MD banlist enforced during optimization
 }
@@ -201,6 +202,7 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 
 	maxCaps := make([]int, numUnique)
 	gaMaxCaps := make([]int, numUnique)
+	minCaps := make([]int, numUnique)
 	garnetSet := make(map[uint32]bool, len(beforeRep.Garnets))
 	for _, g := range beforeRep.Garnets {
 		garnetSet[g.Code] = true
@@ -210,6 +212,16 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 	for i, code := range uniqueCards {
 		maxCaps[i] = cardMaxCap(code)
 		gaMaxCaps[i] = maxCaps[i]
+		if cfg.MinCopies != nil {
+			mc := cfg.MinCopies[code]
+			if mc < 0 {
+				mc = 0
+			}
+			if mc > maxCaps[i] {
+				mc = maxCaps[i]
+			}
+			minCaps[i] = mc
+		}
 		key := code
 		if cd := lookup.Get(code); cd != nil {
 			key = cardAliasKey(cd)
@@ -238,6 +250,9 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 			for i, code := range uniqueCards {
 				if garnetSet[code] && gaMaxCaps[i] > 1 {
 					gaMaxCaps[i] = 1
+					if minCaps[i] > gaMaxCaps[i] {
+						gaMaxCaps[i] = minCaps[i]
+					}
 				}
 			}
 		}
@@ -318,6 +333,9 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 	repair := func(g []int) {
 		sum := 0
 		for i := range g {
+			if g[i] < minCaps[i] {
+				g[i] = minCaps[i]
+			}
 			if g[i] < 0 {
 				g[i] = 0
 			}
@@ -366,6 +384,15 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 				}
 			}
 		}
+		trimGuard := 0
+		for sum > targetSize && trimGuard < numUnique*16+64 {
+			trimGuard++
+			idx := rng.Intn(numUnique)
+			if g[idx] > minCaps[idx] {
+				g[idx]--
+				sum--
+			}
+		}
 		for sum > targetSize {
 			idx := rng.Intn(numUnique)
 			if g[idx] > 0 {
@@ -411,7 +438,7 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 		for m := 0; m < muts && numUnique > 1; m++ {
 			a := rng.Intn(numUnique)
 			b := rng.Intn(numUnique)
-			if a != b && g[a] > 0 && canIncrement(g, b) {
+			if a != b && g[a] > minCaps[a] && canIncrement(g, b) {
 				g[a]--
 				g[b]++
 			}
@@ -467,7 +494,7 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 				for s := 0; s < swaps; s++ {
 					a := rng.Intn(numUnique)
 					b := rng.Intn(numUnique)
-					if a != b && child[a] > 0 && canIncrement(child, b) {
+					if a != b && child[a] > minCaps[a] && canIncrement(child, b) {
 						child[a]--
 						child[b]++
 					}
@@ -487,7 +514,7 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 	for pass := 0; pass < 6; pass++ {
 		improved := false
 		for i := 0; i < numUnique; i++ {
-			if bestG[i] == 0 {
+			if bestG[i] <= minCaps[i] {
 				continue
 			}
 			for j := 0; j < numUnique; j++ {
@@ -601,7 +628,7 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 			deadCode := bestFinalSim.TopDeadCards[0].Code
 			cutIdx := -1
 			for i, code := range uniqueCards {
-				if code == deadCode && bestFinalG[i] > 0 {
+				if code == deadCode && bestFinalG[i] > minCaps[i] {
 					cutIdx = i
 					break
 				}

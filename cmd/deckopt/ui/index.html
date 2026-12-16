@@ -268,13 +268,353 @@
   ul.notes { margin: 0; padding-left: 18px; font-size: 13px; }
   ul.notes li { margin: 3px 0; }
   .hidden { display: none !important; }
+
+  .search-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 165px auto;
+    gap: 8px;
+    align-items: center;
+  }
+  @media (max-width: 680px) {
+    .search-bar { grid-template-columns: 1fr; }
+  }
+  .search-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .search-filters select { width: auto; padding: 5px 8px; font-size: 12px; }
+  .search-results-wrap {
+    margin-top: 10px;
+    max-height: 320px;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--panel2);
+  }
+  .search-results-wrap table { margin: 0; }
+  .search-results-wrap thead th {
+    position: sticky;
+    top: 0;
+    background: #0f172a;
+    z-index: 1;
+  }
+  .card-title-btn {
+    background: none;
+    border: none;
+    color: var(--text);
+    font-weight: 600;
+    padding: 0;
+    text-align: left;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .card-title-btn:hover { color: var(--accent); text-decoration: underline; }
+  .jp-sub { color: #cbd5e1; font-size: 12px; }
+  .desc-snip {
+    color: var(--muted);
+    font-size: 11px;
+    margin-top: 2px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .mini-btn {
+    padding: 3px 8px;
+    font-size: 11px;
+    border-radius: 4px;
+    font-weight: 600;
+  }
+  .qty-ctrl {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .qty-ctrl button {
+    padding: 1px 6px;
+    font-size: 12px;
+    line-height: 1.3;
+    border-radius: 4px;
+    background: #334155;
+    color: var(--text);
+  }
+  .qty-ctrl button:hover { background: var(--accent); color: #082f49; }
+  .qty-ctrl button.del-btn:hover { background: var(--bad); color: #450a0a; }
+  .cap-pill {
+    display: inline-block;
+    min-width: 24px;
+    text-align: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .cap-3 { background: #052e16; color: #86efac; border: 1px solid #166534; }
+  .cap-2 { background: #1e3a8a; color: #93c5fd; border: 1px solid #1d4ed8; }
+  .cap-1 { background: #451a03; color: #fcd34d; border: 1px solid #b45309; }
+  .cap-0 { background: #450a0a; color: #fca5a5; border: 1px solid #991b1b; }
+
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 6, 23, 0.78);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    z-index: 100;
+  }
+  .modal-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    max-width: 780px;
+    width: 100%;
+    max-height: 88vh;
+    overflow-y: auto;
+    padding: 18px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+  }
+  .modal-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 10px;
+    margin-bottom: 12px;
+  }
+  .modal-grid {
+    display: grid;
+    grid-template-columns: 185px minmax(0, 1fr);
+    gap: 16px;
+  }
+  @media (max-width: 640px) {
+    .modal-grid { grid-template-columns: 1fr; }
+  }
+  .modal-art {
+    width: 100%;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--panel2);
+  }
+  .lore-box {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px;
+    font-size: 12.5px;
+    white-space: pre-wrap;
+    margin-top: 6px;
+  }
+  .modal-links a {
+    color: var(--accent);
+    font-size: 12px;
+    text-decoration: none;
+    margin-right: 12px;
+  }
+  .modal-links a:hover { text-decoration: underline; }
+
+  /* Scrollable Archetype & Engine Combobox */
+  .arch-picker {
+    position: relative;
+    display: flex;
+    gap: 6px;
+    align-items: stretch;
+  }
+  .arch-input-wrap {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+  }
+  .arch-input-wrap input {
+    padding-right: 54px;
+  }
+  .arch-input-btns {
+    position: absolute;
+    right: 4px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    gap: 2px;
+  }
+  .arch-icon-btn {
+    background: transparent;
+    color: var(--muted);
+    border: none;
+    padding: 2px 6px;
+    font-size: 13px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .arch-icon-btn:hover { background: #334155; color: var(--text); }
+  .arch-dropdown {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(100% + 4px);
+    background: var(--panel2);
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    max-height: 290px;
+    overflow-y: auto;
+    z-index: 50;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+  }
+  .arch-group-hdr {
+    position: sticky;
+    top: 0;
+    background: #0f172a;
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    padding: 5px 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .arch-opt {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    font-size: 13px;
+    cursor: pointer;
+    border-bottom: 1px solid rgba(51, 65, 85, 0.45);
+  }
+  .arch-opt:hover { background: rgba(56, 189, 248, 0.12); }
+  .arch-opt-meta { font-size: 11px; color: var(--muted); margin-left: 6px; }
+  .combo-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 8px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: var(--panel2);
+    border: 1px dashed var(--border);
+    font-size: 12px;
+  }
+  .combo-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(167, 139, 250, 0.16);
+    border: 1px solid var(--accent2);
+    color: #e9d5ff;
+    font-weight: 600;
+    font-size: 12px;
+  }
+  .combo-pill button {
+    background: none;
+    border: none;
+    color: #e9d5ff;
+    padding: 0 2px;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .combo-pill button:hover { color: var(--bad); }
+
+  /* Advanced Card Search Filter Panel */
+  .adv-filter-box {
+    margin-top: 10px;
+    padding: 12px;
+    border-radius: 8px;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .filter-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    align-items: end;
+  }
+  .range-pair {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .range-pair input[type="number"] {
+    width: 68px;
+    padding: 5px 6px;
+    font-size: 12px;
+  }
+  .subtype-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .sub-chip {
+    background: var(--panel);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 2px 8px;
+    font-size: 11px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .sub-chip:hover { border-color: var(--accent); color: var(--text); }
+  .sub-chip.active {
+    background: rgba(56, 189, 248, 0.2);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .link-arrow-pad {
+    display: inline-grid;
+    grid-template-columns: repeat(3, 28px);
+    grid-template-rows: repeat(3, 26px);
+    gap: 3px;
+    vertical-align: middle;
+  }
+  .link-btn {
+    padding: 0;
+    background: var(--panel);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .link-btn:hover { border-color: var(--accent); color: var(--text); }
+  .link-btn.active {
+    background: var(--accent);
+    color: #082f49;
+    border-color: var(--accent);
+    font-weight: 700;
+  }
+  .link-center {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    color: var(--muted);
+    border: 1px dashed var(--border);
+    border-radius: 4px;
+  }
 </style>
 </head>
 <body>
 <header>
   <div class="header-inner">
-    <h1>EDOPBot &mdash; Offline Auto-Deck Builder</h1>
-    <span class="sub">100% Offline &middot; Latest TCG, OCG &amp; Master Duel Banlists &middot; Meta Deck-Types</span>
+    <h1>EDOPBot &mdash; Deck Builder &amp; Optimizer</h1>
+    <span class="sub">Offline + Yugipedia API &middot; EN / 日本語 &amp; Card Text Search &middot; Manual &amp; Seed Auto-Build</span>
   </div>
 </header>
 
@@ -290,25 +630,216 @@
           <option value="none">Unlimited (No Banlist)</option>
         </select>
       </label>
-      <label>Deck-Type (pick from list or type any custom archetype)
-        <input id="deckTypeInput" type="text" list="deckTypeList" oninput="syncDeckTypeChips()" placeholder="e.g. Elfnote, Angelechy, Sky Striker, Branded, Dark Magician..." value="Elfnote">
-        <datalist id="deckTypeList"></datalist>
+      <label>Archetype / Engine (click ▾ to scroll all, or combine multiple with + Engine)
+        <div class="arch-picker" id="archPickerWrap">
+          <div class="arch-input-wrap">
+            <input id="deckTypeInput" type="text" autocomplete="off"
+              onfocus="openArchDropdown(false)"
+              oninput="onArchInput()"
+              onkeydown="if(event.key==='Escape') closeArchDropdown(); else if(event.key==='Enter'){ event.preventDefault(); closeArchDropdown(); }"
+              placeholder="Click ▾ to scroll all archetypes, or type e.g. Blue-Eyes + Primite...">
+            <div class="arch-input-btns">
+              <button type="button" class="arch-icon-btn" title="Clear text and browse all" onclick="clearArchInput()">×</button>
+              <button type="button" class="arch-icon-btn" title="Browse all archetypes" onclick="toggleArchDropdown()">▾</button>
+            </div>
+            <div id="archDropdown" class="arch-dropdown hidden"></div>
+          </div>
+          <button type="button" class="secondary" style="white-space:nowrap;padding:6px 10px;font-size:12px" title="Add typed/selected archetype or engine to multi-archetype combo" onclick="addCurrentToCombo()">+ Add Engine</button>
+        </div>
       </label>
     </div>
 
-    <div id="topChips" class="chips"></div>
+    <div id="comboBar" class="combo-bar hidden"></div>
+
+    <div style="margin-top:8px;font-size:11px;color:var(--muted)">Top Meta (click to pick · Shift+click to combine):</div>
+    <div id="topChips" class="chips" style="margin-top:4px"></div>
+    <div style="margin-top:6px;font-size:11px;color:var(--muted)">Quick Combine Splash Engines (click to add to combo):</div>
+    <div id="engineChips" class="chips" style="margin-top:4px"></div>
 
     <div class="actions">
       <button id="btnAutoBuild" class="primary2" onclick="runAutoBuild()">Auto-Build Deck</button>
+      <button id="btnAutoBuildSeed" onclick="runAutoBuildFromCards()">Auto-Build from Added Cards</button>
       <button id="btnAnalyze" onclick="runAnalyze()">Analyze</button>
       <button id="btnOpt" onclick="runOptimize()">Optimize Ratios (GA)</button>
       <button id="btnRepair" class="secondary" onclick="runRepair()">Fix for Banlist</button>
+      <button class="secondary" onclick="newEmptyDeck()">New Empty Deck</button>
       <button class="secondary" onclick="downloadYDK()">Download .ydk</button>
     </div>
 
     <div class="status-bar">
       <span id="legalityBadge" class="badge">Loading...</span>
       <span id="status"></span>
+    </div>
+  </section>
+
+  <!-- Card Search & Manual Deckbuilder -->
+  <section class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+      <strong style="font-size:14px">Card Search &amp; Manual Deckbuilder (EN / 日本語 / Card Text)</strong>
+      <span id="searchMeta" style="font-size:12px;color:var(--muted)">Type English name, 日本語 (Kanji/Kana), Romaji, card text, or passcode</span>
+    </div>
+    <div class="search-bar">
+      <input id="cardSearchInput" type="text" placeholder="e.g. Ash Blossom, 灰流うらら, はるうらら, Haru Urara, negate that effect, 墓地へ送る..." onkeydown="if(event.key==='Enter') runCardSearch()" oninput="scheduleCardSearch()">
+      <select id="cardSearchMode" onchange="runCardSearch()">
+        <option value="all">All (Name / 日本語 / Text)</option>
+        <option value="name">Name (EN / 日本語)</option>
+        <option value="jp">Japanese Name (日本語)</option>
+        <option value="text">Card Text / Effect</option>
+        <option value="code">Passcode</option>
+      </select>
+      <button id="btnSearchCards" onclick="runCardSearch()">Search</button>
+    </div>
+    <div class="search-filters">
+      <label class="inline">Card Kind
+        <select id="searchCardKind" onchange="runCardSearch()">
+          <option value="">All</option>
+          <option value="monster">Monster (All)</option>
+          <option value="main_monster">Monster (Main)</option>
+          <option value="extra">Extra Deck</option>
+          <option value="spell">Spell</option>
+          <option value="trap">Trap</option>
+        </select>
+      </label>
+      <label class="inline">Attribute
+        <select id="searchAttribute" onchange="runCardSearch()">
+          <option value="">Any</option>
+          <option value="DARK">DARK</option>
+          <option value="LIGHT">LIGHT</option>
+          <option value="EARTH">EARTH</option>
+          <option value="WATER">WATER</option>
+          <option value="FIRE">FIRE</option>
+          <option value="WIND">WIND</option>
+          <option value="DIVINE">DIVINE</option>
+        </select>
+      </label>
+      <label class="inline">Monster Type
+        <select id="searchRace" onchange="runCardSearch()">
+          <option value="">Any</option>
+          <option value="Aqua">Aqua</option>
+          <option value="Beast">Beast</option>
+          <option value="Beast-Warrior">Beast-Warrior</option>
+          <option value="Creator God">Creator God</option>
+          <option value="Cyberse">Cyberse</option>
+          <option value="Dinosaur">Dinosaur</option>
+          <option value="Divine-Beast">Divine-Beast</option>
+          <option value="Dragon">Dragon</option>
+          <option value="Fairy">Fairy</option>
+          <option value="Fiend">Fiend</option>
+          <option value="Fish">Fish</option>
+          <option value="Illusion">Illusion</option>
+          <option value="Insect">Insect</option>
+          <option value="Machine">Machine</option>
+          <option value="Plant">Plant</option>
+          <option value="Psychic">Psychic</option>
+          <option value="Pyro">Pyro</option>
+          <option value="Reptile">Reptile</option>
+          <option value="Rock">Rock</option>
+          <option value="Sea Serpent">Sea Serpent</option>
+          <option value="Spellcaster">Spellcaster</option>
+          <option value="Thunder">Thunder</option>
+          <option value="Warrior">Warrior</option>
+          <option value="Winged Beast">Winged Beast</option>
+          <option value="Wyrm">Wyrm</option>
+          <option value="Zombie">Zombie</option>
+        </select>
+      </label>
+      <button type="button" id="btnToggleAdvFilters" class="secondary mini-btn" onclick="toggleAdvFilters()">More Filters (Types / Lv / Scale / ATK / Link ▾)</button>
+      <button type="button" class="secondary mini-btn" onclick="resetSearchFilters()">Reset Filters</button>
+      <label class="inline"><input id="searchOnlyLegal" type="checkbox" onchange="runCardSearch()"> Legal only</label>
+      <label class="inline"><input id="searchUseYugipedia" type="checkbox" checked> Use Yugipedia API</label>
+      <label class="inline"><input id="preserveSeeds" type="checkbox" checked> Keep manual cards on Seed Auto-Build</label>
+    </div>
+
+    <div id="advFilterBox" class="adv-filter-box hidden">
+      <div>
+        <div style="font-size:11px;color:var(--muted);margin-bottom:5px;font-weight:600;text-transform:uppercase">Card Types (click to toggle)</div>
+        <div id="subtypeChips" class="subtype-chips">
+          <span class="sub-chip" data-sub="normal" onclick="toggleSubtype(this)">Normal</span>
+          <span class="sub-chip" data-sub="effect" onclick="toggleSubtype(this)">Effect</span>
+          <span class="sub-chip" data-sub="fusion" onclick="toggleSubtype(this)">Fusion</span>
+          <span class="sub-chip" data-sub="synchro" onclick="toggleSubtype(this)">Synchro</span>
+          <span class="sub-chip" data-sub="xyz" onclick="toggleSubtype(this)">Xyz</span>
+          <span class="sub-chip" data-sub="link" onclick="toggleSubtype(this)">Link</span>
+          <span class="sub-chip" data-sub="ritual" onclick="toggleSubtype(this)">Ritual</span>
+          <span class="sub-chip" data-sub="pendulum" onclick="toggleSubtype(this)">Pendulum</span>
+          <span class="sub-chip" data-sub="tuner" onclick="toggleSubtype(this)">Tuner</span>
+          <span class="sub-chip" data-sub="flip" onclick="toggleSubtype(this)">Flip</span>
+          <span class="sub-chip" data-sub="spirit" onclick="toggleSubtype(this)">Spirit</span>
+          <span class="sub-chip" data-sub="union" onclick="toggleSubtype(this)">Union</span>
+          <span class="sub-chip" data-sub="gemini" onclick="toggleSubtype(this)">Gemini</span>
+          <span class="sub-chip" data-sub="toon" onclick="toggleSubtype(this)">Toon</span>
+          <span class="sub-chip" data-sub="normal_spell" onclick="toggleSubtype(this)">Normal Spell</span>
+          <span class="sub-chip" data-sub="quick_play" onclick="toggleSubtype(this)">Quick-Play</span>
+          <span class="sub-chip" data-sub="continuous_spell" onclick="toggleSubtype(this)">Continuous Spell</span>
+          <span class="sub-chip" data-sub="field" onclick="toggleSubtype(this)">Field</span>
+          <span class="sub-chip" data-sub="equip" onclick="toggleSubtype(this)">Equip</span>
+          <span class="sub-chip" data-sub="ritual_spell" onclick="toggleSubtype(this)">Ritual Spell</span>
+          <span class="sub-chip" data-sub="normal_trap" onclick="toggleSubtype(this)">Normal Trap</span>
+          <span class="sub-chip" data-sub="continuous_trap" onclick="toggleSubtype(this)">Continuous Trap</span>
+          <span class="sub-chip" data-sub="counter" onclick="toggleSubtype(this)">Counter Trap</span>
+        </div>
+      </div>
+
+      <div class="filter-grid">
+        <label>Level / Rank / Link
+          <div class="range-pair">
+            <input id="filterLvMin" type="number" min="0" max="13" placeholder="Min" onchange="runCardSearch()">
+            <span>–</span>
+            <input id="filterLvMax" type="number" min="0" max="13" placeholder="Max" onchange="runCardSearch()">
+          </div>
+        </label>
+        <label>Pendulum Scale
+          <div class="range-pair">
+            <input id="filterScaleMin" type="number" min="0" max="13" placeholder="Min" onchange="runCardSearch()">
+            <span>–</span>
+            <input id="filterScaleMax" type="number" min="0" max="13" placeholder="Max" onchange="runCardSearch()">
+          </div>
+        </label>
+        <label>ATK
+          <div class="range-pair">
+            <input id="filterAtkMin" type="number" min="0" max="10000" step="100" placeholder="Min" onchange="runCardSearch()">
+            <span>–</span>
+            <input id="filterAtkMax" type="number" min="0" max="10000" step="100" placeholder="Max" onchange="runCardSearch()">
+          </div>
+        </label>
+        <label>DEF
+          <div class="range-pair">
+            <input id="filterDefMin" type="number" min="0" max="10000" step="100" placeholder="Min" onchange="runCardSearch()">
+            <span>–</span>
+            <input id="filterDefMax" type="number" min="0" max="10000" step="100" placeholder="Max" onchange="runCardSearch()">
+          </div>
+        </label>
+        <div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:4px">Link Arrows</div>
+          <div style="display:flex;align-items:center;gap:10px">
+            <div class="link-arrow-pad" id="linkArrowPad">
+              <button type="button" class="link-btn" data-bit="64" title="Top-Left" onclick="toggleLinkArrow(this)">↖</button>
+              <button type="button" class="link-btn" data-bit="128" title="Top" onclick="toggleLinkArrow(this)">↑</button>
+              <button type="button" class="link-btn" data-bit="256" title="Top-Right" onclick="toggleLinkArrow(this)">↗</button>
+              <button type="button" class="link-btn" data-bit="8" title="Left" onclick="toggleLinkArrow(this)">←</button>
+              <div class="link-center">L</div>
+              <button type="button" class="link-btn" data-bit="32" title="Right" onclick="toggleLinkArrow(this)">→</button>
+              <button type="button" class="link-btn" data-bit="1" title="Bottom-Left" onclick="toggleLinkArrow(this)">↙</button>
+              <button type="button" class="link-btn" data-bit="2" title="Bottom" onclick="toggleLinkArrow(this)">↓</button>
+              <button type="button" class="link-btn" data-bit="4" title="Bottom-Right" onclick="toggleLinkArrow(this)">↘</button>
+            </div>
+            <label class="inline" style="font-size:11px"><input id="filterLinkExact" type="checkbox" onchange="runCardSearch()"> Exact</label>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="searchResultsWrap" class="search-results-wrap hidden">
+      <table>
+        <thead>
+          <tr>
+            <th>Card / 日本語</th>
+            <th>Type &amp; Stats</th>
+            <th>Limit</th>
+            <th style="width:175px">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="searchResultsBody"></tbody>
+      </table>
     </div>
   </section>
 
@@ -338,10 +869,10 @@
     </div>
   </details>
 
-  <details id="cardsDrawer" class="drawer">
+  <details id="cardsDrawer" class="drawer" open>
     <summary>
-      <span>Card Role Breakdown</span>
-      <span id="cardsMeta" class="drawer-meta">Click to inspect cards</span>
+      <span>Current Deck &amp; Card Role Breakdown</span>
+      <span id="cardsMeta" class="drawer-meta">Click to inspect or edit cards</span>
     </summary>
     <div class="drawer-body">
       <table>
@@ -417,15 +948,45 @@
         <button id="btnUpdateMeta" class="secondary" onclick="runUpdateMeta()">Update Latest Banlists &amp; Meta Decklists</button>
         <span id="updateMetaStatus" style="font-size:12px; color:var(--muted)">Manual sync only (stays 100% offline unless clicked).</span>
       </div>
+      <div class="row" style="margin-top:10px; align-items:center">
+        <button id="btnSyncYugipedia" class="secondary" onclick="runSyncYugipedia()">Sync Japanese Card Names (Yugipedia API)</button>
+        <span id="yugipediaCacheStatus" style="font-size:12px; color:var(--muted)">0 Japanese cards cached locally (live Yugipedia fallback enabled).</span>
+      </div>
     </div>
   </details>
 </main>
+
+<!-- Yugipedia Card Info Modal -->
+<div id="cardInfoModal" class="modal-backdrop hidden" onclick="if(event.target===this) closeCardInfo()">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div>
+        <div id="modalTitle" style="font-size:17px;font-weight:700">Loading...</div>
+        <div id="modalSubtitle" style="font-size:13px;color:var(--muted);margin-top:2px"></div>
+      </div>
+      <div style="display:flex;gap:6px">
+        <button id="btnModalRefresh" class="secondary mini-btn" onclick="refreshCurrentCardInfo()">Refresh Yugipedia</button>
+        <button class="secondary mini-btn" onclick="closeCardInfo()">Close</button>
+      </div>
+    </div>
+    <div id="modalBody"></div>
+  </div>
+</div>
 
 <script>
 const $ = id => document.getElementById(id);
 const pct = v => (v * 100).toFixed(1) + '%';
 const escHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 let currentDeckName = 'deck';
+let currentJPNames = {};
+let searchDebounceTimer = null;
+let modalCardCode = 0;
+let modalCardName = '';
+let allMetaDeckTypes = [];
+let allSplashEngines = [];
+let comboArchetypes = [];
+let activeSubtypes = new Set();
+let activeLinkMarkers = 0;
 
 function syncSettingsMeta() {
   const sz = $('targetSize').value || '40';
@@ -454,15 +1015,17 @@ async function loadMeta(fmt) {
     const rel = bl.released_count ? ` · ${bl.released_count.toLocaleString()} Released Cards` : '';
     $('banlistInfo').textContent = `Active Banlist: ${bl.name} (${bl.forbidden} Forbidden · ${bl.limited} Limited · ${bl.semi_limited} Semi-Limited${rel}) · Ref: ${data.source || 'yugiohmeta.com & masterduelmeta.com'} (${data.generated_at || 'offline'})`;
   }
+  const ypCount = data.yugipedia_cached || 0;
+  if ($('yugipediaCacheStatus')) {
+    $('yugipediaCacheStatus').textContent = ypCount > 0
+      ? `${ypCount.toLocaleString()} Japanese cards cached locally for offline search${data.yugipedia_updated_at ? ' (updated ' + data.yugipedia_updated_at.slice(0, 10) + ')' : ''}.`
+      : '0 Japanese cards cached locally (live Yugipedia API fallback enabled; click to sync all for offline JP search).';
+  }
 
   const curFmt = sel.value;
   const dts = data.deck_types || [];
-  $('deckTypeList').innerHTML = dts.map(d => {
-    const info = curFmt === 'md'
-      ? (d.md_power > 0 ? `MD Pwr ${d.md_power} | ${d.md_tops} tops` : `MD ${d.md_tops} tops`)
-      : `TCG: ${d.tcg_tops} | OCG: ${d.ocg_tops} | MD: ${d.md_tops}`;
-    return `<option value="${escHtml(d.name)}">${escHtml(d.name)} (${info})</option>`;
-  }).join('');
+  allMetaDeckTypes = dts;
+  allSplashEngines = data.splash_engines || [];
 
   const top10 = dts.slice(0, 10);
   $('topChips').innerHTML = top10.map(d => {
@@ -476,20 +1039,191 @@ async function loadMeta(fmt) {
     } else {
       badge = `${d.tcg_tops + d.ocg_tops + d.md_tops}`;
     }
-    return `<span class="chip" data-name="${escHtml(d.name)}" onclick="pickDeckType(this.dataset.name)">${escHtml(d.name)} <small>(${badge})</small></span>`;
+    return `<span class="chip" data-name="${escHtml(d.name)}" onclick="onTopChipClick(event, this.dataset.name)">${escHtml(d.name)} <small>(${badge})</small></span>`;
   }).join('');
+
+  $('engineChips').innerHTML = allSplashEngines.slice(0, 12).map(name =>
+    `<span class="chip" data-name="${escHtml(name)}" onclick="addArchetypeToCombo(this.dataset.name)">+ ${escHtml(name)}</span>`
+  ).join('');
+
+  renderArchDropdown(false);
+  renderComboBar();
   syncDeckTypeChips();
 }
 
+function renderArchDropdown(showAll) {
+  const dd = $('archDropdown');
+  if (!dd) return;
+  const curFmt = $('format').value;
+  const raw = showAll ? '' : $('deckTypeInput').value.trim().toLowerCase();
+  const filteredMeta = allMetaDeckTypes.filter(d => !raw || d.name.toLowerCase().includes(raw));
+  const metaNames = new Set(allMetaDeckTypes.map(d => d.name.toLowerCase()));
+  const filteredEngines = allSplashEngines.filter(e => (!raw || e.toLowerCase().includes(raw)) && !metaNames.has(e.toLowerCase()));
+
+  let html = '';
+  if (filteredMeta.length > 0) {
+    html += `<div class="arch-group-hdr">Meta Deck-Types (${filteredMeta.length})</div>`;
+    html += filteredMeta.map(d => {
+      const info = curFmt === 'md'
+        ? (d.md_power > 0 ? `MD Pwr ${d.md_power} · ${d.md_tops} tops` : `MD ${d.md_tops} tops`)
+        : `TCG ${d.tcg_tops} · OCG ${d.ocg_tops} · MD ${d.md_tops}`;
+      return `<div class="arch-opt" data-name="${escHtml(d.name)}" onmousedown="event.preventDefault(); selectArchOption(this.dataset.name)">
+        <div><span>${escHtml(d.name)}</span><span class="arch-opt-meta">${escHtml(info)}</span></div>
+        <button type="button" class="secondary mini-btn" data-name="${escHtml(d.name)}" onmousedown="event.preventDefault(); event.stopPropagation(); addArchetypeToCombo(this.dataset.name)">+ Combo</button>
+      </div>`;
+    }).join('');
+  }
+  if (filteredEngines.length > 0) {
+    html += `<div class="arch-group-hdr">Splashable Engines (${filteredEngines.length})</div>`;
+    html += filteredEngines.map(name =>
+      `<div class="arch-opt" data-name="${escHtml(name)}" onmousedown="event.preventDefault(); selectArchOption(this.dataset.name)">
+        <div><span>${escHtml(name)}</span><span class="arch-opt-meta">Engine</span></div>
+        <button type="button" class="secondary mini-btn" data-name="${escHtml(name)}" onmousedown="event.preventDefault(); event.stopPropagation(); addArchetypeToCombo(this.dataset.name)">+ Combo</button>
+      </div>`
+    ).join('');
+  }
+  if (!html) {
+    html = `<div style="padding:10px;font-size:12px;color:var(--muted)">No preset match for "${escHtml($('deckTypeInput').value.trim())}" — you can still Auto-Build or click "+ Add Engine" for any custom archetype!</div>`;
+  }
+  dd.innerHTML = html;
+}
+
+function openArchDropdown(showAll) {
+  renderArchDropdown(!!showAll);
+  $('archDropdown').classList.remove('hidden');
+}
+
+function closeArchDropdown() {
+  $('archDropdown').classList.add('hidden');
+}
+
+function toggleArchDropdown() {
+  const dd = $('archDropdown');
+  if (dd.classList.contains('hidden')) {
+    openArchDropdown(true);
+    $('deckTypeInput').focus();
+  } else {
+    closeArchDropdown();
+  }
+}
+
+function clearArchInput() {
+  $('deckTypeInput').value = '';
+  syncDeckTypeChips();
+  openArchDropdown(true);
+  $('deckTypeInput').focus();
+}
+
+function onArchInput() {
+  syncDeckTypeChips();
+  openArchDropdown(false);
+}
+
+function selectArchOption(name) {
+  $('deckTypeInput').value = name;
+  closeArchDropdown();
+  syncDeckTypeChips();
+}
+
+function onTopChipClick(ev, name) {
+  if (ev && ev.shiftKey) {
+    addArchetypeToCombo(name);
+  } else {
+    pickDeckType(name);
+  }
+}
+
+function addCurrentToCombo() {
+  const val = $('deckTypeInput').value.trim();
+  if (!val) {
+    openArchDropdown(true);
+    return;
+  }
+  for (const part of val.split('+')) {
+    const p = part.trim();
+    if (p) addArchetypeToCombo(p);
+  }
+  $('deckTypeInput').value = '';
+  closeArchDropdown();
+}
+
+function addArchetypeToCombo(name) {
+  name = String(name || '').trim();
+  if (!name) return;
+  // If user already had a single archetype typed in the box and clicks "+ Engine", include that primary archetype first!
+  const typed = $('deckTypeInput').value.trim();
+  if (comboArchetypes.length === 0 && typed && typed.toLowerCase() !== name.toLowerCase()) {
+    for (const part of typed.split('+')) {
+      const p = part.trim();
+      if (p && !comboArchetypes.some(x => x.toLowerCase() === p.toLowerCase())) {
+        comboArchetypes.push(p);
+      }
+    }
+    $('deckTypeInput').value = '';
+  }
+  if (!comboArchetypes.some(x => x.toLowerCase() === name.toLowerCase())) {
+    comboArchetypes.push(name);
+  }
+  renderComboBar();
+  syncDeckTypeChips();
+}
+
+function removeArchetypeFromCombo(idx) {
+  comboArchetypes.splice(idx, 1);
+  renderComboBar();
+  syncDeckTypeChips();
+}
+
+function clearComboArchetypes() {
+  comboArchetypes = [];
+  renderComboBar();
+  syncDeckTypeChips();
+}
+
+function renderComboBar() {
+  const bar = $('comboBar');
+  const btn = $('btnAutoBuild');
+  if (comboArchetypes.length === 0) {
+    bar.classList.add('hidden');
+    if (btn) btn.textContent = 'Auto-Build Deck';
+    return;
+  }
+  bar.classList.remove('hidden');
+  bar.innerHTML = `<span style="color:var(--muted);font-weight:600">Deck Combo:</span> ` +
+    comboArchetypes.map((name, idx) =>
+      `${idx > 0 ? '<span style="color:var(--muted);font-weight:700">+</span>' : ''}<span class="combo-pill">${escHtml(name)} <button type="button" onclick="removeArchetypeFromCombo(${idx})" title="Remove">×</button></span>`
+    ).join('') +
+    ` <button type="button" class="secondary mini-btn" style="margin-left:auto" onclick="clearComboArchetypes()">Clear Combo</button>`;
+  if (btn) {
+    btn.textContent = comboArchetypes.length >= 2
+      ? `Auto-Build Combo (${comboArchetypes.length})`
+      : 'Auto-Build Deck';
+  }
+}
+
+document.addEventListener('click', ev => {
+  const wrap = $('archPickerWrap');
+  if (wrap && !wrap.contains(ev.target)) {
+    closeArchDropdown();
+  }
+});
+
 function syncDeckTypeChips() {
   const cur = $('deckTypeInput').value.trim().toLowerCase();
+  const comboSet = new Set(comboArchetypes.map(x => x.toLowerCase()));
   document.querySelectorAll('#topChips .chip').forEach(el => {
-    el.classList.toggle('active', (el.dataset.name || '').toLowerCase() === cur);
+    const nm = (el.dataset.name || '').toLowerCase();
+    el.classList.toggle('active', nm === cur || comboSet.has(nm));
+  });
+  document.querySelectorAll('#engineChips .chip').forEach(el => {
+    const nm = (el.dataset.name || '').toLowerCase();
+    el.classList.toggle('active', comboSet.has(nm));
   });
 }
 
 function pickDeckType(name) {
   $('deckTypeInput').value = name;
+  closeArchDropdown();
   syncDeckTypeChips();
 }
 
@@ -511,10 +1245,478 @@ async function loadDefault() {
 }
 
 function setBusy(busy, msg) {
-  ['btnAnalyze', 'btnOpt', 'btnAutoBuild', 'btnRepair', 'btnUpdateMeta'].forEach(id => {
+  ['btnAnalyze', 'btnOpt', 'btnAutoBuild', 'btnAutoBuildSeed', 'btnRepair', 'btnUpdateMeta', 'btnSyncYugipedia'].forEach(id => {
     if ($(id)) $(id).disabled = busy;
   });
   $('status').textContent = msg || '';
+}
+
+function parseYDKText(raw) {
+  const deck = { main: [], extra: [], side: [] };
+  let sec = 'main';
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    const s = line.trim();
+    if (!s) continue;
+    if (s === '#main') { sec = 'main'; continue; }
+    if (s === '#extra') { sec = 'extra'; continue; }
+    if (s === '!side') { sec = 'side'; continue; }
+    if (s.startsWith('#') || s.startsWith('!')) continue;
+    const code = parseInt(s, 10);
+    if (!isNaN(code) && code > 0) deck[sec].push(code);
+  }
+  return deck;
+}
+
+function formatYDKText(deck) {
+  return [
+    '#created by edopbot',
+    '#main',
+    ...deck.main.map(String),
+    '#extra',
+    ...deck.extra.map(String),
+    '!side',
+    ...deck.side.map(String),
+    ''
+  ].join('\n');
+}
+
+function newEmptyDeck() {
+  $('ydk').value = formatYDKText({ main: [], extra: [], side: [] });
+  currentDeckName = 'custom_deck';
+  $('cardsDrawer').open = true;
+  runQuickAnalyze('Started empty deck — search and add cards below, then click "Auto-Build from Added Cards".');
+}
+
+function adjustCardInDeck(code, section, delta) {
+  const secKey = String(section || 'Main').toLowerCase();
+  const key = (secKey === 'extra' || secKey === 'side') ? secKey : 'main';
+  const deck = parseYDKText($('ydk').value);
+  if (delta > 0) {
+    const totalSame = deck.main.filter(c => c === code).length +
+      deck.extra.filter(c => c === code).length +
+      deck.side.filter(c => c === code).length;
+    if (totalSame >= 3) {
+      $('status').textContent = `Already at 3 copies of ${code}.`;
+      return;
+    }
+    if (key === 'extra' && deck.extra.length >= 15) {
+      $('status').textContent = 'Extra Deck is full (15 cards max).';
+      return;
+    }
+    if (key === 'side' && deck.side.length >= 15) {
+      $('status').textContent = 'Side Deck is full (15 cards max).';
+      return;
+    }
+    if (key === 'main' && deck.main.length >= 60) {
+      $('status').textContent = 'Main Deck is full (60 cards max).';
+      return;
+    }
+    deck[key].push(code);
+  } else if (delta < 0) {
+    const idx = deck[key].lastIndexOf(code);
+    if (idx >= 0) deck[key].splice(idx, 1);
+  }
+  $('ydk').value = formatYDKText(deck);
+  $('cardsDrawer').open = true;
+  runQuickAnalyze();
+}
+
+function removeCardFromDeck(code, section) {
+  const secKey = String(section || 'Main').toLowerCase();
+  const key = (secKey === 'extra' || secKey === 'side') ? secKey : 'main';
+  const deck = parseYDKText($('ydk').value);
+  deck[key] = deck[key].filter(c => c !== code);
+  $('ydk').value = formatYDKText(deck);
+  runQuickAnalyze();
+}
+
+async function runQuickAnalyze(customMsg) {
+  try {
+    const res = await fetch('/api/analyze', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        ydk: $('ydk').value,
+        format: $('format').value,
+        sim_hands: 0,
+        seed: parseInt($('seed').value || '42', 10)
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    if (data.jp_names) Object.assign(currentJPNames, data.jp_names);
+    renderReport(data.report, null);
+    renderBanlistStatus(data.banlist, data.validation_issues, null);
+    renderDiffs(null);
+    if (customMsg) $('status').textContent = customMsg;
+    else $('status').textContent = `Updated deck (${data.report.main_size}M / ${data.report.extra_size}E / ${data.report.side_size}S).`;
+  } catch (e) {
+    $('status').textContent = 'Error: ' + e.message;
+  }
+}
+
+function toggleAdvFilters() {
+  const box = $('advFilterBox');
+  box.classList.toggle('hidden');
+  updateAdvFilterBtn();
+}
+
+function toggleSubtype(el) {
+  const sub = el.dataset.sub;
+  if (!sub) return;
+  if (activeSubtypes.has(sub)) {
+    activeSubtypes.delete(sub);
+    el.classList.remove('active');
+  } else {
+    activeSubtypes.add(sub);
+    el.classList.add('active');
+  }
+  updateAdvFilterBtn();
+  runCardSearch();
+}
+
+function toggleLinkArrow(btn) {
+  const bit = parseInt(btn.dataset.bit || '0', 10);
+  if (!bit) return;
+  if ((activeLinkMarkers & bit) !== 0) {
+    activeLinkMarkers &= ~bit;
+    btn.classList.remove('active');
+  } else {
+    activeLinkMarkers |= bit;
+    btn.classList.add('active');
+  }
+  updateAdvFilterBtn();
+  runCardSearch();
+}
+
+function parseOptIntInput(id) {
+  const el = $(id);
+  if (!el) return null;
+  const s = el.value.trim();
+  if (s === '') return null;
+  const v = parseInt(s, 10);
+  return isNaN(v) ? null : v;
+}
+
+function countActiveAdvFilters() {
+  let n = activeSubtypes.size;
+  if (parseOptIntInput('filterLvMin') !== null || parseOptIntInput('filterLvMax') !== null) n++;
+  if (parseOptIntInput('filterScaleMin') !== null || parseOptIntInput('filterScaleMax') !== null) n++;
+  if (parseOptIntInput('filterAtkMin') !== null || parseOptIntInput('filterAtkMax') !== null) n++;
+  if (parseOptIntInput('filterDefMin') !== null || parseOptIntInput('filterDefMax') !== null) n++;
+  if (activeLinkMarkers !== 0) n++;
+  return n;
+}
+
+function updateAdvFilterBtn() {
+  const btn = $('btnToggleAdvFilters');
+  if (!btn) return;
+  const cnt = countActiveAdvFilters();
+  const open = !$('advFilterBox').classList.contains('hidden');
+  const arrow = open ? '▴' : '▾';
+  btn.textContent = cnt > 0
+    ? `More Filters (${cnt} active ${arrow})`
+    : `More Filters (Types / Lv / Scale / ATK / Link ${arrow})`;
+}
+
+function hasAnySearchFilter() {
+  return $('searchCardKind').value !== '' ||
+    $('searchAttribute').value !== '' ||
+    $('searchRace').value !== '' ||
+    $('searchOnlyLegal').checked ||
+    countActiveAdvFilters() > 0;
+}
+
+function resetSearchFilters() {
+  $('searchCardKind').value = '';
+  $('searchAttribute').value = '';
+  $('searchRace').value = '';
+  $('searchOnlyLegal').checked = false;
+  ['filterLvMin', 'filterLvMax', 'filterScaleMin', 'filterScaleMax', 'filterAtkMin', 'filterAtkMax', 'filterDefMin', 'filterDefMax'].forEach(id => {
+    if ($(id)) $(id).value = '';
+  });
+  $('filterLinkExact').checked = false;
+  activeSubtypes.clear();
+  activeLinkMarkers = 0;
+  document.querySelectorAll('#subtypeChips .sub-chip').forEach(el => el.classList.remove('active'));
+  document.querySelectorAll('#linkArrowPad .link-btn').forEach(el => el.classList.remove('active'));
+  updateAdvFilterBtn();
+  if ($('cardSearchInput').value.trim()) {
+    runCardSearch();
+  } else {
+    $('searchResultsWrap').classList.add('hidden');
+    $('searchMeta').textContent = 'Type English name, 日本語 (Kanji/Kana), Romaji, card text, passcode, or choose filters';
+  }
+}
+
+function scheduleCardSearch() {
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+  const q = $('cardSearchInput').value.trim();
+  if (!q && !hasAnySearchFilter()) {
+    $('searchResultsWrap').classList.add('hidden');
+    $('searchMeta').textContent = 'Type English name, 日本語 (Kanji/Kana), Romaji, card text, passcode, or choose filters';
+    return;
+  }
+  searchDebounceTimer = setTimeout(() => runCardSearch(), 280);
+}
+
+async function runCardSearch() {
+  if (searchDebounceTimer) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null; }
+  const q = $('cardSearchInput').value.trim();
+  const mode = $('cardSearchMode').value;
+  const cardKind = $('searchCardKind').value;
+  const attr = $('searchAttribute').value;
+  const race = $('searchRace').value;
+  const onlyLegal = $('searchOnlyLegal').checked;
+  const useYP = $('searchUseYugipedia').checked;
+  updateAdvFilterBtn();
+
+  $('searchMeta').textContent = 'Searching...';
+  try {
+    const res = await fetch('/api/cards/search', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        query: q,
+        mode: mode,
+        card_kind: cardKind,
+        card_subtypes: Array.from(activeSubtypes),
+        attribute: attr,
+        race: race,
+        level_min: parseOptIntInput('filterLvMin'),
+        level_max: parseOptIntInput('filterLvMax'),
+        scale_min: parseOptIntInput('filterScaleMin'),
+        scale_max: parseOptIntInput('filterScaleMax'),
+        atk_min: parseOptIntInput('filterAtkMin'),
+        atk_max: parseOptIntInput('filterAtkMax'),
+        def_min: parseOptIntInput('filterDefMin'),
+        def_max: parseOptIntInput('filterDefMax'),
+        link_markers: activeLinkMarkers,
+        link_marker_exact: $('filterLinkExact').checked,
+        format: $('format').value,
+        only_legal: onlyLegal,
+        use_yugipedia: useYP,
+        limit: 50
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    const items = data.results || [];
+    for (const it of items) {
+      if (it.japanese_name) currentJPNames[it.code] = it.japanese_name;
+    }
+    const ypNote = data.yugipedia_queried
+      ? (data.yugipedia_error ? ` · Yugipedia err: ${data.yugipedia_error}` : ` · Yugipedia API (+${data.yugipedia_added || 0})`)
+      : '';
+    $('searchMeta').textContent = `${data.total_matches || 0} match${data.total_matches === 1 ? '' : 'es'} (showing ${items.length})${ypNote}`;
+    $('searchResultsWrap').classList.remove('hidden');
+
+    if (items.length === 0) {
+      $('searchResultsBody').innerHTML = `<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:14px">No matching cards found.${!useYP ? ' Try enabling "Use Yugipedia API" for Japanese names.' : ''}</td></tr>`;
+      return;
+    }
+
+    $('searchResultsBody').innerHTML = items.map(c => {
+      const capCls = c.max_copies >= 3 ? 'cap-3' : (c.max_copies === 2 ? 'cap-2' : (c.max_copies === 1 ? 'cap-1' : 'cap-0'));
+      const capTxt = c.max_copies === 0 ? 'BAN' : `${c.max_copies}x`;
+      const jpLine = c.japanese_name
+        ? `<div class="jp-sub">${escHtml(c.japanese_name)}${c.japanese_kana ? ` <span style="color:var(--muted)">(${escHtml(c.japanese_kana)})</span>` : ''}</div>`
+        : '';
+      const stats = [];
+      if (c.type_label) stats.push(c.type_label);
+      if (c.attribute || c.race) stats.push([c.attribute, c.race].filter(Boolean).join(' / '));
+      if (c.is_pendulum) stats.push(`Scale ${c.pendulum_scale}`);
+      if (c.link_arrows) stats.push(c.link_arrows);
+      if (c.type_label && c.type_label.includes('Monster')) {
+        const atkTxt = c.atk < 0 ? '?' : c.atk;
+        const defTxt = c.type_label.startsWith('Link-') ? '-' : (c.def < 0 ? '?' : c.def);
+        stats.push(`${atkTxt}/${defTxt}`);
+      }
+      const addTarget = c.section === 'Extra' ? 'Extra' : 'Main';
+      const snip = c.desc ? `<div class="desc-snip">${escHtml(c.desc)}</div>` : '';
+      return `<tr>
+        <td>
+          <button class="card-title-btn" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">${escHtml(c.name || c.code)}</button>
+          <span style="color:var(--muted);font-size:11px"> (${c.code})</span>
+          ${jpLine}
+          ${snip}
+        </td>
+        <td style="font-size:12px">
+          <div>${escHtml(stats.join(' · '))}</div>
+          <div>${(c.roles || []).map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</div>
+        </td>
+        <td><span class="cap-pill ${capCls}">${capTxt}</span></td>
+        <td style="white-space:nowrap">
+          <button class="mini-btn" onclick="adjustCardInDeck(${c.code}, '${addTarget}', 1)">+ ${addTarget}</button>
+          <button class="mini-btn secondary" onclick="adjustCardInDeck(${c.code}, 'Side', 1)">+ Side</button>
+          <button class="mini-btn secondary" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">Info</button>
+        </td>
+      </tr>`;
+    }).join('');
+  } catch (e) {
+    $('searchMeta').textContent = 'Search error: ' + e.message;
+  }
+}
+
+async function openCardInfo(code, name, refresh) {
+  modalCardCode = code || 0;
+  modalCardName = name || '';
+  $('cardInfoModal').classList.remove('hidden');
+  $('modalTitle').textContent = name || ('Card #' + code);
+  $('modalSubtitle').textContent = 'Fetching Yugipedia API & local index info...';
+  $('modalBody').innerHTML = '<div style="color:var(--muted);padding:12px 0">Loading card details from Yugipedia...</div>';
+  try {
+    const qs = new URLSearchParams();
+    if (code) qs.set('code', String(code));
+    if (name) qs.set('name', name);
+    qs.set('format', $('format').value);
+    if (refresh) qs.set('refresh', '1');
+    const res = await fetch('/api/cards/yugipedia?' + qs.toString());
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+
+    const loc = data.local || {};
+    const yp = data.yugipedia || {};
+    if (yp.code && yp.japanese_name) currentJPNames[yp.code] = yp.japanese_name;
+
+    const title = loc.name || yp.english_name || name || ('Card #' + code);
+    const subParts = [];
+    if (yp.japanese_name) subParts.push(yp.japanese_name);
+    if (yp.japanese_kana) subParts.push(yp.japanese_kana);
+    if (yp.romaji_name) subParts.push(yp.romaji_name);
+    if (code || yp.code) subParts.push(`Passcode: ${code || yp.code}`);
+    $('modalTitle').textContent = title;
+    $('modalSubtitle').textContent = subParts.join(' · ') || 'Local card details';
+
+    const artHtml = yp.image_url
+      ? `<img class="modal-art" src="${escHtml(yp.image_url)}" alt="${escHtml(title)}">`
+      : `<div class="modal-art" style="height:240px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;text-align:center;padding:12px">No artwork loaded</div>`;
+
+    const metaLines = [];
+    if (loc.type_label) metaLines.push(`<strong>Type:</strong> ${escHtml(loc.type_label)}`);
+    if (loc.attribute || loc.race) metaLines.push(`<strong>Attr/Race:</strong> ${escHtml([loc.attribute, loc.race].filter(Boolean).join(' / '))}`);
+    if (loc.type_label && loc.type_label.includes('Monster')) {
+      const atkTxt = loc.atk < 0 ? '?' : loc.atk;
+      const defTxt = loc.type_label.startsWith('Link-') ? '-' : (loc.def < 0 ? '?' : loc.def);
+      metaLines.push(`<strong>ATK / DEF:</strong> ${atkTxt} / ${defTxt}`);
+    }
+    if (yp.tcg_status || yp.ocg_status || yp.md_status) {
+      metaLines.push(`<strong>Status:</strong> TCG ${escHtml(yp.tcg_status || '-')} · OCG ${escHtml(yp.ocg_status || '-')} · MD ${escHtml(yp.md_status || '-')}`);
+    }
+    if (yp.tcg_debut_date || yp.ocg_debut_date) {
+      metaLines.push(`<strong>Debut:</strong> OCG ${escHtml(yp.ocg_debut_date || '-')} · TCG ${escHtml(yp.tcg_debut_date || '-')}`);
+    }
+    if ((yp.archetypes || []).length > 0) {
+      metaLines.push(`<strong>Archetypes / Series:</strong> ${escHtml(yp.archetypes.join(', '))}`);
+    }
+    if ((yp.supports_archetypes || []).length > 0) {
+      metaLines.push(`<strong>Supports Archetypes:</strong> ${escHtml(yp.supports_archetypes.join(', '))}`);
+    }
+    if ((yp.supports || []).length > 0) {
+      metaLines.push(`<strong>Supports:</strong> ${escHtml(yp.supports.slice(0, 12).join(', '))}`);
+    }
+
+    const enLore = yp.lore || loc.desc || '';
+    const jpLore = yp.japanese_lore || '';
+    const addTarget = (loc.section === 'Extra') ? 'Extra' : 'Main';
+    const cardCode = loc.code || yp.code || code;
+
+    let errBanner = '';
+    if (data.yugipedia_error) {
+      errBanner = `<div class="warn" style="font-size:12px;margin-bottom:8px">Yugipedia API note: ${escHtml(data.yugipedia_error)}</div>`;
+    }
+
+    $('modalBody').innerHTML = `${errBanner}
+      <div class="modal-grid">
+        <div>
+          ${artHtml}
+          ${cardCode ? `<div style="display:flex;gap:6px;margin-top:8px">
+            <button class="mini-btn" style="flex:1" onclick="adjustCardInDeck(${cardCode}, '${addTarget}', 1)">+ ${addTarget}</button>
+            <button class="mini-btn secondary" style="flex:1" onclick="adjustCardInDeck(${cardCode}, 'Side', 1)">+ Side</button>
+          </div>` : ''}
+        </div>
+        <div>
+          <div style="font-size:12.5px;display:flex;flex-direction:column;gap:4px">${metaLines.map(x => `<div>${x}</div>`).join('')}</div>
+          ${(loc.roles || []).length > 0 ? `<div style="margin-top:6px">${loc.roles.map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</div>` : ''}
+          ${enLore ? `<div style="margin-top:10px;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase">English Card Text</div><div class="lore-box">${escHtml(enLore)}</div>` : ''}
+          ${jpLore ? `<div style="margin-top:10px;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase">Japanese Card Text (日本語テキスト)</div><div class="lore-box">${escHtml(jpLore)}</div>` : ''}
+          <div class="modal-links" style="margin-top:12px">
+            ${yp.url ? `<a href="${escHtml(yp.url)}" target="_blank" rel="noopener">Open on Yugipedia ↗</a>` : ''}
+            ${yp.konami_db_url ? `<a href="${escHtml(yp.konami_db_url)}" target="_blank" rel="noopener">Official Konami DB ↗</a>` : ''}
+            ${data.from_cache ? `<span style="font-size:11px;color:var(--muted)">(cached locally)</span>` : ''}
+          </div>
+        </div>
+      </div>`;
+  } catch (e) {
+    $('modalBody').innerHTML = `<div class="bad">Failed to load card info: ${escHtml(e.message)}</div>`;
+  }
+}
+
+function refreshCurrentCardInfo() {
+  if (modalCardCode || modalCardName) {
+    openCardInfo(modalCardCode, modalCardName, true);
+  }
+}
+
+function closeCardInfo() {
+  $('cardInfoModal').classList.add('hidden');
+}
+
+async function runSyncYugipedia() {
+  setBusy(true, 'Syncing Japanese card names from Yugipedia API (~15-30s)...');
+  $('yugipediaCacheStatus').textContent = 'Downloading all TCG/OCG Japanese names from Yugipedia SMW API...';
+  try {
+    const res = await fetch('/api/sync-yugipedia', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    const msg = `Synced ${data.synced_count.toLocaleString()} Japanese names (${data.cached_total.toLocaleString()} total cached) in ${data.elapsed}.`;
+    $('yugipediaCacheStatus').textContent = msg;
+    setBusy(false, msg);
+  } catch (e) {
+    $('yugipediaCacheStatus').textContent = 'Yugipedia sync failed: ' + e.message;
+    setBusy(false, 'Yugipedia sync failed: ' + e.message);
+  }
+}
+
+async function runAutoBuildFromCards() {
+  const fmt = $('format').value;
+  const parsed = parseYDKText($('ydk').value);
+  const seedTotal = parsed.main.length + parsed.extra.length + parsed.side.length;
+  if (seedTotal === 0) {
+    $('status').textContent = 'Add at least 1 card using Card Search above before clicking "Auto-Build from Added Cards".';
+    return;
+  }
+  setBusy(true, `Auto-building deck around ${seedTotal} manually added card(s) (${fmt.toUpperCase()})...`);
+  try {
+    const res = await fetch('/api/autobuild-from-cards', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        ydk: $('ydk').value,
+        format: fmt,
+        target_main_size: parseInt($('targetSize').value || '40', 10),
+        target_side_size: fmt === 'md' ? 0 : 15,
+        preserve_seeds: $('preserveSeeds').checked,
+        optimize: $('autoOpt').checked,
+        generations: parseInt($('gens').value || '35', 10),
+        sim_hands: parseInt($('simHands').value || '0', 10),
+        opp_ht_rate: parseFloat($('oppHtRate').value || '0'),
+        seed: parseInt($('seed').value || '42', 10)
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    if (data.jp_names) Object.assign(currentJPNames, data.jp_names);
+    const r = data.result;
+    $('ydk').value = r.ydk;
+    currentDeckName = (r.deck && r.deck.name) ? r.deck.name : 'seed_autobuild';
+    renderReport(r.report, r.sim);
+    renderBanlistStatus(r.banlist, r.validation_issues, r.banlist_adjustments);
+    renderDiffs(r.opt_result, data.elapsed);
+    setBusy(false, `Auto-built ${r.deck_type_name} (${data.elapsed}).`);
+  } catch (e) {
+    setBusy(false, 'Error: ' + e.message);
+  }
 }
 
 async function runUpdateMeta() {
@@ -597,10 +1799,28 @@ function renderReport(rep, sim) {
 
   $('ydkMeta').textContent = `${rep.main_size} Main / ${rep.extra_size} Extra / ${rep.side_size} Side`;
   const cards = rep.cards || [];
-  $('cardsMeta').textContent = `${cards.length} unique cards`;
-  $('cardsBody').innerHTML = cards.map(c =>
-    `<tr><td>${c.copies}x</td><td>${escHtml(c.name || c.code)} <span style="color:var(--muted)">(${c.code})</span></td><td>${escHtml(c.section)}</td><td>${(c.roles || []).map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</td><td>${c.synergy_hits}</td></tr>`
-  ).join('');
+  $('cardsMeta').textContent = `${cards.length} unique cards (${rep.main_size}M / ${rep.extra_size}E / ${rep.side_size}S)`;
+  $('cardsBody').innerHTML = cards.map(c => {
+    const jp = currentJPNames[c.code] ? ` <span class="jp-sub">${escHtml(currentJPNames[c.code])}</span>` : '';
+    const secEsc = escHtml(c.section || 'Main');
+    return `<tr>
+      <td>
+        <span class="qty-ctrl">
+          <button title="Remove 1 copy" onclick="adjustCardInDeck(${c.code}, '${secEsc}', -1)">−</button>
+          <strong style="min-width:22px;text-align:center">${c.copies}x</strong>
+          <button title="Add 1 copy" onclick="adjustCardInDeck(${c.code}, '${secEsc}', 1)">+</button>
+          <button class="del-btn" title="Remove all copies" onclick="removeCardFromDeck(${c.code}, '${secEsc}')">×</button>
+        </span>
+      </td>
+      <td>
+        <button class="card-title-btn" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">${escHtml(c.name || c.code)}</button>${jp}
+        <span style="color:var(--muted);font-size:11px"> (${c.code})</span>
+      </td>
+      <td>${secEsc}</td>
+      <td>${(c.roles || []).map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</td>
+      <td>${c.synergy_hits}</td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:12px">Deck is empty. Use Card Search above to add cards!</td></tr>';
 
   // Detailed odds + Turn-1 sim inside collapsible drawer
   $('oddsMeta').textContent = sim
@@ -743,13 +1963,24 @@ function renderDiffs(optRes, elapsed) {
 async function runAutoBuild() {
   const deckType = $('deckTypeInput').value.trim();
   const fmt = $('format').value;
-  setBusy(true, `Auto-building "${deckType || 'Top Meta'}" (${fmt.toUpperCase()})...`);
+  let archetypes = comboArchetypes.slice();
+  if (archetypes.length > 0 && deckType) {
+    for (const part of deckType.split('+')) {
+      const p = part.trim();
+      if (p && !archetypes.some(x => x.toLowerCase() === p.toLowerCase())) {
+        archetypes.push(p);
+      }
+    }
+  }
+  const label = archetypes.length >= 2 ? archetypes.join(' + ') : (archetypes[0] || deckType || 'Top Meta');
+  setBusy(true, `Auto-building "${label}" (${fmt.toUpperCase()})...`);
   try {
     const res = await fetch('/api/autobuild', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
-        deck_type: deckType,
+        deck_type: archetypes.length >= 2 ? '' : (archetypes[0] || deckType),
+        archetypes: archetypes.length >= 2 ? archetypes : [],
         format: fmt,
         target_main_size: parseInt($('targetSize').value || '40', 10),
         target_side_size: fmt === 'md' ? 0 : 15,
@@ -762,6 +1993,7 @@ async function runAutoBuild() {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || res.statusText);
+    if (data.jp_names) Object.assign(currentJPNames, data.jp_names);
     const r = data.result;
     $('ydk').value = r.ydk;
     currentDeckName = (r.deck && r.deck.name) ? r.deck.name : 'autobuild';
@@ -785,6 +2017,7 @@ async function runRepair() {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || res.statusText);
+    if (data.jp_names) Object.assign(currentJPNames, data.jp_names);
     $('ydk').value = data.ydk;
     renderReport(data.report, null);
     renderBanlistStatus(data.banlist, data.validation_issues, data.notes);
@@ -811,6 +2044,7 @@ async function runAnalyze() {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || res.statusText);
+    if (data.jp_names) Object.assign(currentJPNames, data.jp_names);
     renderReport(data.report, data.sim);
     renderBanlistStatus(data.banlist, data.validation_issues, null);
     renderDiffs(null);
@@ -839,6 +2073,7 @@ async function runOptimize() {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || res.statusText);
+    if (data.jp_names) Object.assign(currentJPNames, data.jp_names);
     $('ydk').value = data.optimized_ydk;
     renderReport(data.result.after_report, data.result.after_sim);
     renderBanlistStatus(data.banlist, data.validation_issues, null);

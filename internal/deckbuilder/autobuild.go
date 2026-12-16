@@ -14,8 +14,11 @@ import (
 
 // AutoBuildConfig controls offline auto-deck construction.
 type AutoBuildConfig struct {
-	DeckType        string   // Catalog ID/name (e.g. "Elfnote", "Sky Striker") or any custom archetype keyword
-	Format          string   // "tcg", "ocg", or "none"
+	DeckType        string   // Catalog ID/name (e.g. "Elfnote", "Sky Striker"), "A + B" combo, or any custom archetype keyword
+	Archetypes      []string // Optional 2+ archetypes/engines to combine (e.g. ["Blue-Eyes", "Primite"] or ["Sky Striker", "Fiendsmith"])
+	SeedDeck        *Deck    // Optional manually added seed cards; when non-empty, builds a legal deck around these cards
+	PreserveSeeds   bool     // When SeedDeck is set, keep manually added legal cards in the final deck (default true via AutoBuildFromSeedDeck)
+	Format          string   // "tcg", "ocg", "md", or "none"
 	Banlist         *Banlist // Optional explicit banlist (overrides Format lookup if non-nil)
 	TargetMainSize  int      // 0 = use deck-type meta average (default 40); otherwise clamped to [40..60]
 	TargetExtraSize int      // default 15 (clamped to [0..15])
@@ -168,13 +171,49 @@ func AutoBuildDeck(
 		cfg.Seed = 42
 	}
 
+	hasSeeds := cfg.SeedDeck != nil && (len(cfg.SeedDeck.Main)+len(cfg.SeedDeck.Extra)+len(cfg.SeedDeck.Side)) > 0
+
+	// Normalize multi-archetype / engine combination list.
+	var comboList []string
+	if !hasSeeds {
+		seenCombo := make(map[string]bool)
+		addCombo := func(s string) {
+			s = strings.TrimSpace(s)
+			if s == "" {
+				return
+			}
+			low := strings.ToLower(s)
+			if !seenCombo[low] {
+				seenCombo[low] = true
+				comboList = append(comboList, s)
+			}
+		}
+		for _, a := range cfg.Archetypes {
+			addCombo(a)
+		}
+		query := strings.TrimSpace(cfg.DeckType)
+		if len(comboList) == 0 && query != "" {
+			// If query isn't an exact single catalog deck-type and contains "+", split as combo.
+			if (catalog == nil || catalog.Find(query) == nil) && strings.Contains(query, "+") {
+				for _, part := range strings.Split(query, "+") {
+					addCombo(part)
+				}
+			}
+		}
+	}
+
+	isCombo := !hasSeeds && len(comboList) >= 2
 	query := strings.TrimSpace(cfg.DeckType)
+	if !isCombo && len(comboList) == 1 && query == "" {
+		query = comboList[0]
+	}
+
 	var dt *DeckTypeEntry
-	if catalog != nil && query != "" {
+	if !hasSeeds && !isCombo && catalog != nil && query != "" {
 		dt = catalog.Find(query)
 	}
-	// If no deck type specified, default to the #1 deck type for the selected format.
-	if dt == nil && query == "" && catalog != nil {
+	// If no deck type, combo, or seed deck specified, default to the #1 deck type for the selected format.
+	if !hasSeeds && !isCombo && dt == nil && query == "" && catalog != nil {
 		sums := catalog.Summaries(bl.Format)
 		if len(sums) > 0 {
 			dt = catalog.Find(sums[0].ID)
@@ -183,7 +222,9 @@ func AutoBuildDeck(
 
 	targetMain := cfg.TargetMainSize
 	if targetMain == 0 {
-		if dt != nil {
+		if hasSeeds && len(cfg.SeedDeck.Main) >= 40 && len(cfg.SeedDeck.Main) <= 60 {
+			targetMain = len(cfg.SeedDeck.Main)
+		} else if dt != nil {
 			if bl.Format == FormatMD && dt.AvgMainMD >= 40 && dt.AvgMainMD <= 60 {
 				targetMain = dt.AvgMainMD
 			} else if bl.Format == FormatOCG && dt.AvgMainOCG >= 40 && dt.AvgMainOCG <= 60 {
@@ -204,12 +245,26 @@ func AutoBuildDeck(
 		}
 	}
 
-	var deck *Deck
-	var adjustments []string
-	sourceMode := "meta_catalog"
-	deckTypeName := query
+	var (
+		deck          *Deck
+		adjustments   []string
+		sourceMode    = "meta_catalog"
+		deckTypeName  = query
+		seedMinCopies map[uint32]int
+	)
 
-	if dt != nil {
+	if hasSeeds {
+		if targetMain < 40 {
+			targetMain = 40
+		}
+		deck, deckTypeName, sourceMode, seedMinCopies, adjustments = buildFromSeedDeck(
+			cfg.SeedDeck, catalog, bl, lookup, targetMain, cfg.TargetExtraSize, cfg.TargetSideSize, cfg.PreserveSeeds,
+		)
+	} else if isCombo {
+		deck, deckTypeName, sourceMode, seedMinCopies, adjustments = buildFromArchetypeCombination(
+			comboList, catalog, bl, lookup, targetMain, cfg.TargetExtraSize, cfg.TargetSideSize,
+		)
+	} else if dt != nil {
 		deckTypeName = dt.Name
 		deck, adjustments = buildFromCatalogEntry(dt, bl, lookup, targetMain, cfg.TargetExtraSize, cfg.TargetSideSize)
 	} else {
@@ -237,6 +292,7 @@ func AutoBuildDeck(
 			SimHands:          cfg.SimHands,
 			OppHandTrapRate:   cfg.OppHandTrapRate,
 			AllowSynergySwaps: true,
+			MinCopies:         seedMinCopies,
 			Seed:              cfg.Seed,
 			Banlist:           bl,
 		})
@@ -832,4 +888,1140 @@ func sortDeckSections(d *Deck, lookup *search.CardLookup) {
 	sortSlice(d.Main)
 	sortSlice(d.Extra)
 	sortSlice(d.Side)
+}
+
+// AutoBuildFromSeedDeck builds a complete, banlist-legal deck around manually added seed cards,
+// automatically discovering matching archetypes, setcodes, and synergy neighbors from card_index.db
+// and the offline meta catalog while preserving legal seed cards.
+func AutoBuildFromSeedDeck(
+	ctx context.Context,
+	seed *Deck,
+	lookup *search.CardLookup,
+	catalog *DeckTypeCatalog,
+	banlists *BanlistCatalog,
+	pool *ocgcore.WorkerPool,
+	cfg AutoBuildConfig,
+) (AutoBuildResult, error) {
+	if seed == nil || (len(seed.Main)+len(seed.Extra)+len(seed.Side)) == 0 {
+		return AutoBuildResult{}, fmt.Errorf("autobuild: add at least one card to build from")
+	}
+	cfg.SeedDeck = seed
+	return AutoBuildDeck(ctx, lookup, catalog, banlists, pool, cfg)
+}
+
+func buildFromSeedDeck(
+	seed *Deck,
+	catalog *DeckTypeCatalog,
+	bl *Banlist,
+	lookup *search.CardLookup,
+	targetMain, targetExtra, targetSide int,
+	preserveSeeds bool,
+) (*Deck, string, string, map[uint32]int, []string) {
+	var adjustments []string
+	deck := &Deck{
+		Name:  fmt.Sprintf("custom_seed_%s", bl.Format),
+		Main:  make([]uint32, 0, targetMain),
+		Extra: make([]uint32, 0, targetExtra),
+		Side:  make([]uint32, 0, targetSide),
+	}
+	used := make(map[uint32]int)
+	aliasCap := make(map[uint32]int)
+
+	addCard := func(dst *[]uint32, limitLen int, code uint32, want int, logAdjust bool) int {
+		if len(*dst) >= limitLen || want <= 0 {
+			return 0
+		}
+		cd := lookup.Get(code)
+		if cd == nil {
+			return 0
+		}
+		maxLim := bl.MaxCopies(cd)
+		key := cardAliasKey(cd)
+		if maxLim == 0 {
+			if logAdjust {
+				reason := "Forbidden"
+				if !bl.IsFormatLegal(cd) {
+					if bl.Format == FormatMD {
+						reason = "not released in Master Duel"
+					} else {
+						reason = fmt.Sprintf("not released in %s", strings.ToUpper(bl.Format))
+					}
+				}
+				adjustments = append(adjustments, fmt.Sprintf("Skipped seed %s (%s on %s)", cd.Name, reason, bl.Name))
+			}
+			return 0
+		}
+		effCap := maxLim
+		if prevCap, ok := aliasCap[key]; ok && prevCap < effCap {
+			effCap = prevCap
+		}
+		remAllowed := effCap - used[key]
+		if remAllowed <= 0 {
+			return 0
+		}
+		if want > remAllowed {
+			if logAdjust {
+				adjustments = append(adjustments, fmt.Sprintf("Capped seed %s to %d (%s)", cd.Name, effCap, bl.Name))
+			}
+			want = remAllowed
+		}
+		if room := limitLen - len(*dst); want > room {
+			want = room
+		}
+		if want > 0 {
+			aliasCap[key] = effCap
+		}
+		for k := 0; k < want; k++ {
+			*dst = append(*dst, code)
+			used[key]++
+		}
+		return want
+	}
+
+	// 1. Ingest manually added seed cards into their proper section (Main/Extra/Side),
+	// enforcing banlist legality and recording minimum copy counts for GA preservation.
+	var seedMinCopies map[uint32]int
+	if preserveSeeds {
+		seedMinCopies = make(map[uint32]int)
+	}
+	seedOrder := make([]uint32, 0, len(seed.Main)+len(seed.Extra))
+	seenSeed := make(map[uint32]bool)
+	countSlice := func(cards []uint32) ([]uint32, map[uint32]int) {
+		var order []uint32
+		cnt := make(map[uint32]int)
+		for _, c := range cards {
+			if cnt[c] == 0 {
+				order = append(order, c)
+			}
+			cnt[c]++
+		}
+		return order, cnt
+	}
+
+	mainOrder, mainCounts := countSlice(seed.Main)
+	for _, code := range mainOrder {
+		cd := lookup.Get(code)
+		if cd == nil {
+			continue
+		}
+		if isExtraCard(cd) {
+			added := addCard(&deck.Extra, targetExtra, code, mainCounts[code], true)
+			if added > 0 && !seenSeed[code] {
+				seenSeed[code] = true
+				seedOrder = append(seedOrder, code)
+			}
+		} else {
+			added := addCard(&deck.Main, targetMain, code, mainCounts[code], true)
+			if added > 0 {
+				if preserveSeeds {
+					seedMinCopies[code] += added
+				}
+				if !seenSeed[code] {
+					seenSeed[code] = true
+					seedOrder = append(seedOrder, code)
+				}
+			}
+		}
+	}
+
+	extraOrder, extraCounts := countSlice(seed.Extra)
+	for _, code := range extraOrder {
+		cd := lookup.Get(code)
+		if cd == nil {
+			continue
+		}
+		if isExtraCard(cd) {
+			added := addCard(&deck.Extra, targetExtra, code, extraCounts[code], true)
+			if added > 0 && !seenSeed[code] {
+				seenSeed[code] = true
+				seedOrder = append(seedOrder, code)
+			}
+		} else {
+			added := addCard(&deck.Main, targetMain, code, extraCounts[code], true)
+			if added > 0 {
+				if preserveSeeds {
+					seedMinCopies[code] += added
+				}
+				if !seenSeed[code] {
+					seenSeed[code] = true
+					seedOrder = append(seedOrder, code)
+				}
+			}
+		}
+	}
+
+	if targetSide > 0 {
+		sideOrder, sideCounts := countSlice(seed.Side)
+		for _, code := range sideOrder {
+			addCard(&deck.Side, targetSide, code, sideCounts[code], true)
+		}
+	}
+
+	// Separate archetype-defining core seeds from generic format staples so adding e.g.
+	// Ash Blossom + Raye detects Sky Striker rather than every deck that plays Ash.
+	stapleSet := make(map[uint32]bool)
+	for _, c := range formatMainStaples(bl) {
+		stapleSet[c] = true
+	}
+	for _, c := range formatExtraStaples(bl) {
+		stapleSet[c] = true
+	}
+	for _, c := range formatSideStaples(bl) {
+		stapleSet[c] = true
+	}
+
+	var coreSeeds []uint32
+	for _, code := range seedOrder {
+		if !stapleSet[code] {
+			coreSeeds = append(coreSeeds, code)
+		}
+	}
+	if len(coreSeeds) == 0 {
+		coreSeeds = seedOrder
+	}
+
+	// 2. Check if the manually added core seeds clearly match an offline meta deck-type.
+	matchedDT := matchCatalogFromSeeds(coreSeeds, catalog, bl)
+
+	// 3. Mine setcode + synergy-graph neighborhood around coreSeeds.
+	coreSet := make(map[uint32]bool, len(coreSeeds))
+	setcodeFreq := make(map[uint16]int)
+	for _, code := range coreSeeds {
+		coreSet[code] = true
+		if cd := lookup.Get(code); cd != nil {
+			for _, sc := range cd.Setcodes {
+				if sc != 0 {
+					setcodeFreq[sc&0x0fff]++
+				}
+			}
+		}
+	}
+
+	candidateSet := make(map[uint32]bool)
+	directFromSeed := make(map[uint32]float64)
+	directNamed := make(map[uint32]bool)
+
+	// Direct 1-hop synergy neighbors of core seeds (both Main and Extra).
+	for _, src := range coreSeeds {
+		for dst, w := range lookup.SynergyAdj[src] {
+			if w >= 0.99 {
+				directNamed[dst] = true
+			}
+			if cd := lookup.Get(dst); cd != nil && bl.MaxCopies(cd) > 0 && w >= 0.45 {
+				candidateSet[dst] = true
+				directFromSeed[dst] += w
+			}
+		}
+	}
+	// All legal cards sharing any setcode with core seeds.
+	if len(setcodeFreq) > 0 {
+		for code, cd := range lookup.Cards {
+			if bl.MaxCopies(cd) == 0 {
+				continue
+			}
+			for _, sc := range cd.Setcodes {
+				if sc != 0 && setcodeFreq[sc&0x0fff] > 0 {
+					candidateSet[code] = true
+					break
+				}
+			}
+		}
+	}
+	// Expand 1 more hop for cards directly referencing our seed pool (e.g. archetype support spells).
+	seedPlusSC := make([]uint32, 0, len(candidateSet))
+	for c := range candidateSet {
+		seedPlusSC = append(seedPlusSC, c)
+	}
+	for _, src := range seedPlusSC {
+		for dst, w := range lookup.SynergyAdj[src] {
+			if w >= 0.85 {
+				if cd := lookup.Get(dst); cd != nil && bl.MaxCopies(cd) > 0 {
+					candidateSet[dst] = true
+					if w >= 0.99 {
+						directNamed[dst] = true
+					}
+				}
+			}
+		}
+	}
+
+	type scoredCand struct {
+		code  uint32
+		score float64
+		want  int
+	}
+	var mainPool, extraPool []scoredCand
+	for code := range candidateSet {
+		cd := lookup.Get(code)
+		if cd == nil || bl.MaxCopies(cd) == 0 {
+			continue
+		}
+		if cd.Alias != 0 && (candidateSet[cd.Alias] || coreSet[cd.Alias]) {
+			continue
+		}
+		if (cd.Type&protocol.TypeNormal) != 0 && !directNamed[code] && !coreSet[code] {
+			continue
+		}
+		synScore := directFromSeed[code] * 2.2
+		for dst, w := range lookup.SynergyAdj[code] {
+			if candidateSet[dst] || coreSet[dst] {
+				synScore += w * 0.45
+			}
+		}
+		if synScore > 12.0 {
+			synScore = 12.0
+		}
+		scMatch := 0.0
+		for _, sc := range cd.Setcodes {
+			if sc != 0 && setcodeFreq[sc&0x0fff] > 0 {
+				scMatch += 1.6
+				break
+			}
+		}
+
+		if isExtraCard(cd) {
+			sc := scMatch + synScore*0.6 +
+				cd.Scores[carddb.IdxOmniNegate]*3.8 +
+				cd.Scores[carddb.IdxNegate]*2.8 +
+				cd.Scores[carddb.IdxQuickDisruption]*2.6 +
+				cd.Scores[carddb.IdxBossPayoff]*2.4 +
+				cd.Scores[carddb.IdxStarter]*2.5 +
+				cd.Scores[carddb.IdxExtender]*2.0 +
+				float64(cd.ATK)/2800.0
+			want := 1
+			if cd.Scores[carddb.IdxStarter] >= 0.5 || cd.Scores[carddb.IdxBossPayoff] >= 0.65 {
+				want = 2
+			}
+			extraPool = append(extraPool, scoredCand{code: code, score: sc, want: want})
+		} else {
+			sc := scMatch + synScore*0.65 +
+				cd.Scores[carddb.IdxStarter]*3.6 +
+				cd.Scores[carddb.IdxExtender]*2.6 +
+				cd.Scores[carddb.IdxOmniNegate]*2.4 +
+				cd.Scores[carddb.IdxNegate]*2.0 +
+				cd.Scores[carddb.IdxQuickDisruption]*1.9 +
+				cd.Scores[carddb.IdxDrawPower]*1.8 +
+				cd.Scores[carddb.IdxGYResource]*1.4 +
+				cd.Scores[carddb.IdxFloodgate]*1.2 +
+				cd.Scores[carddb.IdxBoardBreaker]*1.1
+			if directNamed[code] {
+				sc += 2.2
+			}
+			want := 1
+			if cd.Scores[carddb.IdxStarter] >= 0.5 || cd.Scores[carddb.IdxExtender] >= 0.55 {
+				want = 3
+			} else if sc >= 4.0 {
+				want = 2
+			}
+			if (cd.Type&protocol.TypeMonster) != 0 && cd.Level >= 7 && cd.Scores[carddb.IdxExtender] < 0.4 && cd.Scores[carddb.IdxStarter] < 0.4 {
+				want = 1
+			}
+			mainPool = append(mainPool, scoredCand{code: code, score: sc, want: want})
+		}
+	}
+	sort.Slice(mainPool, func(i, j int) bool {
+		if mainPool[i].score != mainPool[j].score {
+			return mainPool[i].score > mainPool[j].score
+		}
+		return mainPool[i].code < mainPool[j].code
+	})
+	sort.Slice(extraPool, func(i, j int) bool {
+		if extraPool[i].score != extraPool[j].score {
+			return extraPool[i].score > extraPool[j].score
+		}
+		return extraPool[i].code < extraPool[j].code
+	})
+
+	// 4. Assemble Main Deck: reserve ~10-12 slots for non-engine format staples (counting those already seeded).
+	seededStaples := 0
+	for _, c := range deck.Main {
+		if stapleSet[c] {
+			seededStaples++
+		}
+	}
+	reserveStaples := 11 - seededStaples
+	if reserveStaples < 0 {
+		reserveStaples = 0
+	}
+	engineTarget := targetMain - reserveStaples
+	if engineTarget < len(deck.Main) {
+		engineTarget = len(deck.Main)
+	}
+
+	var catalogMain, catalogExtra, catalogSide []CardWeight
+	if matchedDT != nil {
+		switch bl.Format {
+		case FormatMD:
+			catalogMain, catalogSide = splitCatalogFormat(matchedDT.MDCards, matchedDT.OCGCards, matchedDT.TCGCards, nil, nil)
+		case FormatOCG:
+			catalogMain, catalogSide = splitCatalogFormat(matchedDT.OCGCards, matchedDT.TCGCards, matchedDT.MDCards, matchedDT.OCGSide, matchedDT.TCGSide)
+		default:
+			catalogMain, catalogSide = splitCatalogFormat(matchedDT.TCGCards, matchedDT.OCGCards, matchedDT.MDCards, matchedDT.TCGSide, matchedDT.OCGSide)
+		}
+		var onlyMain []CardWeight
+		for _, cw := range catalogMain {
+			cd := lookup.Get(cw.Code)
+			if cd == nil {
+				continue
+			}
+			if isExtraCard(cd) {
+				catalogExtra = append(catalogExtra, cw)
+			} else {
+				onlyMain = append(onlyMain, cw)
+			}
+		}
+		catalogMain = onlyMain
+		// Fill engine cards from matched meta catalog first (preserving user's seed cards).
+		for _, cw := range catalogMain {
+			if len(deck.Main) >= engineTarget {
+				break
+			}
+			if stapleSet[cw.Code] {
+				continue
+			}
+			addCard(&deck.Main, engineTarget, cw.Code, cw.Copies, false)
+		}
+	}
+
+	// Fill remaining engine slots from mined setcode + synergy pool.
+	for _, sc := range mainPool {
+		if len(deck.Main) >= engineTarget {
+			break
+		}
+		if stapleSet[sc.code] {
+			continue
+		}
+		addCard(&deck.Main, engineTarget, sc.code, sc.want, false)
+	}
+
+	// Fill remaining Main Deck slots from catalog staples, format staples, then overflow engine cards.
+	for _, cw := range catalogMain {
+		if len(deck.Main) >= targetMain {
+			break
+		}
+		addCard(&deck.Main, targetMain, cw.Code, cw.Copies, false)
+	}
+	for _, code := range formatMainStaples(bl) {
+		if len(deck.Main) >= targetMain {
+			break
+		}
+		addCard(&deck.Main, targetMain, code, 3, false)
+	}
+	for _, sc := range mainPool {
+		if len(deck.Main) >= targetMain {
+			break
+		}
+		addCard(&deck.Main, targetMain, sc.code, 3, false)
+	}
+
+	// 5. Assemble Extra Deck: keep user's seed Extra cards, then catalog + synergy Extra + summonable staples.
+	ac := buildMainDeckAuditContext(deck.Main, lookup)
+	for _, cw := range catalogExtra {
+		if len(deck.Extra) >= targetExtra {
+			break
+		}
+		addCard(&deck.Extra, targetExtra, cw.Code, cw.Copies, false)
+	}
+	for _, sc := range extraPool {
+		if len(deck.Extra) >= targetExtra {
+			break
+		}
+		cd := lookup.Get(sc.code)
+		if cd == nil {
+			continue
+		}
+		// Allow archetype-setcode Extra cards even if they use custom Fusion/Synchro spells;
+		// check summonability for off-setcode Extra cards.
+		sharesSeedSC := false
+		for _, s := range cd.Setcodes {
+			if s != 0 && setcodeFreq[s&0x0fff] > 0 {
+				sharesSeedSC = true
+				break
+			}
+		}
+		if !sharesSeedSC {
+			if ok, _ := canSummonExtraCard(cd, &ac, deck.Extra, lookup); !ok {
+				continue
+			}
+		}
+		addCard(&deck.Extra, targetExtra, sc.code, sc.want, false)
+	}
+	for _, code := range formatExtraStaples(bl) {
+		if len(deck.Extra) >= targetExtra {
+			break
+		}
+		cd := lookup.Get(code)
+		if cd == nil {
+			continue
+		}
+		if ok, _ := canSummonExtraCard(cd, &ac, deck.Extra, lookup); !ok {
+			continue
+		}
+		if ac.lockExtraCount >= 3 && !ac.sharesArchetypeOrSynergy(cd, lookup) {
+			continue
+		}
+		addCard(&deck.Extra, targetExtra, code, 1, false)
+	}
+
+	// 6. Assemble Side Deck (for Bo3 formats).
+	if targetSide > 0 {
+		for _, cw := range catalogSide {
+			if len(deck.Side) >= targetSide {
+				break
+			}
+			addCard(&deck.Side, targetSide, cw.Code, cw.Copies, false)
+		}
+		for _, code := range formatSideStaples(bl) {
+			if len(deck.Side) >= targetSide {
+				break
+			}
+			addCard(&deck.Side, targetSide, code, 3, false)
+		}
+	}
+
+	// Build readable label & source mode.
+	sourceMode := "manual_seed"
+	var seedNames []string
+	for i := 0; i < len(coreSeeds) && i < 2; i++ {
+		if cd := lookup.Get(coreSeeds[i]); cd != nil {
+			seedNames = append(seedNames, cd.Name)
+		}
+	}
+	deckTypeName := "Seed: Custom"
+	if matchedDT != nil {
+		sourceMode = "manual_seed+catalog"
+		deckTypeName = fmt.Sprintf("Seed: %s", matchedDT.Name)
+		deck.Name = fmt.Sprintf("seed_%s_%s", slugifyDeckType(matchedDT.Name), bl.Format)
+		adjustments = append(adjustments, fmt.Sprintf("Detected archetype %q from %d manual seed card(s) and built around them",
+			matchedDT.Name, len(seedOrder)))
+	} else if len(seedNames) > 0 {
+		deckTypeName = fmt.Sprintf("Seed: %s", strings.Join(seedNames, " + "))
+		deck.Name = fmt.Sprintf("seed_%s_%s", slugifyDeckType(seedNames[0]), bl.Format)
+		adjustments = append(adjustments, fmt.Sprintf("Built around %d manual seed card(s) (%s) using %d synergy/setcode candidates",
+			len(seedOrder), strings.Join(seedNames, ", "), len(mainPool)+len(extraPool)))
+	}
+
+	return deck, deckTypeName, sourceMode, seedMinCopies, adjustments
+}
+
+func splitCatalogFormat(p, f1, f2, ps, fs []CardWeight) ([]CardWeight, []CardWeight) {
+	cards := p
+	if len(cards) == 0 {
+		cards = f1
+	}
+	if len(cards) == 0 {
+		cards = f2
+	}
+	side := ps
+	if len(side) == 0 {
+		side = fs
+	}
+	return cards, side
+}
+
+func matchCatalogFromSeeds(coreSeeds []uint32, catalog *DeckTypeCatalog, bl *Banlist) *DeckTypeEntry {
+	if catalog == nil || len(coreSeeds) == 0 {
+		return nil
+	}
+	seedSet := make(map[uint32]bool, len(coreSeeds))
+	for _, c := range coreSeeds {
+		seedSet[c] = true
+	}
+
+	var best *DeckTypeEntry
+	bestScore := 0.0
+	for i := range catalog.DeckTypes {
+		dt := &catalog.DeckTypes[i]
+		var list []CardWeight
+		switch bl.Format {
+		case FormatMD:
+			list, _ = splitCatalogFormat(dt.MDCards, dt.OCGCards, dt.TCGCards, nil, nil)
+		case FormatOCG:
+			list, _ = splitCatalogFormat(dt.OCGCards, dt.TCGCards, dt.MDCards, nil, nil)
+		default:
+			list, _ = splitCatalogFormat(dt.TCGCards, dt.OCGCards, dt.MDCards, nil, nil)
+		}
+		if len(list) == 0 {
+			continue
+		}
+		hits := 0
+		score := 0.0
+		for _, cw := range list {
+			if seedSet[cw.Code] {
+				hits++
+				pr := cw.Rate
+				if pr <= 0 {
+					pr = 50.0
+				}
+				score += 1.0 + pr/50.0 + float64(cw.Copies)*0.25
+			}
+		}
+		// Require strong signal: at least 2 seed matches, or 1 seed match with >= 40% play rate in the archetype.
+		if hits >= 2 || (hits == 1 && score >= 2.0) {
+			// Tie-break slightly toward higher popularity in the selected format.
+			pop := float64(dt.TCGTops+dt.OCGTops+dt.MDTops) * 0.002
+			if score+pop > bestScore {
+				bestScore = score + pop
+				best = dt
+			}
+		}
+	}
+	return best
+}
+
+// PopularSplashEngines lists commonly splashed competitive Yu-Gi-Oh engines for quick multi-archetype combo building.
+func PopularSplashEngines() []string {
+	return []string{
+		"Fiendsmith",
+		"Primite",
+		"Bystial",
+		"Horus",
+		"Azamina",
+		"Kashtira",
+		"Millennium",
+		"Mitsurugi",
+		"K9",
+		"Adventure",
+		"Toy",
+		"Sky Striker",
+		"Dogmatika",
+		"Runick",
+		"Diabellstar",
+		"White Forest",
+		"Branded",
+		"Spright",
+	}
+}
+
+type comboCardCand struct {
+	code  uint32
+	score float64
+	want  int
+}
+
+type enginePackage struct {
+	name       string
+	fromCat    bool
+	mainCands  []comboCardCand
+	extraCands []comboCardCand
+	sideCands  []CardWeight
+	cardSet    map[uint32]bool
+	setcodes   map[uint16]bool
+}
+
+func resolveEnginePackage(
+	query string,
+	catalog *DeckTypeCatalog,
+	bl *Banlist,
+	lookup *search.CardLookup,
+	stapleSet map[uint32]bool,
+) enginePackage {
+	pkg := enginePackage{
+		name:     strings.TrimSpace(query),
+		cardSet:  make(map[uint32]bool),
+		setcodes: make(map[uint16]bool),
+	}
+
+	// 1. Try matching offline meta catalog first.
+	var dt *DeckTypeEntry
+	if catalog != nil {
+		dt = catalog.Find(query)
+	}
+	if dt != nil {
+		pkg.name = dt.Name
+		pkg.fromCat = true
+		var catCards, catSide []CardWeight
+		switch bl.Format {
+		case FormatMD:
+			catCards, catSide = splitCatalogFormat(dt.MDCards, dt.OCGCards, dt.TCGCards, nil, nil)
+		case FormatOCG:
+			catCards, catSide = splitCatalogFormat(dt.OCGCards, dt.TCGCards, dt.MDCards, dt.OCGSide, dt.TCGSide)
+		default:
+			catCards, catSide = splitCatalogFormat(dt.TCGCards, dt.OCGCards, dt.MDCards, dt.TCGSide, dt.OCGSide)
+		}
+		pkg.sideCands = catSide
+		for idx, cw := range catCards {
+			cd := lookup.Get(cw.Code)
+			if cd == nil || bl.MaxCopies(cd) == 0 {
+				continue
+			}
+			// Exclude generic format staples so each engine only contributes its own archetype/engine cards.
+			if stapleSet[cw.Code] {
+				continue
+			}
+			rate := cw.Rate
+			if rate <= 0 {
+				rate = 50.0 - float64(idx)*0.8
+			}
+			sc := rate/10.0 + float64(cw.Copies)*0.6 +
+				cd.Scores[carddb.IdxStarter]*2.4 + cd.Scores[carddb.IdxExtender]*1.8 +
+				cd.Scores[carddb.IdxBossPayoff]*1.5
+			pkg.cardSet[cw.Code] = true
+			for _, scode := range cd.Setcodes {
+				if scode != 0 {
+					pkg.setcodes[scode&0x0fff] = true
+				}
+			}
+			if isExtraCard(cd) {
+				pkg.extraCands = append(pkg.extraCands, comboCardCand{code: cw.Code, score: sc, want: cw.Copies})
+			} else {
+				pkg.mainCands = append(pkg.mainCands, comboCardCand{code: cw.Code, score: sc, want: cw.Copies})
+			}
+		}
+		if len(pkg.mainCands) >= 4 {
+			return pkg
+		}
+	}
+
+	// 2. Dynamic archetype / splashable engine mining from card_index.db.
+	qLow := strings.ToLower(strings.TrimSpace(query))
+	tokens := strings.Fields(qLow)
+	if len(tokens) == 0 {
+		return pkg
+	}
+	setcodeFreq := make(map[uint16]int)
+	matchedSet := make(map[uint32]bool)
+	for code := range pkg.cardSet {
+		matchedSet[code] = true
+	}
+	for code, cd := range lookup.Cards {
+		if bl.MaxCopies(cd) == 0 || stapleSet[code] {
+			continue
+		}
+		nameLow := strings.ToLower(cd.Name)
+		ok := true
+		for _, tok := range tokens {
+			if !strings.Contains(nameLow, tok) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			matchedSet[code] = true
+			for _, sc := range cd.Setcodes {
+				if sc != 0 {
+					setcodeFreq[sc&0x0fff]++
+				}
+			}
+		}
+	}
+	type scPair struct {
+		sc   uint16
+		freq int
+	}
+	var scList []scPair
+	for sc, f := range setcodeFreq {
+		if f >= 2 {
+			scList = append(scList, scPair{sc, f})
+		}
+	}
+	sort.Slice(scList, func(i, j int) bool { return scList[i].freq > scList[j].freq })
+	dominantSC := make(map[uint16]bool)
+	for i := 0; i < len(scList) && i < 2; i++ {
+		dominantSC[scList[i].sc] = true
+		pkg.setcodes[scList[i].sc] = true
+	}
+	if len(dominantSC) > 0 {
+		for code, cd := range lookup.Cards {
+			if bl.MaxCopies(cd) == 0 || stapleSet[code] {
+				continue
+			}
+			for _, sc := range cd.Setcodes {
+				if sc != 0 && dominantSC[sc&0x0fff] {
+					matchedSet[code] = true
+					break
+				}
+			}
+		}
+	}
+	directNamed := make(map[uint32]bool)
+	for src := range matchedSet {
+		for dst, w := range lookup.SynergyAdj[src] {
+			if w >= 0.99 {
+				directNamed[dst] = true
+			}
+			if cd := lookup.Get(dst); cd != nil && bl.MaxCopies(cd) > 0 && !stapleSet[dst] && w >= 0.6 {
+				matchedSet[dst] = true
+			}
+		}
+	}
+
+	alreadyMain := make(map[uint32]bool)
+	for _, c := range pkg.mainCands {
+		alreadyMain[c.code] = true
+	}
+	alreadyExtra := make(map[uint32]bool)
+	for _, c := range pkg.extraCands {
+		alreadyExtra[c.code] = true
+	}
+
+	for code := range matchedSet {
+		cd := lookup.Get(code)
+		if cd == nil || bl.MaxCopies(cd) == 0 || stapleSet[code] {
+			continue
+		}
+		if cd.Alias != 0 && matchedSet[cd.Alias] {
+			continue
+		}
+		if (cd.Type&protocol.TypeNormal) != 0 && !directNamed[code] {
+			continue
+		}
+		pkg.cardSet[code] = true
+		synCount := 0.0
+		for dst, w := range lookup.SynergyAdj[code] {
+			if matchedSet[dst] {
+				synCount += w
+			}
+		}
+		if synCount > 8.0 {
+			synCount = 8.0
+		}
+		if isExtraCard(cd) {
+			if alreadyExtra[code] {
+				continue
+			}
+			sc := cd.Scores[carddb.IdxOmniNegate]*3.8 + cd.Scores[carddb.IdxNegate]*2.8 +
+				cd.Scores[carddb.IdxQuickDisruption]*2.6 + cd.Scores[carddb.IdxBossPayoff]*2.4 +
+				cd.Scores[carddb.IdxStarter]*2.5 + cd.Scores[carddb.IdxExtender]*2.0 +
+				synCount*0.5 + float64(cd.ATK)/2800.0
+			want := 1
+			if cd.Scores[carddb.IdxStarter] >= 0.5 || cd.Scores[carddb.IdxBossPayoff] >= 0.65 {
+				want = 2
+			}
+			pkg.extraCands = append(pkg.extraCands, comboCardCand{code: code, score: sc, want: want})
+		} else {
+			if alreadyMain[code] {
+				continue
+			}
+			sc := cd.Scores[carddb.IdxStarter]*3.6 + cd.Scores[carddb.IdxExtender]*2.6 +
+				cd.Scores[carddb.IdxOmniNegate]*2.4 + cd.Scores[carddb.IdxNegate]*2.0 +
+				cd.Scores[carddb.IdxQuickDisruption]*1.9 + cd.Scores[carddb.IdxDrawPower]*1.8 +
+				cd.Scores[carddb.IdxGYResource]*1.4 + cd.Scores[carddb.IdxFloodgate]*1.2 +
+				cd.Scores[carddb.IdxBoardBreaker]*1.1 + synCount*0.55
+			if directNamed[code] {
+				sc += 2.2
+			}
+			want := 1
+			if cd.Scores[carddb.IdxStarter] >= 0.5 || cd.Scores[carddb.IdxExtender] >= 0.55 {
+				want = 3
+			} else if sc >= 3.2 {
+				want = 2
+			}
+			if (cd.Type&protocol.TypeMonster) != 0 && cd.Level >= 7 && cd.Scores[carddb.IdxExtender] < 0.4 && cd.Scores[carddb.IdxStarter] < 0.4 {
+				want = 1
+			}
+			pkg.mainCands = append(pkg.mainCands, comboCardCand{code: code, score: sc, want: want})
+		}
+	}
+	return pkg
+}
+
+func buildFromArchetypeCombination(
+	queries []string,
+	catalog *DeckTypeCatalog,
+	bl *Banlist,
+	lookup *search.CardLookup,
+	targetMain, targetExtra, targetSide int,
+) (*Deck, string, string, map[uint32]int, []string) {
+	stapleSet := make(map[uint32]bool)
+	for _, c := range formatMainStaples(bl) {
+		stapleSet[c] = true
+	}
+	for _, c := range formatExtraStaples(bl) {
+		stapleSet[c] = true
+	}
+	for _, c := range formatSideStaples(bl) {
+		stapleSet[c] = true
+	}
+
+	pkgs := make([]enginePackage, 0, len(queries))
+	for _, q := range queries {
+		pkgs = append(pkgs, resolveEnginePackage(q, catalog, bl, lookup, stapleSet))
+	}
+
+	// Cross-engine synergy boost: prioritize cards that bridge Engine i with Engine j (synergy edges, shared Attribute/Race/Level).
+	for i := range pkgs {
+		otherCards := make(map[uint32]bool)
+		otherAttrs := make(map[uint32]int)
+		otherRaces := make(map[uint64]int)
+		otherLevels := make(map[uint32]int)
+		for j := range pkgs {
+			if i == j {
+				continue
+			}
+			for code := range pkgs[j].cardSet {
+				otherCards[code] = true
+				if cd := lookup.Get(code); cd != nil && (cd.Type&protocol.TypeMonster) != 0 {
+					if cd.Attribute != 0 {
+						otherAttrs[cd.Attribute]++
+					}
+					if cd.Race != 0 {
+						otherRaces[cd.Race]++
+					}
+					if lv := cd.Level & 0xff; lv > 0 && !isExtraCard(cd) {
+						otherLevels[lv]++
+					}
+				}
+			}
+		}
+		boostSlice := func(cands []comboCardCand) {
+			for k := range cands {
+				code := cands[k].code
+				crossSyn := 0.0
+				for dst, w := range lookup.SynergyAdj[code] {
+					if otherCards[dst] {
+						crossSyn += w * 1.5
+					}
+				}
+				if crossSyn > 4.0 {
+					crossSyn = 4.0
+				}
+				if cd := lookup.Get(code); cd != nil && (cd.Type&protocol.TypeMonster) != 0 {
+					if otherAttrs[cd.Attribute] >= 2 {
+						crossSyn += 0.35
+					}
+					if otherRaces[cd.Race] >= 2 {
+						crossSyn += 0.35
+					}
+					if lv := cd.Level & 0xff; lv > 0 && !isExtraCard(cd) && otherLevels[lv] >= 2 {
+						crossSyn += 0.35
+					}
+				}
+				cands[k].score += crossSyn
+			}
+			sort.Slice(cands, func(a, b int) bool {
+				if cands[a].score != cands[b].score {
+					return cands[a].score > cands[b].score
+				}
+				return cands[a].code < cands[b].code
+			})
+		}
+		boostSlice(pkgs[i].mainCands)
+		boostSlice(pkgs[i].extraCands)
+	}
+
+	names := make([]string, 0, len(pkgs))
+	for _, p := range pkgs {
+		names = append(names, p.name)
+	}
+	deckTypeName := strings.Join(names, " + ")
+	deck := &Deck{
+		Name:  fmt.Sprintf("%s_%s", slugifyDeckType(strings.Join(names, "_")), bl.Format),
+		Main:  make([]uint32, 0, targetMain),
+		Extra: make([]uint32, 0, targetExtra),
+		Side:  make([]uint32, 0, targetSide),
+	}
+
+	used := make(map[uint32]int)
+	aliasCap := make(map[uint32]int)
+	addCard := func(dst *[]uint32, limitLen int, code uint32, want int) int {
+		if len(*dst) >= limitLen || want <= 0 {
+			return 0
+		}
+		cd := lookup.Get(code)
+		if cd == nil {
+			return 0
+		}
+		maxLim := bl.MaxCopies(cd)
+		if maxLim == 0 {
+			return 0
+		}
+		key := cardAliasKey(cd)
+		effCap := maxLim
+		if prevCap, ok := aliasCap[key]; ok && prevCap < effCap {
+			effCap = prevCap
+		}
+		rem := effCap - used[key]
+		if rem <= 0 {
+			return 0
+		}
+		if want > rem {
+			want = rem
+		}
+		if room := limitLen - len(*dst); want > room {
+			want = room
+		}
+		if want > 0 {
+			aliasCap[key] = effCap
+		}
+		for k := 0; k < want; k++ {
+			*dst = append(*dst, code)
+			used[key]++
+		}
+		return want
+	}
+
+	// Reserve balanced non-engine staple budget so combined engines fit cleanly into targetMain.
+	stapleBudget := 10
+	if len(pkgs) >= 3 {
+		stapleBudget = 8
+	}
+	if targetMain >= 50 {
+		stapleBudget += 2
+	}
+	engineTotal := targetMain - stapleBudget
+	if engineTotal < 24 {
+		engineTotal = 24
+	}
+
+	// Front-loaded engine share weights: primary archetype gets core share, secondary engines get splash shares.
+	n := len(pkgs)
+	weights := make([]float64, n)
+	switch n {
+	case 2:
+		weights[0], weights[1] = 0.58, 0.42
+	case 3:
+		weights[0], weights[1], weights[2] = 0.44, 0.30, 0.26
+	default:
+		weights[0] = 0.36
+		rem := (1.0 - weights[0]) / float64(n-1)
+		for i := 1; i < n; i++ {
+			weights[i] = rem
+		}
+	}
+
+	// Pass 1: allocate each engine's core Main Deck share and pin its top starter/core card(s)
+	// so optional GA optimization preserves the multi-archetype identity.
+	comboMinCopies := make(map[uint32]int)
+	engineMainAdded := make([]int, n)
+	for i, pkg := range pkgs {
+		budget := int(float64(engineTotal)*weights[i] + 0.5)
+		if budget < 6 {
+			budget = 6
+		}
+		capLen := len(deck.Main) + budget
+		if capLen > engineTotal {
+			capLen = engineTotal
+		}
+		pinned := 0
+		for _, cand := range pkg.mainCands {
+			if len(deck.Main) >= capLen {
+				break
+			}
+			added := addCard(&deck.Main, capLen, cand.code, cand.want)
+			engineMainAdded[i] += added
+			if added > 0 && pinned < 2 {
+				if comboMinCopies[cand.code] < 1 {
+					comboMinCopies[cand.code] = 1
+				}
+				pinned++
+			}
+		}
+	}
+
+	// Pass 2: redistribute any leftover engine slots (when a compact splash engine needed fewer cards)
+	// back to the primary archetype first, then remaining engines.
+	for i, pkg := range pkgs {
+		for _, cand := range pkg.mainCands {
+			if len(deck.Main) >= engineTotal {
+				break
+			}
+			added := addCard(&deck.Main, engineTotal, cand.code, cand.want)
+			engineMainAdded[i] += added
+		}
+	}
+
+	// Pass 3: top up Main Deck to targetMain with format-legal staples, then overflow engine cards.
+	for _, code := range formatMainStaples(bl) {
+		if len(deck.Main) >= targetMain {
+			break
+		}
+		addCard(&deck.Main, targetMain, code, 3)
+	}
+	for i, pkg := range pkgs {
+		for _, cand := range pkg.mainCands {
+			if len(deck.Main) >= targetMain {
+				break
+			}
+			added := addCard(&deck.Main, targetMain, cand.code, 3)
+			engineMainAdded[i] += added
+		}
+	}
+
+	// Extra Deck: split proportionally across engines, then top up with remaining engine Extra & summonable staples.
+	engineExtraAdded := make([]int, n)
+	for i, pkg := range pkgs {
+		eBudget := int(float64(targetExtra)*weights[i] + 0.5)
+		if eBudget < 2 {
+			eBudget = 2
+		}
+		capLen := len(deck.Extra) + eBudget
+		if capLen > targetExtra {
+			capLen = targetExtra
+		}
+		for _, cand := range pkg.extraCands {
+			if len(deck.Extra) >= capLen {
+				break
+			}
+			engineExtraAdded[i] += addCard(&deck.Extra, capLen, cand.code, cand.want)
+		}
+	}
+	for i, pkg := range pkgs {
+		for _, cand := range pkg.extraCands {
+			if len(deck.Extra) >= targetExtra {
+				break
+			}
+			engineExtraAdded[i] += addCard(&deck.Extra, targetExtra, cand.code, cand.want)
+		}
+	}
+	ac := buildMainDeckAuditContext(deck.Main, lookup)
+	for _, code := range formatExtraStaples(bl) {
+		if len(deck.Extra) >= targetExtra {
+			break
+		}
+		cd := lookup.Get(code)
+		if cd == nil {
+			continue
+		}
+		if ok, _ := canSummonExtraCard(cd, &ac, deck.Extra, lookup); !ok {
+			continue
+		}
+		if ac.lockExtraCount >= 3 && !ac.sharesArchetypeOrSynergy(cd, lookup) {
+			continue
+		}
+		addCard(&deck.Extra, targetExtra, code, 1)
+	}
+
+	// Side Deck: combine side cards from matched engines + format side staples.
+	if targetSide > 0 {
+		for _, pkg := range pkgs {
+			for _, cw := range pkg.sideCands {
+				if len(deck.Side) >= targetSide {
+					break
+				}
+				addCard(&deck.Side, targetSide, cw.Code, cw.Copies)
+			}
+		}
+		for _, code := range formatSideStaples(bl) {
+			if len(deck.Side) >= targetSide {
+				break
+			}
+			addCard(&deck.Side, targetSide, code, 3)
+		}
+	}
+
+	var adjustments []string
+	var parts []string
+	for i, pkg := range pkgs {
+		srcTag := "dynamic"
+		if pkg.fromCat {
+			srcTag = "meta"
+		}
+		parts = append(parts, fmt.Sprintf("%s (%dM/%dE, %s)", pkg.name, engineMainAdded[i], engineExtraAdded[i], srcTag))
+		if engineMainAdded[i] == 0 && engineExtraAdded[i] == 0 {
+			adjustments = append(adjustments, fmt.Sprintf("No legal cards matched archetype/engine %q on %s", pkg.name, bl.Name))
+		}
+	}
+	adjustments = append(adjustments, fmt.Sprintf("Combined %d engines: %s + %d non-engine staples",
+		len(pkgs), strings.Join(parts, " + "), len(deck.Main)-sumIntSlice(engineMainAdded)))
+
+	return deck, deckTypeName, "multi_archetype_combo", comboMinCopies, adjustments
+}
+
+func sumIntSlice(xs []int) int {
+	s := 0
+	for _, x := range xs {
+		s += x
+	}
+	return s
 }

@@ -1,6 +1,6 @@
 # EDOPBot
 
-100% offline, non-LLM, deck-agnostic standalone EDOPro bot, native desktop GUI deck builder, and GA ratio optimizer in Go.
+100% offline, non-LLM, non-neural-net, deck-agnostic standalone EDOPro bot, native desktop GUI deck builder, off-meta brewer, headless self-play arena, and GA ratio optimizer in Go.
 
 ## Quick Start: Duel the Bot in EDOPro Client
 
@@ -19,14 +19,14 @@
      ```powershell
      .\bin\edopbot.exe -autobuild "Elfnote" -format tcg -host 127.0.0.1 -port 7911
      ```
-   - EDOPBot automatically waits for the host (`-wait`), negotiates `ClientVersion` (`VERERROR2` auto-reconnect), repairs banlist violations if needed, uploads the `.ydk` deck, marks **Ready**, plays RPS, selects turn order (`-go-first`), confirms turn timers, handles rematches, and duels using the offline card index + live shadow-state multi-level ISMCTS engine.
+   - EDOPBot automatically waits for the host (`-wait`), negotiates `ClientVersion` (`VERERROR2` auto-reconnect), repairs banlist violations if needed, uploads the `.ydk` deck, marks **Ready**, plays RPS, selects turn order (`-go-first`), confirms turn timers, handles rematches, and duels using the offline card index, mined replay priors (`data/replay_priors.json`), and live shadow-state multi-level ISMCTS engine.
 
 ### Create-Room Mode (for Remote/Local EDOPro Servers)
 ```powershell
 .\bin\edopbot.exe -mode create -host 127.0.0.1 -port 7911 -room "EDOPBot" -pass "" -deck .\decks\starter_warrior.ydk
 ```
 
-## Offline Desktop GUI & Auto-Deck Builder
+## Offline Desktop GUI, Batch Builder & Off-Meta Brewer
 
 Supports **TCG**, **OCG**, **Master Duel** (banlist, released card pool, and top-tier archetypes), and **Unlimited** formats — **100% offline at runtime** with English & Japanese card search (`data/cards_ja.cdb` + `data/strings_*.conf`).
 
@@ -45,9 +45,10 @@ Supports **TCG**, **OCG**, **Master Duel** (banlist, released card pool, and top
   - **English & Japanese Search + Card Text Search**: Search by English name, Japanese name (Kanji / Hiragana / Katakana), official EN/JP archetype setnames, English & Japanese effect text, or passcode.
   - **Full Yu-Gi-Oh Card Filters**: Filter by Card Kind (Monster, Main Monster, Extra Deck, Spell, Trap), Card Types (Normal, Effect, Fusion, Synchro, Xyz, Link, Ritual, Pendulum, Tuner, Flip, Spirit, Union, Gemini, Toon, Quick-Play, Field, Equip, Continuous, Counter), Monster Type/Race (all 26 races), Attribute, Level/Rank/Link range, Pendulum Scale range, ATK/DEF ranges, and interactive 3×3 Link Arrows.
   - **Manual Deckbuilding & Seed-Based Auto-Build**: Add/remove individual cards directly into Main/Extra/Side, or click **Auto-Build from Added Cards** (`-autobuild-from-deck`) to build a complete legal deck around your manually added cards.
-  - **Multi-Archetype & Engine Combination Auto-Builder**: Combine 2+ archetypes/engines (e.g., `Blue-Eyes + Primite`, `Sky Striker + Fiendsmith`, `Branded + Bystial`) using the scrollable Archetype & Engine picker or CLI `-autobuild "Blue-Eyes + Primite"`.
-  - **Two-Stage GA + Turn-1 Simulation**: Analytical hypergeometric consistency, dead-card telemetry, Extra Deck summonability & lock auditing, Garnet detection, HOPT duplicate math, hand-trap resilience testing, and Bo3 Side-Deck plans.
-- **CLI Auto-Build & Deck-Type Listing**:
+  - **Multi-Archetype & Batch Deck Builder**: Combine 2+ archetypes/engines (`Blue-Eyes + Primite`, `Sky Striker + Fiendsmith`), or batch-build Top-N meta / custom lists into `.ydk` files + `batch_manifest.json` directly from the **Batch Deck Builder** panel in `edopgui` or CLI `-batch` / `-batch-top`.
+  - **Off-Meta & Seed-Card Brewer (Card Interaction Graph)**: Automatically extracts reusable `EnginePackage` modules across all legal setcodes in `cards.cdb`, builds a directed synergy graph (stat tutors, discard/banish/destroy/GY trigger-to-cost edges, Extra Deck bridges), discovers lock-compatible off-meta hybrids or builds 2-hop reverse shells around any single card, and runs `ocgcore` Turn-1 dead-card surgery + GA polish. Available in `edopgui` and CLI `-brew` / `-brew-seed-card`.
+  - **Two-Stage GA + Turn-1 Simulation**: Tuned analytical hypergeometric consistency (modern 12–15 hand-trap friendly, Normal Summon clog and unsummonable Extra Deck penalties), live YGOPRODeck/MyCard meta staple backfilling, dead-card telemetry, Garnet detection, HOPT duplicate math, hand-trap resilience testing, and Bo3 Side-Deck plans.
+- **CLI Auto-Build, Batch Build & Off-Meta Brewing**:
   ```powershell
   # List top meta deck-types for TCG, OCG, or Master Duel (md)
   .\bin\deckopt.exe -list-deck-types -format tcg
@@ -58,9 +59,36 @@ Supports **TCG**, **OCG**, **Master Duel** (banlist, released card pool, and top
   .\bin\deckopt.exe -autobuild "Elfnote" -format tcg -optimize -sim-hands 64 -out .\decks\elfnote_tcg.ydk
   .\bin\deckopt.exe -autobuild "Blue-Eyes + Primite" -format tcg -optimize -sim-hands 64 -out .\decks\be_primite.ydk
   .\bin\deckopt.exe -autobuild-from-deck -deck .\decks\my_seed.ydk -format tcg -optimize -out .\decks\built.ydk
+
+  # Parallel batch-build Top-8 TCG meta decks into ./decks/meta_tcg
+  .\bin\deckopt.exe -batch-top 8 -format tcg -batch-out .\decks\meta_tcg -optimize
+
+  # Discover 5 off-meta hybrids with real ocgcore Turn-1 dead-card surgery + GA polish
+  .\bin\deckopt.exe -brew -brew-count 5 -format tcg -sim-hands 24 -optimize -brew-out .\decks\brewed
+
+  # Build around any specific card in cards.cdb (2-hop reverse enabler walk)
+  .\bin\deckopt.exe -brew-seed-card "King of the Feral Imps" -brew-count 3 -format tcg -sim-hands 24 -optimize -brew-out .\decks\brewed_seed
   ```
 - **On-Demand Offline Data Sync (Optional)**:
-  Stays 100% offline unless explicitly triggered via `.\bin\deckopt.exe -update-meta` or the **Update Offline Banlists, Meta & JP Card DB** button inside **Advanced Settings**.
+  Stays 100% offline unless explicitly triggered via `.\bin\deckopt.exe -update-meta` or the **Update Offline Banlists, Meta & JP Card DB** button inside **Advanced Settings**. Syncs ProjectIgnis banlists, Yu-Gi-Oh! Meta, Master Duel Meta, YGOPRODeck TCG/OCG tournament decks, MyCard Arena OCG ranked analytics, and the offline Japanese card DB.
+
+## Headless Self-Play Arena & EDOPro Replay Miner
+
+Test decks offline at full `ocgcore` speed, export EDOPro-playable `.yrpX` replays, and mine choke points & winning openers into `./data/replay_priors.json` (automatically loaded by ISMCTS in future duels):
+
+```powershell
+# 1v1 headless bot-vs-bot match with .yrpX export + auto replay mining
+.\bin\arena.exe -autobuild-a "Sky Striker" -autobuild-b "Blue-Eyes" -games 6 -replay-dir .\replay\arena -mine-out .\data\replay_priors.json
+
+# Parallel round-robin tournament across a folder of .ydk decks (or comma-separated archetypes/paths)
+.\bin\arena.exe -roster .\decks\meta_tcg -games 2 -parallel 4 -think 60ms -game-timeout 20s -replay-dir .\replay\meta_tcg -mine-out .\data\replay_priors.json
+
+# Turbo sweep (tactical + replay priors only, no rollouts)
+.\bin\arena.exe -roster .\decks\meta_tcg -games 2 -parallel 6 -think 0 -game-timeout 15s -replay-dir .\replay\meta_tcg -mine-out .\data\replay_priors.json
+
+# Standalone offline .yrpX replay miner (also works on your own EDOPro replay folder)
+.\bin\replayminer.exe -dir .\replay\meta_tcg -out .\data\replay_priors.json
+```
 
 ## Rebuilding from Source
 
@@ -75,6 +103,8 @@ go run ./cmd/indexer -cdb ./data/cards.cdb -scripts ./third_party/scripts -out .
 go build -trimpath -ldflags="-s -w" -o ./bin/indexer.exe ./cmd/indexer
 go build -trimpath -ldflags="-s -w" -o ./bin/edopbot.exe ./cmd/bot
 go build -trimpath -ldflags="-s -w" -o ./bin/deckopt.exe ./cmd/deckopt
+go build -trimpath -ldflags="-s -w" -o ./bin/arena.exe ./cmd/arena
+go build -trimpath -ldflags="-s -w" -o ./bin/replayminer.exe ./cmd/replayminer
 go build -trimpath -ldflags="-s -w -H=windowsgui" -o ./bin/edopgui.exe ./cmd/edopgui
 
 # 4. Run full test suite
@@ -86,9 +116,9 @@ go test -count=1 ./...
 EDOPBot is built on top of and inspired by the work of the open-source Yu-Gi-Oh and Go communities:
 
 - **[MyGo](https://github.com/egoist/mygo)** by [@egoist](https://github.com/egoist) — Pure-Go cross-platform native desktop GUI framework powering `edopgui.exe` and `deckopt -gui` (native WebView2/WKWebView/WebKitGTK windows, custom in-process protocol, OS file dialogs, and application menus).
-- **[ProjectIgnis / EDOPro](https://github.com/ProjectIgnis)** (`ygopro-core`, `CardScripts`, `LFLists`, `BabelCDB`) — Core Yu-Gi-Oh! duel simulation engine, Lua card scripts, English card database, and official TCG/OCG banlist files.
-- **[MyCard / ygopro-database](https://github.com/mycard/ygopro-database)** — Offline localized Japanese card database (`locales/ja-JP/cards.cdb`) and official English/Japanese archetype setcode strings (`strings.conf`).
-- **[Yu-Gi-Oh! Meta](https://www.yugiohmeta.com)** & **[Master Duel Meta](https://www.masterduelmeta.com)** — Optional on-demand tournament meta deck-type breakdowns and Master Duel banlist / released card pool data.
+- **[ProjectIgnis / EDOPro](https://github.com/ProjectIgnis)** (`ygopro-core`, `CardScripts`, `LFLists`, `BabelCDB`) — Core Yu-Gi-Oh! duel simulation engine, Lua card scripts, English card database, `.yrpX` replay format, and official TCG/OCG banlist files.
+- **[MyCard / ygopro-database](https://github.com/mycard/ygopro-database)** & **MyCard Arena** — Offline localized Japanese card database (`locales/ja-JP/cards.cdb`), official English/Japanese archetype setcode strings (`strings.conf`), and optional OCG ranked analytics.
+- **[YGOPRODeck](https://ygoprodeck.com)**, **[Yu-Gi-Oh! Meta](https://www.yugiohmeta.com)** & **[Master Duel Meta](https://www.masterduelmeta.com)** — Optional on-demand tournament meta deck-type breakdowns, staple pools, and Master Duel banlist / released card pool data.
 - **[modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite)** — Pure-Go SQLite driver used to read `cards.cdb`, `cards_ja.cdb`, and `card_index.db` offline.
 - **[nordic.nvim](https://github.com/AlexvZyl/nordic.nvim)** by AlexvZyl — MyGo's Nordic palette. **[Google Fonts](https://fonts.google.com/)** — bundled Plus Jakarta Sans, Inter, and JetBrains Mono files served locally.
 

@@ -90,5 +90,6 @@ EDOPBot is built on top of and inspired by the work of the open-source Yu-Gi-Oh 
 - **[MyCard / ygopro-database](https://github.com/mycard/ygopro-database)** — Offline localized Japanese card database (`locales/ja-JP/cards.cdb`) and official English/Japanese archetype setcode strings (`strings.conf`).
 - **[Yu-Gi-Oh! Meta](https://www.yugiohmeta.com)** & **[Master Duel Meta](https://www.masterduelmeta.com)** — Optional on-demand tournament meta deck-type breakdowns and Master Duel banlist / released card pool data.
 - **[modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite)** — Pure-Go SQLite driver used to read `cards.cdb`, `cards_ja.cdb`, and `card_index.db` offline.
+- **[nordic.nvim](https://github.com/AlexvZyl/nordic.nvim)** by AlexvZyl — MyGo's Nordic palette. **[Google Fonts](https://fonts.google.com/)** — bundled Plus Jakarta Sans, Inter, and JetBrains Mono files served locally.
 
 *Yu-Gi-Oh! and all card names, images, and related properties are trademarks of Studio Dice / SHUEISHA, TV TOKYO, and KONAMI. This project is an unofficial fan-made tool for educational and offline playtesting purposes.*

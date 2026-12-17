@@ -2,12 +2,13 @@ package deckoptui
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -24,6 +25,9 @@ import (
 
 //go:embed ui/index.html
 var uiHTML []byte
+
+//go:embed ui/fonts/*.woff2 ui/fonts/OFL-*.txt
+var uiFonts embed.FS
 
 const (
 	maxAPIRequestBytes = 2 << 20 // 2 MiB max JSON request payload
@@ -151,6 +155,32 @@ func NewHandler(cfg Config) http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(uiHTML)
+	})
+
+	mux.HandleFunc("/fonts/", func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/fonts/")
+		if name == "" || path.Base(name) != name {
+			http.NotFound(w, r)
+			return
+		}
+		contentType := ""
+		switch {
+		case strings.HasSuffix(name, ".woff2"):
+			contentType = "font/woff2"
+		case strings.HasPrefix(name, "OFL-") && strings.HasSuffix(name, ".txt"):
+			contentType = "text/plain; charset=utf-8"
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		font, err := uiFonts.ReadFile("ui/fonts/" + name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		_, _ = w.Write(font)
 	})
 
 	mux.HandleFunc("/api/default", func(w http.ResponseWriter, r *http.Request) {
@@ -597,6 +627,102 @@ func NewHandler(cfg Config) http.Handler {
 			"result":   res,
 			"jp_names": collectJPNames(res.Report, curLoc),
 			"elapsed":  time.Since(start).Round(time.Millisecond).String(),
+		})
+	})
+
+	mux.HandleFunc("/api/freeform-build", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		_, curBL, curLoc, _ := getData()
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
+		var req struct {
+			Attribute       string  `json:"attribute"`
+			Race            string  `json:"race"`
+			Mechanic        string  `json:"mechanic"`
+			Playstyle       string  `json:"playstyle"`
+			Format          string  `json:"format"`
+			TargetMainSize  int     `json:"target_main_size"`
+			TargetSideSize  int     `json:"target_side_size"`
+			Optimize        bool    `json:"optimize"`
+			Generations     int     `json:"generations"`
+			SimHands        int     `json:"sim_hands"`
+			OppHandTrapRate float64 `json:"opp_ht_rate"`
+			Seed            uint64  `json:"seed"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		jobCtx, finishJob, ok := beginHeavyJob(r.Context())
+		if !ok {
+			writeJSONErr(w, http.StatusConflict, fmt.Errorf("another build or optimization job is already running"))
+			return
+		}
+		defer finishJob()
+
+		if req.Format == "" {
+			req.Format = defaultFormat
+		}
+		req.Generations = clampAPIGenerations(req.Generations)
+		if req.SimHands > 256 {
+			req.SimHands = 256
+		}
+		if deckbuilder.NormalizeFormat(req.Format) == deckbuilder.FormatMD {
+			req.TargetSideSize = 0
+		} else if req.TargetSideSize <= 0 {
+			req.TargetSideSize = 15
+		}
+
+		start := time.Now()
+		res, err := deckbuilder.BuildFreeformDeck(jobCtx, cfg.Lookup, curBL, cfg.Pool, deckbuilder.FreeformDeckConfig{
+			Attribute:       req.Attribute,
+			Race:            req.Race,
+			Mechanic:        req.Mechanic,
+			Playstyle:       req.Playstyle,
+			Format:          req.Format,
+			TargetMainSize:  req.TargetMainSize,
+			TargetExtraSize: 15,
+			TargetSideSize:  req.TargetSideSize,
+			Optimize:        req.Optimize,
+			Generations:     req.Generations,
+			SimHands:        req.SimHands,
+			OppHandTrapRate: req.OppHandTrapRate,
+			Seed:            req.Seed,
+		})
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		suggestions := deckbuilder.SuggestCardsForDeck(res.Deck, cfg.Lookup, curBL.Get(req.Format), curLoc, 10)
+		jpNames := collectJPNames(res.Report, curLoc)
+		if curLoc != nil && curLoc.JACount() > 0 {
+			if jpNames == nil {
+				jpNames = make(map[uint32]string)
+			}
+			addJPName := func(code uint32) {
+				if ja, ok := curLoc.GetJA(code); ok && ja.Name != "" {
+					jpNames[code] = ja.Name
+				}
+			}
+			for _, suggestion := range suggestions.Additions {
+				if suggestion.JapaneseName != "" {
+					jpNames[suggestion.Code] = suggestion.JapaneseName
+				} else {
+					addJPName(suggestion.Code)
+				}
+			}
+			for _, swap := range suggestions.Swaps {
+				addJPName(swap.OutCode)
+				addJPName(swap.InCode)
+			}
+		}
+		writeJSON(w, map[string]any{
+			"result":      res,
+			"suggestions": suggestions,
+			"jp_names":    jpNames,
+			"elapsed":     time.Since(start).Round(time.Millisecond).String(),
 		})
 	})
 

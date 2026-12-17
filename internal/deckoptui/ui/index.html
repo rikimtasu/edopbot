@@ -5,26 +5,78 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>EDOPBot — Offline Auto-Deck Builder &amp; Optimizer</title>
 <style>
+  @font-face { font-family: "Plus Jakarta Sans"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/PlusJakartaSans-Regular.woff2") format("woff2"); }
+  @font-face { font-family: "Plus Jakarta Sans"; font-style: normal; font-weight: 500; font-display: swap; src: url("/fonts/PlusJakartaSans-Medium.woff2") format("woff2"); }
+  @font-face { font-family: "Plus Jakarta Sans"; font-style: normal; font-weight: 600; font-display: swap; src: url("/fonts/PlusJakartaSans-SemiBold.woff2") format("woff2"); }
+  @font-face { font-family: "Plus Jakarta Sans"; font-style: normal; font-weight: 700; font-display: swap; src: url("/fonts/PlusJakartaSans-Bold.woff2") format("woff2"); }
+  @font-face { font-family: "Inter"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/Inter-Regular.woff2") format("woff2"); }
+  @font-face { font-family: "Inter"; font-style: normal; font-weight: 600; font-display: swap; src: url("/fonts/Inter-SemiBold.woff2") format("woff2"); }
+  @font-face { font-family: "Inter"; font-style: normal; font-weight: 700; font-display: swap; src: url("/fonts/Inter-Bold.woff2") format("woff2"); }
+  @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/JetBrainsMono-Regular.woff2") format("woff2"); }
+  @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 600; font-display: swap; src: url("/fonts/JetBrainsMono-SemiBold.woff2") format("woff2"); }
   :root {
-    --bg: #0f172a;
-    --panel: #1e293b;
-    --panel2: #0b1220;
-    --border: #334155;
-    --text: #e2e8f0;
-    --muted: #94a3b8;
-    --accent: #38bdf8;
-    --accent2: #a78bfa;
-    --ok: #4ade80;
-    --warn: #fbbf24;
-    --bad: #f87171;
+    color-scheme: dark;
+    --bg: #191D24;
+    --panel: #242933;
+    --panel2: #1E222A;
+    --panel-hover: #2E3440;
+    --border: #3B4252;
+    --border-strong: #4C566A;
+    --text: #ECEFF4;
+    --text-body: #D8DEE9;
+    --muted: #BBC3D4;
+    --subtle: #60728A;
+    --accent: #88C0D0;
+    --accent-hover: #9FC6C5;
+    --accent2: #D08770;
+    --ok: #A3BE8C;
+    --warn: #EBCB8B;
+    --bad: #BF616A;
+    --button-ink: #191D24;
+    --zebra: rgba(46, 52, 64, 0.35);
+    --frame-effect: #D08770;
+    --frame-normal: #EBCB8B;
+    --frame-ritual: #81A1C1;
+    --frame-fusion: #B48EAD;
+    --frame-synchro: #ECEFF4;
+    --frame-xyz: #E7C173;
+    --frame-link: #5E81AC;
+    --frame-spell: #8FBCBB;
+    --frame-trap: #BE9DB8;
+    --font-sans: "Plus Jakarta Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+    --font-inter: "Inter", "Noto Sans JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #ECEFF4;
+    --panel: #E5E9F0;
+    --panel2: #D8DEE9;
+    --panel-hover: #D8DEE9;
+    --border: #C0C8D6;
+    --border-strong: #AAB4C3;
+    --text: #2E3440;
+    --text-body: #3B4252;
+    --muted: #4C566A;
+    --subtle: #60728A;
+    --accent: #5E81AC;
+    --accent-hover: #81A1C1;
+    --accent2: #D08770;
+    --ok: #668C63;
+    --warn: #A77D2C;
+    --bad: #BF616A;
+    --button-ink: #191D24;
+    --zebra: rgba(46, 52, 64, 0.07);
+    --frame-synchro: #4C566A;
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-family: var(--font-sans);
     background: var(--bg);
-    color: var(--text);
-    line-height: 1.5;
+    color: var(--text-body);
+    font-size: 14px;
+    line-height: 1.55;
   }
   header {
     padding: 14px 20px;
@@ -32,7 +84,7 @@
     background: var(--panel2);
   }
   .header-inner {
-    max-width: 920px;
+    max-width: 1480px;
     margin: 0 auto;
     display: flex;
     align-items: center;
@@ -64,8 +116,17 @@
     gap: 12px;
     align-items: end;
   }
+  .freeform-controls {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+    gap: 8px;
+    align-items: end;
+  }
+  .freeform-controls button { white-space: nowrap; }
   @media (max-width: 680px) {
     .controls-grid { grid-template-columns: 1fr; }
+    .freeform-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .freeform-controls button { grid-column: 1 / -1; }
   }
   label {
     font-size: 12px;
@@ -717,7 +778,7 @@
     font-size: 12px;
   }
   .trace-step-num {
-    font-family: ui-monospace, monospace;
+    font-family: var(--font-mono);
     color: var(--accent);
     font-weight: 700;
     min-width: 24px;
@@ -936,26 +997,281 @@
     font-size: 12px;
     color: #fecaca;
   }
+
+  /* MyGo desktop workspace and Nordic palette. */
+  html, body { min-height: 100%; }
+  body { font-variant-numeric: tabular-nums; }
+  body[data-font="inter"] { font-family: var(--font-inter); }
+  body[data-font="system"] { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body[data-text-size="large"] { font-size: 16px; }
+  header { background: var(--panel2); border-color: var(--border); }
+  .header-inner { max-width: 1480px; align-items: center; }
+  header h1 { color: var(--text); font-size: 20px; }
+  .sub { color: var(--muted); font-size: 12px; }
+  main { max-width: 1480px; margin: 0 auto; padding: 14px 22px 36px; }
+  .card, details.drawer { background: var(--panel); border-color: var(--border); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12); }
+  input, select, textarea, .lore-box, pre, .search-results-wrap, .arch-dropdown, .bot-log-console {
+    background: var(--panel2); color: var(--text-body); border-color: var(--border-strong);
+  }
+  input::placeholder, textarea::placeholder { color: var(--subtle); opacity: 1; }
+  button { color: var(--button-ink); background: var(--accent); font: inherit; font-weight: 700; }
+  button:hover { background: var(--accent-hover); }
+  button.secondary { color: var(--text-body); background: var(--panel-hover); border: 1px solid var(--border-strong); }
+  button.secondary:hover { background: var(--border); }
+  button.primary2 { color: var(--button-ink); background: var(--accent2); }
+  button.primary2:hover { filter: brightness(1.08); }
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px;
+  }
+  .tab-btn.active, .sub-chip.active, .pill.active { background: var(--panel-hover); color: var(--text); border-color: var(--border-strong); }
+  .pill, .badge, .chip, .sub-chip { color: var(--text-body); border-color: var(--border-strong); }
+  .badge { background: var(--panel-hover); }
+  .ok { color: var(--ok); }
+  .warn { color: var(--warn); }
+  .bad { color: var(--bad); }
+  .jp-sub { color: var(--muted); }
+  .desc-snip { font-size: 12px; color: var(--muted); }
+  .stat .k, th, .chip small, .arch-group-hdr, .arch-opt-meta, .bot-stat .lbl, .mini-btn, .qty-ctrl button, .pill, .cap-pill, .sub-chip,
+  .trace-metrics, .mode-pill, .combo-card-chip, .cat-pill, .link-center { font-size: 12px; }
+  [style*="font-size:11px"], [style*="font-size: 11px"], [style*="font-size:10px"], [style*="font-size: 10px"],
+  [style*="font-size:11.5px"], [style*="font-size: 11.5px"], [style*="font-size:10.5px"], [style*="font-size: 10.5px"] { font-size: 12px !important; }
+  table { border-color: var(--border); }
+  th { background: var(--panel-hover); color: var(--muted); border-color: var(--border); padding: 10px 12px; }
+  td { border-color: var(--border); padding: 10px 12px; }
+  tbody tr:nth-child(even) { background: var(--zebra); }
+  tbody tr:hover { background: color-mix(in srgb, var(--accent) 13%, var(--panel)); }
+  details.drawer > summary { color: var(--text); background: var(--panel); }
+  details.drawer[open] > summary, details.drawer > summary:hover { background: var(--panel-hover); }
+  .modal-card { color: var(--text-body); background: var(--panel); border-color: var(--border-strong); }
+  .bot-stat { background: var(--panel2); border-color: var(--border); }
+  .bot-stat .val { color: var(--text); }
+  .bot-log-console { color: var(--text-body); border-color: var(--border); font-family: var(--font-mono); }
+  .randomizer-banner, .warn-box { color: var(--text-body); }
+  .header-inner { gap: 14px; }
+  .header-controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 12px; }
+  .readability-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .readability-controls label { display: flex; align-items: center; gap: 5px; margin: 0; color: var(--muted); font-size: 12px; }
+  .readability-controls select { width: auto; min-width: 104px; padding: 5px 7px; font-size: 12px; }
+  .top-tabs { display: flex; flex-wrap: wrap; gap: 5px; margin-left: auto; }
+  .top-tabs .tab-btn { color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 7px; padding: 8px 11px; font-size: 13px; }
+  .top-tabs .tab-btn.active { color: var(--text); background: var(--panel-hover); border-color: var(--border); }
+  .deck-status-strip { position: sticky; top: 0; z-index: 30; display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 14px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 9px; background: color-mix(in srgb, var(--panel2) 94%, transparent); box-shadow: 0 5px 16px rgba(0,0,0,.18); }
+  .deck-status-counts, .deck-status-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .deck-count { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--muted); }
+  .deck-count strong { color: var(--text); font-size: 14px; }
+  .stat { min-height: 102px; padding: 16px; border-color: var(--border); background: var(--panel2); }
+  .stat .v { font-size: 25px; }
+  .badge.illegal { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, var(--panel)); border-color: color-mix(in srgb, var(--bad) 55%, var(--border)); }
+  .badge.legal { color: var(--ok); background: color-mix(in srgb, var(--ok) 13%, var(--panel)); border-color: color-mix(in srgb, var(--ok) 55%, var(--border)); }
+  .search-results-wrap thead th, .arch-group-hdr { background: var(--panel-hover); }
+  .qty-ctrl button:hover { background: var(--accent); color: var(--button-ink); }
+  .qty-ctrl button.del-btn:hover { background: var(--bad); color: var(--button-ink); }
+  .cap-2 { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, var(--panel)); border-color: var(--accent); }
+  .cap-1 { color: var(--warn); background: color-mix(in srgb, var(--warn) 15%, var(--panel)); border-color: var(--warn); }
+  .cap-0 { color: var(--bad); background: color-mix(in srgb, var(--bad) 15%, var(--panel)); border-color: var(--bad); }
+  .trace-act { color: var(--text); }
+  .deck-status-actions button { padding: 6px 9px; font-size: 12px; }
+  #status { color: var(--muted); min-width: 100px; }
+  .workspace-panel { min-width: 0; }
+  .workspace-tabs, .subworkspace-tabs, .workbench-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; padding: 5px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel2); }
+  .workspace-tabs button, .subworkspace-tabs button, .workbench-tabs button { color: var(--muted); background: transparent; border: 1px solid transparent; padding: 8px 12px; }
+  .workspace-tabs button.active, .subworkspace-tabs button.active, .workbench-tabs button.active { color: var(--text); background: var(--panel-hover); border-color: var(--border); }
+  .editor-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(400px, 0.85fr); align-items: start; gap: 16px; }
+  .deck-column, .workbench, .analyzer-grid, .bot-workspace, .test-hand-workspace { min-width: 0; }
+  .deck-column-heading, .workbench-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+  .deck-column-heading h2, .workbench-heading h2 { margin: 0; color: var(--text); font-size: 17px; }
+  .deck-view-switch { display: flex; gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel2); }
+  .deck-view-switch button { padding: 5px 9px; color: var(--muted); background: transparent; border: 0; font-size: 12px; }
+  .deck-view-switch button.active { color: var(--text); background: var(--panel-hover); }
+  .workbench { padding: 14px; }
+  .workbench-tabs { margin: 0 -2px 12px; }
+  .workbench-tabs button { padding: 7px 9px; font-size: 12px; }
+  .workbench-pane, .analyzer-pane { min-width: 0; }
+  .analyzer-overview-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+  .analyzer-overview-grid #analyzerKpiMount { grid-column: 1 / -1; }
+  .analyzer-overview-grid > * { min-width: 0; }
+  #analyzerKpiMount .card { margin-bottom: 0; }
+  .decklist-table-wrap { overflow: auto; }
+  #cardsDrawer { margin: 0 0 12px; }
+  #cardsDrawer > summary { display: none; }
+  #cardsDrawer .drawer-body { padding: 0; }
+  #cardsDrawer table { min-width: 620px; }
+  #cardsBody .deck-section-header td { padding: 7px 12px; color: var(--muted); background: var(--panel-hover); font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+  #cardsBody tr td:first-child { border-left: 3px solid var(--frame-effect); }
+  #cardsBody tr.frame-normal td:first-child { border-left-color: var(--frame-normal); }
+  #cardsBody tr.frame-ritual td:first-child { border-left-color: var(--frame-ritual); }
+  #cardsBody tr.frame-fusion td:first-child { border-left-color: var(--frame-fusion); }
+  #cardsBody tr.frame-synchro td:first-child { border-left-color: var(--frame-synchro); }
+  #cardsBody tr.frame-xyz td:first-child { border-left-color: var(--frame-xyz); }
+  #cardsBody tr.frame-link td:first-child { border-left-color: var(--frame-link); }
+  #cardsBody tr.frame-spell td:first-child { border-left-color: var(--frame-spell); }
+  #cardsBody tr.frame-trap td:first-child { border-left-color: var(--frame-trap); }
+  #cardsDrawer .card-title-btn { color: var(--text); font-size: 13px; }
+  #cardsDrawer .jp-sub { display: block; margin-top: 1px; color: var(--muted); font-size: 12px; }
+  .deck-visual-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 9px; padding: 10px; }
+  .deck-visual-section { grid-column: 1 / -1; min-width: 0; }
+  .deck-visual-section h3 { margin: 2px 0 8px; color: var(--muted); font-size: 13px; }
+  .deck-visual-section-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 9px; }
+  .deck-visual-card { position: relative; overflow: hidden; min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); }
+  .deck-visual-card .art { display: block; width: 100%; aspect-ratio: .72; object-fit: cover; background: var(--panel-hover); }
+  .deck-visual-card .art-placeholder { display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; }
+  .deck-visual-card .count { position: absolute; top: 6px; right: 6px; padding: 3px 6px; border-radius: 999px; color: var(--button-ink); background: var(--accent); font-weight: 800; }
+  .deck-visual-card .title { overflow: hidden; padding: 6px 7px 1px; color: var(--text); font-size: 12px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+  .deck-visual-card .jp { overflow: hidden; padding: 0 7px 6px; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+  .deck-visual-card .quick-actions { position: absolute; inset: auto 0 38px; display: flex; justify-content: center; gap: 6px; padding: 8px; opacity: 0; background: linear-gradient(transparent, rgba(0,0,0,.75)); transition: opacity .15s ease; }
+  .deck-visual-card:hover .quick-actions, .deck-visual-card:focus-within .quick-actions { opacity: 1; }
+  .deck-visual-card .quick-actions button { min-width: 32px; padding: 4px 8px; border: 0; }
+  body[data-deck-view="grid"] #deckTableWrap { display: none; }
+  body[data-deck-view="table"] #deckVisualGrid { display: none; }
+  #ydkDrawer textarea { min-height: 260px; font-family: var(--font-mono); }
+  .test-hand-workspace > .card { width: 100%; }
+  #testHandDrawer > summary { display: none; }
+  #testHandDrawer .drawer-body { padding: 14px; }
+  #testHandOpeningWrap, #testHandTraceWrap, #testHandEndBoardWrap { padding: 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel2); }
+  #testHandOpeningWrap, #testHandTraceWrap, #testHandEndBoardWrap, #testHandOpeningWrap .hand-strip, #testHandTraceWrap .hand-strip, #testHandEndBoardWrap .hand-strip { gap: 12px; }
+  .hand-card-thumb { width: 132px; padding: 7px; }
+  .hand-card-thumb img, .hand-card-thumb svg { width: 116px; height: 168px; }
+  .hand-card-thumb .cname { font-size: 12px; }
+  .hand-card-thumb .cmeta { font-size: 12px; }
+  #testHandEndBoardWrap { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
+  #testHandEndBoard { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
+  .bot-workspace { display: grid; grid-template-columns: minmax(360px, .82fr) minmax(0, 1.18fr); gap: 18px; align-items: start; }
+  .bot-connection, .bot-monitor { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel2); }
+  .bot-monitor .bot-hud { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bot-stat .val { font-variant-numeric: tabular-nums; }
+  .bot-stat:nth-child(2) .val, .bot-stat:nth-child(3) .val { font-size: 25px; }
+  .bot-log-console { min-height: 420px; max-height: 65vh; font-size: 12px; line-height: 1.6; }
+  .kpi-grid, .stat, .deck-status-counts, .qty-ctrl, .bot-hud, .atk-def, .copy-count, .lp-value { font-variant-numeric: tabular-nums; }
+  @media (max-width: 1023px) {
+    .editor-grid, .bot-workspace { grid-template-columns: minmax(0, 1fr); }
+    .analyzer-overview-grid { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 760px) {
+    header { padding: 12px; }
+    .header-inner { align-items: flex-start; }
+    .header-controls { width: 100%; justify-content: flex-start; }
+    .top-tabs { margin-left: 0; }
+    main { padding: 12px 10px 26px; }
+    .deck-status-strip { align-items: flex-start; }
+    .deck-status-actions { width: 100%; }
+    .workspace-tabs button { flex: 1 1 42%; }
+    .bot-monitor .bot-hud { grid-template-columns: minmax(0, 1fr); }
+  }
 </style>
 </head>
 <body>
 <header>
   <div class="header-inner">
     <div>
-      <h1>EDOPBot &mdash; Deck Builder &amp; Optimizer</h1>
-      <span class="sub">100% Offline &middot; EN &amp; 日本語 Local Card DB &middot; Multi-Engine Combo &amp; Seed Auto-Build</span>
+      <h1>MyGo &mdash; EDOPBot Deck Workspace</h1>
+      <span class="sub">Offline deck building, analysis, test hands, and EDOPro play</span>
     </div>
-    <div class="top-tabs">
-      <button id="tabBtnBuilder" class="tab-btn active" onclick="switchMainTab('builder')">Deck Builder</button>
-      <button id="tabBtnBot" class="tab-btn" onclick="switchMainTab('bot')">Play / Bot</button>
+    <div class="header-controls">
+      <nav class="top-tabs" aria-label="Primary workspace">
+        <button id="tabBtnEditor" class="tab-btn active" onclick="switchMainTab('editor')">Deck Editor</button>
+        <button id="tabBtnAnalyzer" class="tab-btn" onclick="switchMainTab('analyzer')">Analyzer &amp; Odds</button>
+        <button id="tabBtnTestHand" class="tab-btn" onclick="switchMainTab('testhand')">Test Hand</button>
+        <button id="tabBtnBot" class="tab-btn" onclick="switchMainTab('bot')">Play / Bot</button>
+      </nav>
+      <div class="readability-controls" aria-label="Appearance settings">
+        <label>Theme
+          <select id="themePreference" onchange="setThemePreference(this.value)">
+            <option value="nordic">Nordic</option>
+            <option value="light">Light</option>
+          </select>
+        </label>
+        <label>Font
+          <select id="fontPreference" onchange="setFontPreference(this.value)">
+            <option value="jakarta">Plus Jakarta</option>
+            <option value="inter">Inter</option>
+            <option value="system">System</option>
+          </select>
+        </label>
+        <label>Text
+          <select id="textSizePreference" onchange="setTextSizePreference(this.value)">
+            <option value="normal">Normal (14px)</option>
+            <option value="large">Large (16px)</option>
+          </select>
+        </label>
+      </div>
     </div>
   </div>
 </header>
 
 <main>
+<div class="deck-status-strip" aria-label="Deck status and file actions">
+  <div class="deck-status-counts">
+    <span class="deck-count">Main <strong id="statusMainCount">0</strong></span>
+    <span class="deck-count">Extra <strong id="statusExtraCount">0</strong></span>
+    <span class="deck-count">Side <strong id="statusSideCount">0</strong></span>
+    <span id="statusLegalMount"></span>
+  </div>
+  <div class="deck-status-actions">
+    <span id="statusFileActions" class="inline-tool-group"></span>
+    <span id="statusSnapshotActions" class="inline-tool-group"></span>
+    <span id="statusMessage"></span>
+  </div>
+</div>
+
 <div id="tabDeckBuilder">
+  <section id="workspaceEditor" class="workspace-panel">
+    <div class="editor-grid">
+      <div class="deck-column">
+        <div class="deck-column-heading">
+          <h2>Active Decklist</h2>
+          <div class="deck-view-switch" role="group" aria-label="Decklist view">
+            <button id="deckViewTableButton" type="button" class="active" onclick="setDeckView('table')">Table</button>
+            <button id="deckViewGridButton" type="button" onclick="setDeckView('grid')">Visual Grid</button>
+          </div>
+        </div>
+        <div id="decklistMount"></div>
+        <div class="workbench-heading"><h2>Raw .ydk</h2></div>
+        <div id="rawYdkMount"></div>
+      </div>
+      <section class="card workbench">
+        <div class="workbench-heading"><h2>Deck Workbench</h2></div>
+        <nav class="workbench-tabs" aria-label="Deck workbench">
+          <button id="workbenchTabSearch" class="active" onclick="switchWorkbenchTab('search')">Card Search</button>
+          <button id="workbenchTabAuto" onclick="switchWorkbenchTab('auto')">Auto-Build &amp; Randomizer</button>
+          <button id="workbenchTabFreeform" onclick="switchWorkbenchTab('freeform')">Freeform &amp; Splash</button>
+          <button id="workbenchTabSuggest" onclick="switchWorkbenchTab('suggest')">Smart Suggest</button>
+        </nav>
+        <div id="workbenchPaneSearch" class="workbench-pane"></div>
+        <div id="workbenchPaneAuto" class="workbench-pane hidden"></div>
+        <div id="workbenchPaneFreeform" class="workbench-pane hidden"></div>
+        <div id="workbenchPaneSuggest" class="workbench-pane hidden"></div>
+      </section>
+    </div>
+  </section>
+
+  <section id="workspaceAnalyzer" class="workspace-panel hidden">
+    <nav class="subworkspace-tabs" aria-label="Analyzer views">
+      <button id="analyzerTabOverview" class="active" onclick="switchAnalyzerTab('overview')">Overview &amp; KPIs</button>
+      <button id="analyzerTabCombo" onclick="switchAnalyzerTab('combo')">Combo Odds</button>
+      <button id="analyzerTabSmallWorld" onclick="switchAnalyzerTab('smallworld')">Small World</button>
+    </nav>
+    <div id="analyzerPaneOverview" class="analyzer-pane">
+      <div class="analyzer-overview-grid">
+        <div id="analyzerKpiMount"></div>
+        <div id="analyzerOddsMount"></div>
+        <div id="analyzerAuditMount"></div>
+        <div id="analyzerSidePlanMount"></div>
+        <div id="analyzerDiffMount"></div>
+        <div id="analyzerIssuesMount"></div>
+        <div id="analyzerSettingsMount"></div>
+      </div>
+    </div>
+    <div id="analyzerPaneCombo" class="analyzer-pane hidden"><div id="analyzerComboOddsMount"></div></div>
+    <div id="analyzerPaneSmallWorld" class="analyzer-pane hidden"><div id="analyzerSmallWorldMount"></div></div>
+  </section>
+
+  <section id="workspaceTestHand" class="workspace-panel test-hand-workspace hidden">
+    <div id="testHandMount"></div>
+  </section>
+
+  <div id="legacyWorkspaceContent" class="hidden">
   <!-- Primary Controls Card -->
-  <section class="card">
+  <section id="builderControls" class="card">
     <div class="controls-grid">
       <label>Banlist Format
         <select id="format" onchange="onFormatChange()">
@@ -1003,7 +1319,7 @@
         <button id="btnRandomizeDeck" class="primary2" onclick="runRandomizeDeck()">Randomize Deck</button>
       </span>
       <button id="btnAutoBuildSeed" onclick="runAutoBuildFromCards()">Auto-Build from Added Cards</button>
-      <span class="inline-tool-group" title="Preview injecting a splash engine before applying">
+      <span id="splashWorkbenchControls" class="inline-tool-group" title="Preview injecting a splash engine before applying">
         <select id="splashEngineSelect">
           <option value="">Splash Engine...</option>
         </select>
@@ -1028,11 +1344,71 @@
     </div>
   </section>
 
+  <section id="freeformBuilder" class="card" style="padding:12px 16px">
+    <div style="font-size:14px;font-weight:700;margin-bottom:9px">Freeform Theme Builder</div>
+    <div class="freeform-controls">
+      <label>Attribute
+        <select id="freeformAttribute">
+          <option value="">Any</option>
+          <option value="DARK">DARK</option>
+          <option value="LIGHT">LIGHT</option>
+          <option value="EARTH">EARTH</option>
+          <option value="WATER">WATER</option>
+          <option value="FIRE">FIRE</option>
+          <option value="WIND">WIND</option>
+        </select>
+      </label>
+      <label>Monster Type / Race
+        <select id="freeformRace">
+          <option value="">Any</option>
+          <option value="Dragon">Dragon</option>
+          <option value="Spellcaster">Spellcaster</option>
+          <option value="Warrior">Warrior</option>
+          <option value="Fiend">Fiend</option>
+          <option value="Machine">Machine</option>
+          <option value="Cyberse">Cyberse</option>
+          <option value="Zombie">Zombie</option>
+          <option value="Fairy">Fairy</option>
+          <option value="Beast-Warrior">Beast-Warrior</option>
+          <option value="Winged Beast">Winged Beast</option>
+          <option value="Psychic">Psychic</option>
+          <option value="Wyrm">Wyrm</option>
+          <option value="Plant">Plant</option>
+          <option value="Insect">Insect</option>
+          <option value="Rock">Rock</option>
+          <option value="Thunder">Thunder</option>
+          <option value="Aqua">Aqua</option>
+          <option value="Pyro">Pyro</option>
+          <option value="Dinosaur">Dinosaur</option>
+          <option value="Illusion">Illusion</option>
+        </select>
+      </label>
+      <label>Mechanic
+        <select id="freeformMechanic">
+          <option value="Synchro">Synchro</option>
+          <option value="Xyz">Xyz</option>
+          <option value="Fusion">Fusion</option>
+          <option value="Link">Link</option>
+          <option value="Ritual">Ritual</option>
+        </select>
+      </label>
+      <label>Playstyle
+        <select id="freeformPlaystyle">
+          <option value="Combo">Combo</option>
+          <option value="Midrange">Midrange</option>
+          <option value="Control">Control</option>
+          <option value="Going Second">Going Second</option>
+        </select>
+      </label>
+      <button id="btnFreeformBuild" class="primary2" onclick="runFreeformBuild()">Build Freeform Deck</button>
+    </div>
+  </section>
+
   <!-- Deck Randomizer Theme & Consistency Banner -->
   <div id="randomizerBanner" class="randomizer-banner hidden"></div>
 
   <!-- Card Search & Manual Deckbuilder -->
-  <section class="card">
+  <section id="cardSearchPanel" class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
       <strong style="font-size:14px">Card Search &amp; Manual Deckbuilder (EN / 日本語 / Card Text)</strong>
       <span id="searchMeta" style="font-size:12px;color:var(--muted)">Type English name, 日本語 (Kanji/Kana), Romaji, card text, or passcode</span>
@@ -1202,7 +1578,7 @@
   </section>
 
   <!-- Compact At-a-Glance Summary Strip -->
-  <section class="card">
+  <section id="deckKPIPanel" class="card">
     <div id="kpiGrid" class="kpi-grid"></div>
   </section>
 
@@ -1249,10 +1625,13 @@
       <span id="cardsMeta" class="drawer-meta">Click to inspect or edit cards</span>
     </summary>
     <div class="drawer-body">
-      <table>
-        <thead><tr><th>Qty</th><th>Card</th><th>Section</th><th>Roles</th><th>Synergy</th></tr></thead>
-        <tbody id="cardsBody"></tbody>
-      </table>
+      <div id="deckTableWrap" class="decklist-table-wrap">
+        <table>
+          <thead><tr><th>Qty</th><th>Card</th><th>Section</th><th>Roles</th><th>Synergy</th></tr></thead>
+          <tbody id="cardsBody"></tbody>
+        </table>
+      </div>
+      <div id="deckVisualGrid" class="deck-visual-grid hidden"></div>
     </div>
   </details>
 
@@ -1412,6 +1791,7 @@
     </div>
   </details>
 </div>
+</div>
 
 <!-- Play / Bot Launcher & Live Duel Monitor Tab -->
 <div id="tabPlayBot" class="hidden">
@@ -1427,6 +1807,8 @@
       </div>
     </div>
 
+    <div class="bot-workspace">
+    <div class="bot-connection">
     <div class="row">
       <label>Host IP<input id="botHost" type="text" value="127.0.0.1" style="width:140px"></label>
       <label>Port<input id="botPort" type="number" value="7911" min="1" max="65535" style="width:90px"></label>
@@ -1450,15 +1832,19 @@
       <span id="botActionMsg" style="font-size:12px;color:var(--muted);align-self:center">Ready to launch against local EDOPro LAN host.</span>
     </div>
 
+    </div>
+    <div class="bot-monitor">
     <div class="bot-hud">
       <div class="bot-stat"><div class="lbl">Turn / Phase</div><div id="botHudTurn" class="val">Turn 0</div></div>
-      <div class="bot-stat"><div class="lbl">Bot LP</div><div id="botHudSelfLP" class="val" style="color:var(--ok)">8000</div></div>
+      <div class="bot-stat"><div class="lbl">Self LP</div><div id="botHudSelfLP" class="val" style="color:var(--ok)">8000</div></div>
       <div class="bot-stat"><div class="lbl">Opponent LP</div><div id="botHudOppLP" class="val" style="color:var(--warn)">8000</div></div>
       <div class="bot-stat"><div class="lbl">Inferred Opponent</div><div id="botHudOppArch" class="val" style="font-size:15px">—</div></div>
       <div class="bot-stat"><div class="lbl">Last Decision</div><div id="botHudAction" class="val" style="font-size:13px">—</div></div>
     </div>
 
     <div id="botLogConsole" class="bot-log-console">Bot is idle. Click "Start Bot with Current Deck" to connect to EDOPro.</div>
+    </div>
+    </div>
   </section>
 </div>
 </main>
@@ -1822,7 +2208,7 @@ async function loadDefault() {
 }
 
 function setBusy(busy, msg) {
-  ['btnAnalyze', 'btnOpt', 'btnAutoBuild', 'btnRandomizeDeck', 'btnSmartSuggest', 'btnAutoBuildSeed', 'btnRepair', 'btnUpdateMeta', 'btnOpenYDK', 'btnSaveYDK'].forEach(id => {
+  ['btnAnalyze', 'btnOpt', 'btnAutoBuild', 'btnRandomizeDeck', 'btnFreeformBuild', 'btnSmartSuggest', 'btnAutoBuildSeed', 'btnRepair', 'btnUpdateMeta', 'btnOpenYDK', 'btnSaveYDK'].forEach(id => {
     if ($(id)) $(id).disabled = busy;
   });
   $('status').textContent = msg || '';
@@ -2430,12 +2816,26 @@ function renderReport(rep, sim) {
     .join('');
 
   $('ydkMeta').textContent = `${rep.main_size} Main / ${rep.extra_size} Extra / ${rep.side_size} Side`;
+  $('statusMainCount').textContent = rep.main_size;
+  $('statusExtraCount').textContent = rep.extra_size;
+  $('statusSideCount').textContent = rep.side_size;
   const cards = rep.cards || [];
   $('cardsMeta').textContent = `${cards.length} unique cards (${rep.main_size}M / ${rep.extra_size}E / ${rep.side_size}S)`;
+  let renderedSection = '';
   $('cardsBody').innerHTML = cards.map(c => {
     const jp = currentJPNames[c.code] ? ` <span class="jp-sub">${escHtml(currentJPNames[c.code])}</span>` : '';
-    const secEsc = escHtml(c.section || 'Main');
-    return `<tr>
+    const section = String(c.section || 'main').toLowerCase();
+    const secEsc = escHtml(section[0].toUpperCase() + section.slice(1));
+    const sectionHeading = section !== renderedSection
+      ? `<tr class="deck-section-header"><td colspan="5">${secEsc} Deck</td></tr>`
+      : '';
+    renderedSection = section;
+    const type = Number(c.card_type || 0);
+    const frame = (type & 0x2) ? 'spell' : (type & 0x4) ? 'trap' :
+      (type & 0x800000) ? 'xyz' : (type & 0x4000000) ? 'link' :
+      (type & 0x2000) ? 'synchro' : (type & 0x40) ? 'fusion' :
+      (type & 0x80) ? 'ritual' : (type & 0x10) && !(type & 0x20) ? 'normal' : 'effect';
+    return `${sectionHeading}<tr class="frame-${frame}">
       <td>
         <span class="qty-ctrl">
           <button title="Remove 1 copy" onclick="adjustCardInDeck(${c.code}, '${secEsc}', -1)">−</button>
@@ -2453,6 +2853,34 @@ function renderReport(rep, sim) {
       <td>${c.synergy_hits}</td>
     </tr>`;
   }).join('') || '<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:12px">Deck is empty. Use Card Search above to add cards!</td></tr>';
+  const renderVisualCard = c => {
+    const title = c.name || String(c.code);
+    const jpName = currentJPNames[c.code] || '';
+    const image = `/api/cards/art?code=${c.code}`;
+    const section = escHtml(String(c.section || 'Main').toLowerCase());
+    return `<article class="deck-visual-card">
+      <img class="art" src="${image}" alt="${escHtml(title)}" loading="lazy" onerror="this.outerHTML='<div class=&quot;art art-placeholder&quot;>No Art</div>'">
+      <span class="count">×${c.copies}</span>
+      <div class="quick-actions">
+        <button title="Remove one copy" onclick="adjustCardInDeck(${c.code}, '${section}', -1)">−</button>
+        <button title="Add one copy" onclick="adjustCardInDeck(${c.code}, '${section}', 1)">+</button>
+        <button title="Remove all copies" onclick="removeCardFromDeck(${c.code}, '${section}')">×</button>
+      </div>
+      <div class="title" title="${escHtml(title)}">${escHtml(title)}</div>
+      ${jpName ? `<div class="jp" title="${escHtml(jpName)}">${escHtml(jpName)}</div>` : '<div class="jp">&nbsp;</div>'}
+    </article>`;
+  };
+  const visualSections = [
+    ['main', 'Main'],
+    ['extra', 'Extra'],
+    ['side', 'Side'],
+  ].map(([key, label]) => {
+    const sectionCards = cards.filter(c => String(c.section || 'main').toLowerCase() === key);
+    return sectionCards.length
+      ? `<section class="deck-visual-section"><h3>${label} Deck · ${sectionCards.reduce((sum, c) => sum + c.copies, 0)} cards</h3><div class="deck-visual-section-cards">${sectionCards.map(renderVisualCard).join('')}</div></section>`
+      : '';
+  }).join('');
+  $('deckVisualGrid').innerHTML = visualSections || '<div class="subtle">Deck is empty. Search for a card to get started.</div>';
 
   // Detailed odds + Turn-1 sim inside collapsible drawer
   $('oddsMeta').textContent = sim
@@ -2646,7 +3074,7 @@ function dismissRandomizerBanner() {
   if (b) b.classList.add('hidden');
 }
 
-function renderRandomizerBanner(modeUsed, themeSummary, rep, sim, elapsed) {
+function renderRandomizerBanner(modeUsed, themeSummary, rep, sim, elapsed, freeformBuild = false) {
   const b = $('randomizerBanner');
   if (!b) return;
   const g1 = (rep && rep.going_first_5) ? rep.going_first_5 : null;
@@ -2662,6 +3090,8 @@ function renderRandomizerBanner(modeUsed, themeSummary, rep, sim, elapsed) {
     stats.push(`Avg Score: ${Number(sim.avg_board_score || 0).toFixed(1)}`);
   }
   if (elapsed) stats.push(elapsed);
+  const repeatLabel = freeformBuild ? 'Build Again' : 'Re-Roll';
+  const repeatAction = freeformBuild ? 'runFreeformBuild()' : 'runRandomizeDeck()';
 
   b.innerHTML = `
     <div>
@@ -2672,7 +3102,7 @@ function renderRandomizerBanner(modeUsed, themeSummary, rep, sim, elapsed) {
       <div class="randomizer-banner-stats">${escHtml(stats.join(' · '))}</div>
     </div>
     <div style="display:flex;gap:6px;align-items:center">
-      <button type="button" class="mini-btn" onclick="runRandomizeDeck()">Re-Roll</button>
+      <button type="button" class="mini-btn" onclick="${repeatAction}">${repeatLabel}</button>
       <button type="button" class="secondary mini-btn" onclick="dismissRandomizerBanner()">Dismiss</button>
     </div>`;
   b.classList.remove('hidden');
@@ -2692,6 +3122,7 @@ function renderSmartSuggestions(sugs, autoOpen) {
 
   drawer.classList.remove('hidden');
   if (autoOpen) drawer.open = true;
+  if (activeMainTab === 'editor') switchWorkbenchTab('suggest');
 
   $('smartSuggestMeta').textContent = `${adds.length} suggestion${adds.length === 1 ? '' : 's'} · ${swaps.length} swap${swaps.length === 1 ? '' : 's'}${gaps.length > 0 ? ` · ${gaps.length} note${gaps.length === 1 ? '' : 's'}` : ''}`;
   $('smartSuggestSummary').textContent = sugs.summary || '';
@@ -2846,6 +3277,50 @@ async function runRandomizeDeck() {
   }
 }
 
+async function runFreeformBuild() {
+  const fmt = $('format').value;
+  const attribute = $('freeformAttribute').value;
+  const race = $('freeformRace').value;
+  const mechanic = $('freeformMechanic').value;
+  const playstyle = $('freeformPlaystyle').value;
+  const theme = [attribute, race, mechanic, playstyle].filter(Boolean).join(' ');
+  setBusy(true, `Building ${theme} freeform deck (${fmt.toUpperCase()})...`);
+  try {
+    const res = await fetch('/api/freeform-build', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        attribute: attribute,
+        race: race,
+        mechanic: mechanic,
+        playstyle: playstyle,
+        format: fmt,
+        target_main_size: parseInt($('targetSize').value || '40', 10),
+        target_side_size: fmt === 'md' ? 0 : 15,
+        optimize: $('autoOpt').checked,
+        generations: parseInt($('gens').value || '35', 10),
+        sim_hands: parseInt($('simHands').value || '0', 10),
+        opp_ht_rate: parseFloat($('oppHtRate').value || '0'),
+        seed: parseInt($('seed').value || '42', 10)
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    if (data.jp_names) Object.assign(currentJPNames, data.jp_names);
+    const r = data.result;
+    $('ydk').value = r.ydk;
+    currentDeckName = (r.deck && r.deck.name) ? r.deck.name : 'freeform_deck';
+    renderReport(r.report, r.sim);
+    renderBanlistStatus(r.banlist, r.validation_issues, r.banlist_adjustments);
+    renderDiffs(r.opt_result, data.elapsed);
+    renderRandomizerBanner('freeform', r.deck_type_name, r.report, r.sim, data.elapsed, true);
+    renderSmartSuggestions(data.suggestions, true);
+    setBusy(false, `Built ${r.deck_type_name} (${data.elapsed}).`);
+  } catch (e) {
+    setBusy(false, 'Error: ' + e.message);
+  }
+}
+
 async function runRepair() {
   const fmt = $('format').value;
   setBusy(true, `Repairing deck for ${fmt.toUpperCase()}...`);
@@ -2971,17 +3446,152 @@ function saveYDKSmart() {
   }
 }
 
-// --- Main Tab Switcher (Deck Builder vs Play / Bot) ---
-let activeMainTab = 'builder';
+// --- Workspace navigation ---
+let activeMainTab = 'editor';
 let botPollTimer = null;
 let lastTestHandGoingSecond = false;
 let lastTestHandSeed = 0;
 
+function moveWorkspaceNode(id, targetId) {
+  const node = $(id);
+  const target = $(targetId);
+  if (node && target) target.appendChild(node);
+}
+
+function mountWorkspaceLayout() {
+  [
+    ['cardsDrawer', 'decklistMount'],
+    ['ydkDrawer', 'rawYdkMount'],
+    ['cardSearchPanel', 'workbenchPaneSearch'],
+    ['builderControls', 'workbenchPaneAuto'],
+    ['randomizerBanner', 'workbenchPaneAuto'],
+    ['freeformBuilder', 'workbenchPaneFreeform'],
+    ['splashWorkbenchControls', 'workbenchPaneFreeform'],
+    ['smartSuggestDrawer', 'workbenchPaneSuggest'],
+    ['deckKPIPanel', 'analyzerKpiMount'],
+    ['oddsDrawer', 'analyzerOddsMount'],
+    ['auditDrawer', 'analyzerAuditMount'],
+    ['sidePlanDrawer', 'analyzerSidePlanMount'],
+    ['diffDrawer', 'analyzerDiffMount'],
+    ['issuesDrawer', 'analyzerIssuesMount'],
+    ['settingsDrawer', 'analyzerSettingsMount'],
+    ['comboOddsDrawer', 'analyzerComboOddsMount'],
+    ['smallWorldDrawer', 'analyzerSmallWorldMount'],
+    ['testHandDrawer', 'testHandMount'],
+  ].forEach(([id, targetId]) => moveWorkspaceNode(id, targetId));
+
+  moveWorkspaceNode('legalityBadge', 'statusLegalMount');
+  moveWorkspaceNode('btnOpenYDK', 'statusFileActions');
+  moveWorkspaceNode('btnSaveYDK', 'statusFileActions');
+  moveWorkspaceNode('btnSaveSnapshot', 'statusSnapshotActions');
+  moveWorkspaceNode('btnCompareSnapshots', 'statusSnapshotActions');
+  moveWorkspaceNode('status', 'statusMessage');
+  $('ydk').addEventListener('input', updateDeckStatusCounts);
+  updateDeckStatusCounts();
+
+  const suggestions = $('smartSuggestDrawer');
+  if (suggestions) {
+    suggestions.classList.remove('hidden');
+    suggestions.open = true;
+  }
+  const testHand = $('testHandDrawer');
+  if (testHand) testHand.open = true;
+  const legacy = $('legacyWorkspaceContent');
+  if (legacy) legacy.remove();
+
+  setDeckView(localStorage.getItem('mygo-deck-view') || 'table', false);
+  switchWorkbenchTab('search');
+  switchAnalyzerTab('overview');
+  switchMainTab('editor');
+}
+
+function switchWorkbenchTab(tab) {
+  const names = ['search', 'auto', 'freeform', 'suggest'];
+  names.forEach(name => {
+    const pane = $('workbenchPane' + name[0].toUpperCase() + name.slice(1));
+    const button = $('workbenchTab' + name[0].toUpperCase() + name.slice(1));
+    if (pane) pane.classList.toggle('hidden', name !== tab);
+    if (button) button.classList.toggle('active', name === tab);
+  });
+}
+
+function switchAnalyzerTab(tab) {
+  const names = { overview: 'Overview', combo: 'Combo', smallworld: 'SmallWorld' };
+  Object.entries(names).forEach(([name, title]) => {
+    const pane = $('analyzerPane' + title);
+    const button = $('analyzerTab' + title);
+    if (pane) pane.classList.toggle('hidden', name !== tab);
+    if (button) button.classList.toggle('active', name === tab);
+  });
+}
+
+function setDeckView(view, persist = true) {
+  const mode = view === 'grid' ? 'grid' : 'table';
+  document.body.dataset.deckView = mode;
+  $('deckVisualGrid')?.classList.toggle('hidden', mode !== 'grid');
+  $('deckViewTableButton')?.classList.toggle('active', mode === 'table');
+  $('deckViewGridButton')?.classList.toggle('active', mode === 'grid');
+  if (persist) {
+    try { localStorage.setItem('mygo-deck-view', mode); } catch (_) {}
+  }
+}
+
+function updateDeckStatusCounts() {
+  const deck = parseYDKText($('ydk').value);
+  $('statusMainCount').textContent = deck.main.length;
+  $('statusExtraCount').textContent = deck.extra.length;
+  $('statusSideCount').textContent = deck.side.length;
+}
+
+function setThemePreference(theme) {
+  const value = theme === 'light' ? 'light' : 'nordic';
+  if (value === 'light') document.documentElement.dataset.theme = 'light';
+  else delete document.documentElement.dataset.theme;
+  try { localStorage.setItem('mygo-theme', value); } catch (_) {}
+}
+
+function setFontPreference(font) {
+  const value = ['jakarta', 'inter', 'system'].includes(font) ? font : 'jakarta';
+  document.body.dataset.font = value;
+  try { localStorage.setItem('mygo-font', value); } catch (_) {}
+}
+
+function setTextSizePreference(size) {
+  const value = size === 'large' ? 'large' : 'normal';
+  document.body.dataset.textSize = value;
+  try { localStorage.setItem('mygo-text-size', value); } catch (_) {}
+}
+
+function initAppearanceSettings() {
+  let theme = 'nordic';
+  let font = 'jakarta';
+  let textSize = 'normal';
+  try {
+    theme = localStorage.getItem('mygo-theme') || theme;
+    font = localStorage.getItem('mygo-font') || font;
+    textSize = localStorage.getItem('mygo-text-size') || textSize;
+  } catch (_) {}
+  $('themePreference').value = theme === 'light' ? 'light' : 'nordic';
+  $('fontPreference').value = ['jakarta', 'inter', 'system'].includes(font) ? font : 'jakarta';
+  $('textSizePreference').value = textSize === 'large' ? 'large' : 'normal';
+  setThemePreference($('themePreference').value);
+  setFontPreference($('fontPreference').value);
+  setTextSizePreference($('textSizePreference').value);
+}
+
 function switchMainTab(tab) {
+  const aliases = { builder: 'editor', test: 'testhand' };
+  tab = aliases[tab] || tab;
+  if (!['editor', 'analyzer', 'testhand', 'bot'].includes(tab)) tab = 'editor';
   activeMainTab = tab;
-  $('tabDeckBuilder').classList.toggle('hidden', tab !== 'builder');
+  $('tabDeckBuilder').classList.toggle('hidden', tab === 'bot');
   $('tabPlayBot').classList.toggle('hidden', tab !== 'bot');
-  $('tabBtnBuilder').classList.toggle('active', tab === 'builder');
+  $('workspaceEditor').classList.toggle('hidden', tab !== 'editor');
+  $('workspaceAnalyzer').classList.toggle('hidden', tab !== 'analyzer');
+  $('workspaceTestHand').classList.toggle('hidden', tab !== 'testhand');
+  $('tabBtnEditor').classList.toggle('active', tab === 'editor');
+  $('tabBtnAnalyzer').classList.toggle('active', tab === 'analyzer');
+  $('tabBtnTestHand').classList.toggle('active', tab === 'testhand');
   $('tabBtnBot').classList.toggle('active', tab === 'bot');
   if (tab === 'bot') {
     pollBotStatus();
@@ -3959,6 +4569,8 @@ function renderSnapshotDiffAB() {
   out.innerHTML = metricsHtml + diffHtml;
 }
 
+initAppearanceSettings();
+mountWorkspaceLayout();
 updateSnapshotsButtonLabel();
 loadDefault();
 </script>

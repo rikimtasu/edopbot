@@ -165,7 +165,7 @@ func RunDesktopApp(cfg Config) error {
 			Height:          880,
 			MinWidth:        880,
 			MinHeight:       600,
-			BackgroundColor: "#0f172a",
+			BackgroundColor: "#191D24",
 			StateKey:        "edopbot_deckbuilder",
 		})
 		winMu.Lock()

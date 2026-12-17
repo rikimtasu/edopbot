@@ -67,6 +67,20 @@ func TestOfflineDeckOptUIHandler(t *testing.T) {
 		t.Fatalf("unexpected index response: code=%d", rec.Code)
 	}
 
+	for _, fontPath := range []string{
+		"/fonts/PlusJakartaSans-Regular.woff2",
+		"/fonts/JetBrainsMono-Regular.woff2",
+	} {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fontPath, nil))
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "font/woff2" || rec.Body.Len() == 0 {
+			t.Fatalf("font serve failed for %s: code=%d content-type=%q size=%d", fontPath, rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+			t.Fatalf("unexpected font cache header for %s: %q", fontPath, got)
+		}
+	}
+
 	// 2. Meta endpoint
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/meta?format=tcg", nil))
@@ -634,6 +648,75 @@ func TestRandomizeDeckEndpoint(t *testing.T) {
 		if len(sugResp.Suggestions.Additions) == 0 {
 			t.Errorf("expected non-empty suggestions from /api/suggest-cards")
 		}
+	}
+}
+
+func TestFreeformBuildEndpoint(t *testing.T) {
+	lookup, err := search.LoadCardLookup("../../data/card_index.db")
+	if err != nil {
+		t.Fatalf("LoadCardLookup: %v", err)
+	}
+	blCat, err := deckbuilder.LoadBanlistCatalog("../../data/lflists")
+	if err != nil {
+		t.Fatalf("LoadBanlistCatalog: %v", err)
+	}
+	locale := deckbuilder.LoadOfflineLocaleData("", "", "")
+	h := NewHandler(Config{
+		DefaultFormat: deckbuilder.FormatTCG,
+		Lookup:        lookup,
+		Banlists:      blCat,
+		Locale:        locale,
+	})
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/freeform-build", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /api/freeform-build: expected 405, got %d", rec.Code)
+	}
+
+	body, err := json.Marshal(map[string]any{
+		"attribute":        "DARK",
+		"race":             "Dragon",
+		"mechanic":         "Synchro",
+		"playstyle":        "Combo",
+		"format":           deckbuilder.FormatTCG,
+		"target_main_size": 40,
+		"target_side_size": 15,
+		"optimize":         false,
+		"sim_hands":        0,
+		"seed":             11,
+	})
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/freeform-build", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/freeform-build failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Result      deckbuilder.AutoBuildResult `json:"result"`
+		Suggestions deckbuilder.DeckSuggestions `json:"suggestions"`
+		JPNames     map[uint32]string           `json:"jp_names"`
+		Elapsed     string                      `json:"elapsed"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode /api/freeform-build: %v", err)
+	}
+	if resp.Result.Deck == nil || len(resp.Result.Deck.Main) < 40 {
+		t.Fatalf("expected a deck with at least 40 Main cards, got %+v", resp.Result.Deck)
+	}
+	if issues := deckbuilder.ValidateWithBanlist(resp.Result.Deck, lookup, blCat.Get(deckbuilder.FormatTCG)); len(issues) != 0 {
+		t.Errorf("freeform deck is not banlist legal: %v", issues)
+	}
+	if len(resp.Result.ValidationIssues) != 0 {
+		t.Errorf("builder reported banlist issues: %v", resp.Result.ValidationIssues)
+	}
+	if len(resp.Suggestions.Additions) == 0 {
+		t.Errorf("expected non-empty suggestions from /api/freeform-build")
+	}
+	if resp.Elapsed == "" {
+		t.Errorf("expected elapsed time in /api/freeform-build response")
 	}
 }
 

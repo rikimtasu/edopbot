@@ -103,6 +103,7 @@ func HypergeomAtLeastBothExact(N, countA, countB, overlapAB, n int) float64 {
 type CardBreakdown struct {
 	Code        uint32   `json:"code"`
 	Name        string   `json:"name"`
+	CardType    uint32   `json:"card_type,omitempty"`
 	Copies      int      `json:"copies"`
 	Section     string   `json:"section"`
 	Roles       []string `json:"roles"`
@@ -178,13 +179,13 @@ type DeckReport struct {
 	BrickCount        int             `json:"brick_count"`
 	NormalSummonCount int             `json:"normal_summon_count"`
 	SynergyDensity    float64         `json:"synergy_density"`
-	GoingFirst5    HandOdds        `json:"going_first_5"`
-	GoingSecond6   HandOdds        `json:"going_second_6"`
-	ExtraAudit     ExtraDeckAudit  `json:"extra_audit"`
-	Garnets        []GarnetInfo    `json:"garnets,omitempty"`
-	SidePlan       *SidePlan       `json:"side_plan,omitempty"`
-	ValidationErrs []string        `json:"validation_errs,omitempty"`
-	Cards          []CardBreakdown `json:"cards"`
+	GoingFirst5       HandOdds        `json:"going_first_5"`
+	GoingSecond6      HandOdds        `json:"going_second_6"`
+	ExtraAudit        ExtraDeckAudit  `json:"extra_audit"`
+	Garnets           []GarnetInfo    `json:"garnets,omitempty"`
+	SidePlan          *SidePlan       `json:"side_plan,omitempty"`
+	ValidationErrs    []string        `json:"validation_errs,omitempty"`
+	Cards             []CardBreakdown `json:"cards"`
 }
 
 // AnalyzeDeck computes exact hypergeometric odds, role counts, synergy density, and per-card breakdowns.
@@ -343,6 +344,7 @@ func AnalyzeDeck(d *Deck, lookup *search.CardLookup) DeckReport {
 		}
 		if cd != nil {
 			cb.Name = cd.Name
+			cb.CardType = cd.Type
 			cb.Roles = cd.RoleMask.Names()
 			cb.RoleMask = uint64(cd.RoleMask)
 			cb.Starter = cd.Scores[carddb.IdxStarter]
@@ -371,6 +373,31 @@ func AnalyzeDeck(d *Deck, lookup *search.CardLookup) DeckReport {
 		}
 		if cd != nil {
 			cb.Name = cd.Name
+			cb.CardType = cd.Type
+			cb.Roles = cd.RoleMask.Names()
+			cb.RoleMask = uint64(cd.RoleMask)
+		}
+		rep.Cards = append(rep.Cards, cb)
+	}
+
+	sideCounts := make(map[uint32]int)
+	var sideOrder []uint32
+	for _, code := range d.Side {
+		if sideCounts[code] == 0 {
+			sideOrder = append(sideOrder, code)
+		}
+		sideCounts[code]++
+	}
+	for _, code := range sideOrder {
+		cd := lookup.Get(code)
+		cb := CardBreakdown{
+			Code:    code,
+			Copies:  sideCounts[code],
+			Section: "side",
+		}
+		if cd != nil {
+			cb.Name = cd.Name
+			cb.CardType = cd.Type
 			cb.Roles = cd.RoleMask.Names()
 			cb.RoleMask = uint64(cd.RoleMask)
 		}
@@ -379,7 +406,19 @@ func AnalyzeDeck(d *Deck, lookup *search.CardLookup) DeckReport {
 
 	sort.SliceStable(rep.Cards, func(i, j int) bool {
 		if rep.Cards[i].Section != rep.Cards[j].Section {
-			return rep.Cards[i].Section == "main"
+			sectionRank := func(section string) int {
+				switch section {
+				case "main":
+					return 0
+				case "extra":
+					return 1
+				case "side":
+					return 2
+				default:
+					return 3
+				}
+			}
+			return sectionRank(rep.Cards[i].Section) < sectionRank(rep.Cards[j].Section)
 		}
 		if rep.Cards[i].Copies != rep.Cards[j].Copies {
 			return rep.Cards[i].Copies > rep.Cards[j].Copies

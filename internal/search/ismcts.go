@@ -29,6 +29,16 @@ type Config struct {
 	RetainLastTree  bool
 }
 
+// CandidateEval summarizes a root move evaluated by ISMCTS, including its EV delta vs. the chosen move.
+type CandidateEval struct {
+	Key        string  `json:"key"`
+	Visits     int     `json:"visits"`
+	VisitShare float64 `json:"visit_share"`
+	MeanScore  float64 `json:"mean_score"`
+	EVDelta    float64 `json:"ev_delta"`
+	Chosen     bool    `json:"chosen"`
+}
+
 // SearchResult reports the selected response and search telemetry.
 type SearchResult struct {
 	Response    []byte
@@ -36,6 +46,7 @@ type SearchResult struct {
 	Simulations int
 	MaxDepth    int
 	Elapsed     time.Duration
+	Candidates  []CandidateEval
 }
 
 // LiveContext carries deck knowledge for live-game shadow-state ISMCTS determinization.
@@ -632,6 +643,47 @@ func (e *Engine) ChooseAction(
 		}
 	}
 
+	var (
+		candidates       []CandidateEval
+		totalChildVisits int
+		chosenMean       float64
+	)
+	for _, re := range rootEdges {
+		ch := root.children[re.key]
+		if ch == nil || ch.visits == 0 {
+			continue
+		}
+		totalChildVisits += ch.visits
+		mean := ch.sumVal / float64(ch.visits)
+		if re.key == bestKey {
+			chosenMean = mean
+		}
+		candidates = append(candidates, CandidateEval{
+			Key:       re.key,
+			Visits:    ch.visits,
+			MeanScore: mean,
+			Chosen:    re.key == bestKey,
+		})
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].Chosen != candidates[j].Chosen {
+			return candidates[i].Chosen
+		}
+		if candidates[i].Visits != candidates[j].Visits {
+			return candidates[i].Visits > candidates[j].Visits
+		}
+		return candidates[i].MeanScore > candidates[j].MeanScore
+	})
+	if len(candidates) > 5 {
+		candidates = candidates[:5]
+	}
+	for i := range candidates {
+		if totalChildVisits > 0 {
+			candidates[i].VisitShare = float64(candidates[i].Visits) / float64(totalChildVisits)
+		}
+		candidates[i].EVDelta = candidates[i].MeanScore - chosenMean
+	}
+
 	maxDepth, _, _ := treeStats(root)
 	sims := totalSim
 	futurePlan := extractPrincipalVariation(root, rootPerspective, 6)
@@ -648,6 +700,7 @@ func (e *Engine) ChooseAction(
 		Simulations: sims,
 		MaxDepth:    maxDepth,
 		Elapsed:     time.Since(start),
+		Candidates:  candidates,
 	}, nil
 }
 
@@ -1006,12 +1059,15 @@ func (e *Engine) runTreeEpisodeWithInferred(
 		var historyMoves []string
 		treeMu.Lock()
 		if completed {
-			root.visits++
-			root.sumVal += episodeVal
-			for _, n := range visited {
+			// Bottom-up Expected-SARSA(lambda) backup: blend sampled rollout return with each
+			// internal node's empirical visit-weighted policy expectation to reduce action-sampling variance.
+			const expectedBackupLambda = 0.70
+			backupVal := episodeVal
+			for i := len(visited) - 1; i >= 0; i-- {
+				n := visited[i]
 				n.inFlight--
 				n.visits++
-				n.sumVal += episodeVal
+				n.sumVal += backupVal
 				nPlayer := n.player
 				if n.hasActionPlayer {
 					nPlayer = n.actionPlayer
@@ -1019,7 +1075,23 @@ func (e *Engine) runTreeEpisodeWithInferred(
 				if nPlayer == rootPerspective {
 					historyMoves = append(historyMoves, n.key)
 				}
+				if len(n.children) >= 2 {
+					childVisits := 0
+					childSum := 0.0
+					for _, ch := range n.children {
+						if ch != nil && ch.visits > 0 {
+							childVisits += ch.visits
+							childSum += ch.sumVal
+						}
+					}
+					if childVisits >= 4 {
+						expectedQ := childSum / float64(childVisits)
+						backupVal = expectedBackupLambda*backupVal + (1.0-expectedBackupLambda)*expectedQ
+					}
+				}
 			}
+			root.visits++
+			root.sumVal += backupVal
 			*totalSim++
 		} else {
 			for _, n := range visited {
@@ -2661,4 +2733,29 @@ func softmaxPriors(cands []scoredAction) []float64 {
 // String summary helper for logging.
 func (r SearchResult) String() string {
 	return fmt.Sprintf("sims=%d depth=%d score=%.2f elapsed=%s", r.Simulations, r.MaxDepth, r.Score, r.Elapsed.Round(time.Millisecond))
+}
+
+// FormatCandidates formats the top alternative ISMCTS root moves with their EV delta and visit share.
+func (r SearchResult) FormatCandidates(maxAlts int) string {
+	if len(r.Candidates) <= 1 || maxAlts <= 0 {
+		return ""
+	}
+	var parts []string
+	for _, c := range r.Candidates {
+		if c.Chosen {
+			continue
+		}
+		tag := ""
+		if math.Abs(c.EVDelta) <= 0.15 {
+			tag = " [miai]"
+		}
+		parts = append(parts, fmt.Sprintf("%s (%+.2f, %.0f%%)%s", c.Key, c.EVDelta, c.VisitShare*100, tag))
+		if len(parts) >= maxAlts {
+			break
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "alts: " + strings.Join(parts, " | ")
 }

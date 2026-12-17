@@ -511,8 +511,19 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 				r.mu.Unlock()
 			}
 			if cfg.Verbose {
-				emitLog(fmt.Sprintf("[bot] turn=%d phase=%s action=%s sims=%d (%s)",
-					board.Turn, formatPhaseName(board.Phase), actDesc, res.Simulations, res.String()))
+				alts := res.FormatCandidates(2)
+				if alts != "" {
+					emitLog(fmt.Sprintf("[bot] turn=%d phase=%s action=%s (%s; %s)",
+						board.Turn, formatPhaseName(board.Phase), actDesc, res.String(), alts))
+				} else {
+					emitLog(fmt.Sprintf("[bot] turn=%d phase=%s action=%s (%s)",
+						board.Turn, formatPhaseName(board.Phase), actDesc, res.String()))
+				}
+			} else if res.Simulations >= 4 {
+				if alts := res.FormatCandidates(2); alts != "" {
+					emitLog(fmt.Sprintf("[eval] T%d %s: %s (Q=%.2f, %d sims) | %s",
+						board.Turn, formatPhaseName(board.Phase), actDesc, res.Score, res.Simulations, alts))
+				}
 			}
 			return resp, nil
 		},

@@ -433,26 +433,48 @@ func AnalyzeDeck(d *Deck, lookup *search.CardLookup) DeckReport {
 		rep.Cards = append(rep.Cards, cb)
 	}
 
+	sectionRank := func(section string) int {
+		switch section {
+		case "main":
+			return 0
+		case "extra":
+			return 1
+		case "side":
+			return 2
+		default:
+			return 3
+		}
+	}
+	cardTypeRank := func(t uint32) int {
+		switch {
+		case (t & protocol.TypeSpell) != 0:
+			return 5
+		case (t & protocol.TypeTrap) != 0:
+			return 6
+		case (t & protocol.TypeFusion) != 0:
+			return 1
+		case (t & protocol.TypeSynchro) != 0:
+			return 2
+		case (t & protocol.TypeXyz) != 0:
+			return 3
+		case (t & protocol.TypeLink) != 0:
+			return 4
+		default:
+			return 0
+		}
+	}
 	sort.SliceStable(rep.Cards, func(i, j int) bool {
 		if rep.Cards[i].Section != rep.Cards[j].Section {
-			sectionRank := func(section string) int {
-				switch section {
-				case "main":
-					return 0
-				case "extra":
-					return 1
-				case "side":
-					return 2
-				default:
-					return 3
-				}
-			}
 			return sectionRank(rep.Cards[i].Section) < sectionRank(rep.Cards[j].Section)
 		}
-		if rep.Cards[i].Copies != rep.Cards[j].Copies {
-			return rep.Cards[i].Copies > rep.Cards[j].Copies
+		ri, rj := cardTypeRank(rep.Cards[i].CardType), cardTypeRank(rep.Cards[j].CardType)
+		if ri != rj {
+			return ri < rj
 		}
-		return rep.Cards[i].Name < rep.Cards[j].Name
+		if rep.Cards[i].Name != rep.Cards[j].Name {
+			return rep.Cards[i].Name < rep.Cards[j].Name
+		}
+		return rep.Cards[i].Code < rep.Cards[j].Code
 	})
 
 	rep.SynergyDensity = math.Min(1.0, totalSynWeight/float64(N*6))

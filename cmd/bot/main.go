@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -23,6 +25,8 @@ func main() {
 	port := flag.Int("port", 7911, "EDOPro server or LAN host port (default 7911)")
 	name := flag.String("name", "EDOPBot", "Bot display name in EDOPro")
 	pass := flag.String("pass", "", "Room password (empty for open LAN room)")
+	protocolName := flag.String("protocol", "edopro", "TCP protocol dialect: edopro or ygopro")
+	proVerText := flag.String("pro-ver", "", "Classic YGOPro PRO_VERSION override (decimal or hex, e.g. 0x1360)")
 	roomName := flag.String("room", "EDOPBot Room", "Room name when -mode=create")
 	mode := flag.String("mode", "join", "Connection mode: 'join' (EDOPro LAN Host) or 'create'")
 	deckPath := flag.String("deck", "./decks/starter_warrior.ydk", "Path to .ydk deck file")
@@ -42,47 +46,16 @@ func main() {
 	verbose := flag.Bool("verbose", false, "Log every prompt decision")
 	flag.Parse()
 
-	// Also support EDOPro WindBot-style Key=Value positional args (HostInfo= Port= Version= Name= DeckFile= Hand= Host=).
+	// Also support srvpro/WindBot Key=Value positional args.
 	ver := protocol.DefaultClientVersion()
-	for _, arg := range flag.Args() {
-		eq := strings.IndexByte(arg, '=')
-		if eq <= 0 {
-			continue
-		}
-		k := strings.ToLower(strings.TrimSpace(arg[:eq]))
-		v := strings.Trim(arg[eq+1:], `"`)
-		switch k {
-		case "host":
-			if v != "" {
-				*host = v
-			}
-		case "port":
-			if p, err := strconv.Atoi(v); err == nil && p > 0 {
-				*port = p
-			}
-		case "hostinfo", "pass":
-			*pass = v
-		case "name":
-			if v != "" {
-				*name = v
-			}
-		case "deckfile":
-			if v != "" {
-				*deckPath = v
-			}
-		case "hand":
-			if h, err := strconv.Atoi(v); err == nil && h >= 1 && h <= 3 {
-				*handChoice = h
-			}
-		case "version":
-			if u, err := strconv.ParseUint(v, 0, 32); err == nil && u > 0 {
-				ver = protocol.ClientVersion{
-					ClientMajor: uint8(u & 0xff),
-					ClientMinor: uint8((u >> 8) & 0xff),
-					CoreMajor:   uint8((u >> 16) & 0xff),
-					CoreMinor:   uint8((u >> 24) & 0xff),
-				}
-			}
+	dialect, proVer, ver, err := resolveProtocolArgs(flag.Args(), host, port, pass, name, deckPath, handChoice, protocolName, *proVerText, ver)
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	if _, statErr := os.Stat(*deckPath); statErr != nil && !strings.HasSuffix(strings.ToLower(*deckPath), ".ydk") {
+		candidate := filepath.Join("decks", *deckPath+".ydk")
+		if _, cErr := os.Stat(candidate); cErr == nil {
+			*deckPath = candidate
 		}
 	}
 
@@ -181,6 +154,9 @@ func main() {
 	for {
 		if err := runner.RunSession(ctx, botrunner.RunConfig{
 			Client: protocol.ClientConfig{
+				Protocol:    dialect,
+				ProVersion:  uint16(proVer),
+				Verbose:     *verbose,
 				Host:        *host,
 				Port:        *port,
 				Name:        *name,
@@ -243,4 +219,81 @@ func runSession(ctx context.Context, cfg protocol.ClientConfig, engine *search.E
 			log.Print(line)
 		},
 	})
+}
+
+func resolveProtocolArgs(
+	posArgs []string,
+	host *string,
+	port *int,
+	pass *string,
+	name *string,
+	deckPath *string,
+	handChoice *int,
+	protocolName *string,
+	proVerText string,
+	ver protocol.ClientVersion,
+) (protocol.ProtocolDialect, uint16, protocol.ClientVersion, error) {
+	var windVersion uint64
+	for _, arg := range posArgs {
+		eq := strings.IndexByte(arg, '=')
+		if eq <= 0 {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(arg[:eq]))
+		v := strings.Trim(arg[eq+1:], `"`)
+		switch k {
+		case "host":
+			if v != "" {
+				*host = v
+			}
+		case "port":
+			if p, err := strconv.Atoi(v); err == nil && p > 0 {
+				*port = p
+			}
+		case "hostinfo", "pass":
+			*pass = v
+		case "name":
+			if v != "" {
+				*name = v
+			}
+		case "deck", "deckfile":
+			if v != "" {
+				*deckPath = v
+			}
+		case "hand":
+			if h, err := strconv.Atoi(v); err == nil && h >= 1 && h <= 3 {
+				*handChoice = h
+			}
+		case "version":
+			if u, err := strconv.ParseUint(v, 0, 32); err == nil {
+				windVersion = u
+			}
+		case "protocol":
+			if v != "" {
+				*protocolName = v
+			}
+		}
+	}
+	dialect := protocol.NormalizeProtocolDialect(protocol.ProtocolDialect(strings.ToLower(strings.TrimSpace(*protocolName))))
+	var proVer uint64
+	if strings.TrimSpace(proVerText) != "" {
+		parsed, perr := strconv.ParseUint(strings.TrimSpace(proVerText), 0, 16)
+		if perr != nil || parsed == 0 {
+			return "", 0, ver, fmt.Errorf("invalid -pro-ver %q: expected a non-zero 16-bit decimal or hex value", proVerText)
+		}
+		proVer = parsed
+	}
+	if dialect == protocol.DialectYGOPro {
+		if proVer == 0 && windVersion > 0 && windVersion <= 0xffff {
+			proVer = windVersion
+		}
+	} else if windVersion > 0 {
+		ver = protocol.ClientVersion{
+			ClientMajor: uint8(windVersion & 0xff),
+			ClientMinor: uint8((windVersion >> 8) & 0xff),
+			CoreMajor:   uint8((windVersion >> 16) & 0xff),
+			CoreMinor:   uint8((windVersion >> 24) & 0xff),
+		}
+	}
+	return dialect, uint16(proVer), ver, nil
 }

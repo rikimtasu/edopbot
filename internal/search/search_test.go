@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"encoding/binary"
+	"math"
 	"math/rand"
 	"path/filepath"
 	"runtime"
@@ -805,6 +806,304 @@ func TestClearBoardLethalDetectionAndBattleOrdering(t *testing.T) {
 	}
 }
 
+func TestBattleSolverLethalAndCrashAvoidance(t *testing.T) {
+	lookup := makeSyntheticLookup()
+	st := state.NewBoardState()
+	st.Players[1].LP = 2500
+	st.Players[0].MZone[0] = &state.CardInstance{Code: 1001, Attack: 2000, Position: protocol.PosFaceUpAttack, Public: true}
+	st.Players[0].MZone[1] = &state.CardInstance{Code: 4004, Attack: 2500, Position: protocol.PosFaceUpAttack, Public: true}
+	st.Players[1].MZone[0] = &state.CardInstance{Code: 1001, Attack: 1800, Position: protocol.PosFaceUpAttack, Public: true}
+	prompt := &protocol.SelectBattleCmdPrompt{PlayerID: 0, Attackables: []protocol.AttackableCard{
+		{Code: 1001, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0},
+		{Code: 4004, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 1},
+	}}
+	plan := SolveBattlePhase(st, 0, prompt, lookup)
+	if !plan.Lethal || plan.Damage < 2500 || len(plan.Attacks) != 2 {
+		t.Fatalf("expected a two-attack lethal line, got %+v", plan)
+	}
+	if plan.Attacks[0].Direct || !plan.Attacks[1].Direct || plan.Attacks[1].AttackerSeq != 0 {
+		t.Fatalf("expected to clear the blocker before the lowest-ATK direct attacker: %+v", plan.Attacks)
+	}
+
+	// A normal monster should not crash into a larger attacker when skipping is better.
+	suicide := state.NewBoardState()
+	suicide.Players[1].LP = 8000
+	suicide.Players[0].MZone[0] = &state.CardInstance{Code: 1001, Attack: 1000, Position: protocol.PosFaceUpAttack, Public: true}
+	suicide.Players[1].MZone[0] = &state.CardInstance{Code: 4004, Attack: 3000, Position: protocol.PosFaceUpAttack, Public: true}
+	crashPrompt := &protocol.SelectBattleCmdPrompt{PlayerID: 0, Attackables: []protocol.AttackableCard{
+		{Code: 1001, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0},
+	}}
+	crashPlan := SolveBattlePhase(suicide, 0, crashPrompt, lookup)
+	if len(crashPlan.Attacks) != 0 || crashPlan.Score != 0 {
+		t.Fatalf("solver chose a harmful crash instead of skipping: %+v", crashPlan)
+	}
+	tie := state.NewBoardState()
+	tie.Players[0].MZone[0] = &state.CardInstance{Code: 1001, Attack: 1000, Position: protocol.PosFaceUpAttack, Public: true}
+	tie.Players[1].MZone[0] = &state.CardInstance{Code: 1001, Attack: 1000, Position: protocol.PosFaceUpAttack, Public: true}
+	tiePlan := SolveBattlePhase(tie, 0, crashPrompt, lookup)
+	if len(tiePlan.Attacks) != 0 {
+		t.Fatalf("solver should avoid a noncritical tie crash: %+v", tiePlan)
+	}
+
+	// A tie that removes a critical negate is a useful trade.
+	trade := state.NewBoardState()
+	trade.Players[0].MZone[0] = &state.CardInstance{Code: 1001, Attack: 3000, Position: protocol.PosFaceUpAttack, Public: true}
+	trade.Players[1].MZone[0] = &state.CardInstance{Code: 4001, Attack: 3000, Position: protocol.PosFaceUpAttack, Public: true}
+	tradePrompt := &protocol.SelectBattleCmdPrompt{PlayerID: 0, Attackables: []protocol.AttackableCard{
+		{Code: 1001, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0},
+	}}
+	tradePlan := SolveBattlePhase(trade, 0, tradePrompt, lookup)
+	if len(tradePlan.Attacks) != 1 || !tradePlan.Attacks[0].DestroyedAttacker || !tradePlan.Attacks[0].DestroyedDefender {
+		t.Fatalf("expected a trade into a critical negate, got %+v", tradePlan)
+	}
+
+	lookup.Protections = map[uint32]ProtectionMask{4004: ProtBattleIndestructible}
+	protected := state.NewBoardState()
+	protected.Players[0].MZone[0] = &state.CardInstance{Code: 1001, Attack: 1000, Position: protocol.PosFaceUpAttack, Public: true}
+	protected.Players[1].MZone[0] = &state.CardInstance{Code: 4004, Attack: 3000, Position: protocol.PosFaceUpAttack, Public: true}
+	protectedPlan := SolveBattlePhase(protected, 0, crashPrompt, lookup)
+	if len(protectedPlan.Attacks) != 0 {
+		t.Fatalf("solver should not crash into a battle-indestructible attacker: %+v", protectedPlan)
+	}
+}
+
+func BenchmarkSolveBattlePhase(b *testing.B) {
+	lookup := makeSyntheticLookup()
+	st := state.NewBoardState()
+	st.Players[1].LP = 30000
+	attackables := make([]protocol.AttackableCard, 6)
+	for i := 0; i < 6; i++ {
+		st.Players[0].MZone[i] = &state.CardInstance{Code: 4004, Attack: 3000, Position: protocol.PosFaceUpAttack, Public: true}
+		st.Players[1].MZone[i] = &state.CardInstance{Code: 4004, Attack: 2500, Position: protocol.PosFaceUpAttack, Public: true}
+		attackables[i] = protocol.AttackableCard{Code: 4004, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: uint8(i)}
+	}
+	prompt := &protocol.SelectBattleCmdPrompt{PlayerID: 0, Attackables: attackables}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		SolveBattlePhase(st, 0, prompt, lookup)
+	}
+}
+
+func TestProtectionAndFloodgateTargetScoring(t *testing.T) {
+	lookup := makeSyntheticLookup()
+	lookup.Cards[5001] = &carddb.CardRecord{
+		ID: 5001, Name: "Effect Indestructible", Type: protocol.TypeMonster | protocol.TypeEffect, ATK: 2800,
+		Desc: "This card cannot be destroyed by card effects.",
+	}
+	lookup.Cards[5002] = &carddb.CardRecord{
+		ID: 5002, Name: "Untargetable", Type: protocol.TypeMonster | protocol.TypeEffect, ATK: 1800,
+		Desc: "Neither player can target this card with card effects.",
+	}
+	lookup.Cards[5003] = &carddb.CardRecord{
+		ID: 5003, Name: "GY Floater", Type: protocol.TypeMonster | protocol.TypeEffect, ATK: 1800,
+		Desc: "If this card is destroyed, you can add a card from your GY to your hand.",
+	}
+	lookup.Protections = map[uint32]ProtectionMask{
+		5001: CardProtections(lookup.Cards[5001]),
+		5002: CardProtections(lookup.Cards[5002]),
+		5003: CardProtections(lookup.Cards[5003]),
+	}
+	allProtection := CardProtections(&carddb.CardRecord{Desc: "Neither player can target this card. It is unaffected by card effects, cannot be destroyed by card effects or by battle, and if sent to the GY it floats."})
+	if !allProtection.Has(ProtUntargetable | ProtEffectIndestructible | ProtBattleIndestructible | ProtUnaffected | ProtGYFloater) {
+		t.Fatalf("protection text parser missed a common clause: %#x", allProtection)
+	}
+
+	st := state.NewBoardState()
+	st.Players[1].MZone[0] = &state.CardInstance{Code: 5001, Position: protocol.PosFaceUpAttack, Public: true}
+	st.Players[1].MZone[1] = &state.CardInstance{Code: 5002, Position: protocol.PosFaceUpAttack, Public: true}
+	st.Players[1].MZone[2] = &state.CardInstance{Code: 5003, Position: protocol.PosFaceUpAttack, Public: true}
+	destroy := &protocol.SelectCardPrompt{PlayerID: 0, Cards: []protocol.SelectCardItem{
+		{Code: 5001, Loc: protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 0}},
+		{Code: 1001, Loc: protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 1}},
+	}}
+	st.LastSelectHint[0] = protocol.HintMsgDestroy
+	protectedDestroy := ScorePromptAction(destroy, protocol.EncodeCardListResponse([]uint32{0}), st, lookup)
+	plainDestroy := ScorePromptAction(destroy, protocol.EncodeCardListResponse([]uint32{1}), st, lookup)
+	if protectedDestroy >= plainDestroy {
+		t.Fatalf("destruction protection did not lower target value: protected=%.2f plain=%.2f", protectedDestroy, plainDestroy)
+	}
+
+	target := &protocol.SelectCardPrompt{PlayerID: 0, Cards: []protocol.SelectCardItem{
+		{Code: 5002, Loc: protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 1}},
+		{Code: 1001, Loc: protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 3}},
+	}}
+	st.LastSelectHint[0] = protocol.HintMsgTarget
+	protectedTarget := ScorePromptAction(target, protocol.EncodeCardListResponse([]uint32{0}), st, lookup)
+	plainTarget := ScorePromptAction(target, protocol.EncodeCardListResponse([]uint32{1}), st, lookup)
+	if protectedTarget >= plainTarget {
+		t.Fatalf("untargetable protection did not lower target value: protected=%.2f plain=%.2f", protectedTarget, plainTarget)
+	}
+
+	floater := &protocol.SelectCardPrompt{PlayerID: 0, Cards: []protocol.SelectCardItem{
+		{Code: 5003, Loc: protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 2}},
+	}}
+	st.LastSelectHint[0] = protocol.HintMsgDestroy
+	floaterDestroy := ScorePromptAction(floater, protocol.EncodeCardListResponse([]uint32{0}), st, lookup)
+	st.LastSelectHint[0] = protocol.HintMsgRemove
+	floaterBanish := ScorePromptAction(floater, protocol.EncodeCardListResponse([]uint32{0}), st, lookup)
+	if floaterBanish <= floaterDestroy {
+		t.Fatalf("banishing a GY floater should score above destroying it: destroy=%.2f banish=%.2f", floaterDestroy, floaterBanish)
+	}
+
+	st.Players[1].SZone[0] = &state.CardInstance{Code: 82732705, Position: protocol.PosFaceUp, Public: true}
+	floodgateVsBeatstick := &protocol.SelectCardPrompt{PlayerID: 0, Cards: []protocol.SelectCardItem{
+		{Code: 82732705, Loc: protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationSZone), Sequence: 0}},
+		{Code: 4004, Loc: protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 4}},
+	}}
+	st.LastSelectHint[0] = protocol.HintMsgDestroy
+	floodgateScore := ScorePromptAction(floodgateVsBeatstick, protocol.EncodeCardListResponse([]uint32{0}), st, lookup)
+	beatstickScore := ScorePromptAction(floodgateVsBeatstick, protocol.EncodeCardListResponse([]uint32{1}), st, lookup)
+	if floodgateScore <= beatstickScore {
+		t.Fatalf("face-up floodgate should outrank a beatstick: floodgate=%.2f beatstick=%.2f", floodgateScore, beatstickScore)
+	}
+}
+
+func TestScoreBoardXyzMaterialsAndInterruptionDiversity(t *testing.T) {
+	lookup := makeSyntheticLookup()
+	xyz := *lookup.Get(4001)
+	xyz.ID = 5101
+	xyz.Name = "Xyz Negate"
+	xyz.Type = protocol.TypeMonster | protocol.TypeEffect | protocol.TypeXyz
+	lookup.Cards[5101] = &xyz
+	noMaterial := state.NewBoardState()
+	noMaterial.Players[0].MZone[0] = &state.CardInstance{Code: 5101, Attack: 3000, Position: protocol.PosFaceUpAttack, Public: true}
+	scoreSpent := ScoreBoard(noMaterial, 0, lookup)
+	noMaterial.Players[0].MZone[0].OverlayCount = 1
+	scoreLive := ScoreBoard(noMaterial, 0, lookup)
+	if scoreLive <= scoreSpent {
+		t.Fatalf("Xyz negate should score higher with material: live=%.2f spent=%.2f", scoreLive, scoreSpent)
+	}
+
+	lookup.Cards[5201] = &carddb.CardRecord{ID: 5201, Name: "Omni", Type: protocol.TypeMonster | protocol.TypeEffect, Scores: [carddb.NumRoles]float64{carddb.IdxOmniNegate: 0.5}}
+	lookup.Cards[5202] = &carddb.CardRecord{ID: 5202, Name: "Monster Negate", Type: protocol.TypeMonster | protocol.TypeEffect, Scores: [carddb.NumRoles]float64{carddb.IdxNegate: 0.5}}
+	lookup.Cards[5203] = &carddb.CardRecord{ID: 5203, Name: "Quick Disruption", Type: protocol.TypeMonster | protocol.TypeEffect, Scores: [carddb.NumRoles]float64{carddb.IdxQuickDisruption: 0.5}}
+	duplicate := state.NewBoardState()
+	diverse := state.NewBoardState()
+	for i := 0; i < 3; i++ {
+		duplicate.Players[0].MZone[i] = &state.CardInstance{Code: 5201, Attack: 1800, Position: protocol.PosFaceUpAttack, Public: true}
+	}
+	for i, code := range []uint32{5201, 5202, 5203} {
+		diverse.Players[0].MZone[i] = &state.CardInstance{Code: code, Attack: 1800, Position: protocol.PosFaceUpAttack, Public: true}
+	}
+	if got, want := countDisruptionBuckets(&diverse.Players[0], lookup), 3; got != want {
+		t.Fatalf("expected three distinct disruption buckets, got %d", got)
+	}
+	if diverseScore, duplicateScore := ScoreBoard(diverse, 0, lookup), ScoreBoard(duplicate, 0, lookup); diverseScore <= duplicateScore {
+		t.Fatalf("diverse interruptions should outscore redundant copies: diverse=%.2f duplicate=%.2f", diverseScore, duplicateScore)
+	}
+
+	faceUp := state.NewBoardState()
+	faceDown := state.NewBoardState()
+	faceUp.Players[0].MZone[0] = &state.CardInstance{Code: 4001, Position: protocol.PosFaceUpAttack, Public: true}
+	faceDown.Players[0].MZone[0] = &state.CardInstance{Code: 4001, Position: protocol.PosFaceDownDefense, Public: true}
+	if ScoreBoard(faceDown, 0, lookup) >= ScoreBoard(faceUp, 0, lookup) {
+		t.Fatalf("face-down monster should not receive active negate/floodgate value")
+	}
+
+	// Two live backrow interruptions with no monster negate trigger caution at summon five.
+	nibiruGuard := state.NewBoardState()
+	nibiruGuard.Turn = 1
+	nibiruGuard.TurnPlayer = 0
+	nibiruGuard.Players[0].MZone[0] = &state.CardInstance{Code: 1001, Position: protocol.PosFaceUpAttack, Public: true}
+	nibiruGuard.Players[0].SZone[0] = &state.CardInstance{Code: 4002, Position: protocol.PosFaceUp, Public: true}
+	nibiruGuard.Players[0].SZone[1] = &state.CardInstance{Code: 4002, Position: protocol.PosFaceUp, Public: true}
+	scoreBeforeFifth := ScoreBoard(nibiruGuard, 0, lookup)
+	nibiruGuard.SelfSummonsThisTurn = 4
+	scoreAtFifth := ScoreBoard(nibiruGuard, 0, lookup)
+	if math.Abs((scoreBeforeFifth-scoreAtFifth)-1.5) > 0.001 {
+		t.Fatalf("expected a 1.5 caution penalty at the fifth summon: before=%.2f after=%.2f", scoreBeforeFifth, scoreAtFifth)
+	}
+
+	// Reserve a starter plus a graveyard resource on turn three when an active board remains.
+	followUp := state.NewBoardState()
+	followUp.Turn = 3
+	followUp.Players[0].MZone[0] = &state.CardInstance{Code: 1001, Position: protocol.PosFaceUpAttack, Public: true}
+	followUp.Players[0].Hand = []state.CardInstance{{Code: 2001}}
+	followUp.Players[0].Grave = []state.CardInstance{{Code: 1002}}
+	beforeFollowUpTurn := *followUp
+	beforeFollowUpTurn.Turn = 2
+	noReserve := ScoreBoard(&beforeFollowUpTurn, 0, lookup)
+	withReserve := ScoreBoard(followUp, 0, lookup)
+	if math.Abs((withReserve-noReserve)-2.0) > 0.001 {
+		t.Fatalf("expected +2.0 for starter and GY follow-up reserve: without=%.2f with=%.2f", noReserve, withReserve)
+	}
+}
+
+func TestSEGOCOrderingAndPlaceScoring(t *testing.T) {
+	lookup := makeSyntheticLookup()
+	lookup.Cards[6001] = &carddb.CardRecord{
+		ID: 6001, Name: "Deck Starter", Type: protocol.TypeMonster | protocol.TypeEffect,
+		Desc:     "If this card is summoned: add 1 card from your Deck to your hand.",
+		RoleMask: carddb.RoleStarter, Scores: [carddb.NumRoles]float64{carddb.IdxStarter: 0.9},
+	}
+	lookup.Cards[6002] = &carddb.CardRecord{ID: 6002, Name: "Secondary Trigger", Type: protocol.TypeMonster | protocol.TypeEffect, Scores: [carddb.NumRoles]float64{carddb.IdxExtender: 0.6}}
+	lookup.Cards[6003] = &carddb.CardRecord{ID: 6003, Name: "Settable Trap", Type: protocol.TypeTrap}
+	lookup.Cards[6010] = &carddb.CardRecord{ID: 6010, Name: "Main Zone Monster", Type: protocol.TypeMonster | protocol.TypeEffect}
+	lookup.Cards[6011] = &carddb.CardRecord{ID: 6011, Name: "Link Arrow", Type: protocol.TypeMonster | protocol.TypeLink}
+	lookup.Cards[6011].LinkMarker = linkMarkerBottomLeft | linkMarkerBottom
+
+	chain := &protocol.SelectChainPrompt{PlayerID: 0, Chains: []protocol.ChainItem{
+		{Code: 6002, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone)}},
+		{Code: 6001, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone)}},
+	}}
+	st := state.NewBoardState()
+	cl1Starter := ScorePromptAction(chain, protocol.EncodeI32Response(1), st, lookup)
+	cl1Secondary := ScorePromptAction(chain, protocol.EncodeI32Response(0), st, lookup)
+	if cl1Starter <= cl1Secondary {
+		t.Fatalf("Ash-able search trigger should be preferred as Chain Link 1: starter=%.2f secondary=%.2f", cl1Starter, cl1Secondary)
+	}
+	st.CurrentChain = []state.ChainLink{{Code: 6001, Controller: 0}}
+	chain.Chains = []protocol.ChainItem{{Code: 6002, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone)}}}
+	chainBlock := ScorePromptAction(chain, protocol.EncodeI32Response(0), st, lookup)
+	pass := ScorePromptAction(chain, protocol.EncodeI32Response(-1), st, lookup)
+	if chainBlock <= pass {
+		t.Fatalf("secondary own trigger should be preferred as a Chain Link 2 shield: trigger=%.2f pass=%.2f", chainBlock, pass)
+	}
+
+	// Set Spell/Trap placement avoids a facedown card in the mirrored column.
+	place := &protocol.SelectPlacePrompt{Type: protocol.MsgSelectPlace, PlayerID: 0, Count: 1}
+	st = state.NewBoardState()
+	st.LastHintType = protocol.HintSelectMsg
+	st.LastHintCardCode = 6003
+	st.Players[1].SZone[4] = &state.CardInstance{Code: 82732705, Position: protocol.PosFaceDown}
+	blockedMirror := ScorePromptAction(place, protocol.EncodePlaceResponse([]protocol.ZoneSelection{{Player: 0, Location: uint8(protocol.LocationSZone), Sequence: 0}}), st, lookup)
+	cleanColumn := ScorePromptAction(place, protocol.EncodePlaceResponse([]protocol.ZoneSelection{{Player: 0, Location: uint8(protocol.LocationSZone), Sequence: 1}}), st, lookup)
+	if blockedMirror >= cleanColumn {
+		t.Fatalf("backrow placement should avoid a facedown mirrored column: blocked=%.2f clean=%.2f", blockedMirror, cleanColumn)
+	}
+
+	// Link placement values open own arrows and penalizes arrows into opponent zones.
+	lookup.Cards[6011].LinkMarker |= linkMarkerTopLeft | linkMarkerTop | linkMarkerTopRight
+	st = state.NewBoardState()
+	st.LastHintType = protocol.HintSelectMsg
+	st.LastHintCardCode = 6011
+	st.Players[0].MZone[2] = &state.CardInstance{Code: 6010, Position: protocol.PosFaceUpAttack, Public: true}
+	st.Players[0].MZone[3] = &state.CardInstance{Code: 6010, Position: protocol.PosFaceUpAttack, Public: true}
+	linkLeft := ScorePromptAction(place, protocol.EncodePlaceResponse([]protocol.ZoneSelection{{Player: 0, Location: uint8(protocol.LocationMZone), Sequence: 5}}), st, lookup)
+	linkRight := ScorePromptAction(place, protocol.EncodePlaceResponse([]protocol.ZoneSelection{{Player: 0, Location: uint8(protocol.LocationMZone), Sequence: 6}}), st, lookup)
+	if linkLeft <= linkRight {
+		t.Fatalf("Link should prefer EMZ arrows to the most open own zones: left=%.2f right=%.2f", linkLeft, linkRight)
+	}
+
+	// Normal summons prefer a Link-pointed zone unless that would consume the last open arrow zone.
+	st.Players[0].MZone[2] = nil
+	st.Players[0].MZone[3] = nil
+	st.Players[0].MZone[5] = &state.CardInstance{Code: 6011, Position: protocol.PosFaceUpAttack, Public: true}
+	st.LastHintCardCode = 6010
+	pointed := ScorePromptAction(place, protocol.EncodePlaceResponse([]protocol.ZoneSelection{{Player: 0, Location: uint8(protocol.LocationMZone), Sequence: 0}}), st, lookup)
+	unpointed := ScorePromptAction(place, protocol.EncodePlaceResponse([]protocol.ZoneSelection{{Player: 0, Location: uint8(protocol.LocationMZone), Sequence: 3}}), st, lookup)
+	if pointed <= unpointed {
+		t.Fatalf("non-Link should prefer an open Link-pointed zone when multiple arrows remain: pointed=%.2f other=%.2f", pointed, unpointed)
+	}
+	st.Players[0].MZone[1] = &state.CardInstance{Code: 6010, Position: protocol.PosFaceUpAttack, Public: true}
+	st.Players[0].MZone[2] = &state.CardInstance{Code: 6010, Position: protocol.PosFaceUpAttack, Public: true}
+	lastArrow := ScorePromptAction(place, protocol.EncodePlaceResponse([]protocol.ZoneSelection{{Player: 0, Location: uint8(protocol.LocationMZone), Sequence: 0}}), st, lookup)
+	otherOpen := ScorePromptAction(place, protocol.EncodePlaceResponse([]protocol.ZoneSelection{{Player: 0, Location: uint8(protocol.LocationMZone), Sequence: 4}}), st, lookup)
+	if lastArrow >= otherOpen {
+		t.Fatalf("non-Link placement should preserve the last open Link arrow when alternatives exist: arrow=%.2f other=%.2f", lastArrow, otherOpen)
+	}
+}
+
 func TestMultiLevelISMCTSTreeDepthAndVirtualLossCleanup(t *testing.T) {
 	lookup := loadTestLookup(t)
 	cdb := filepath.Join("..", "..", "data", "cards.cdb")
@@ -1291,6 +1590,7 @@ func TestOpponentArchetypeInferenceAndShadowSampling(t *testing.T) {
 	stSS.Players[1].Grave = []state.CardInstance{{Code: 63166095, Public: true}, {Code: 63166095, Public: true}}
 	stSS.Players[1].Hand = []state.CardInstance{{Code: 0}, {Code: 0}}
 	stSS.Players[1].DeckCount = 5
+	stSS.OppKnownHand[1] = []uint32{26077387}
 
 	arch, rem := InferOpponentArchetype(stSS, 1, liveCtx, syn)
 	if arch != "Sky Striker" {
@@ -1315,16 +1615,30 @@ func TestOpponentArchetypeInferenceAndShadowSampling(t *testing.T) {
 	sCfg := eng.buildShadowStateConfig(stSS, 0, 0, true, liveCtx, eng.oppFallbackPool, rand.New(rand.NewSource(9)))
 	ssSet := map[uint32]bool{26077387: true, 98338152: true, 14558127: true}
 	oppHandSampled := 0
+	knownPinned := 0
+	rayeTotal := 0
 	for _, pc := range sCfg.Cards {
 		if pc.Owner == 1 && pc.Loc == protocol.LocationHand {
 			oppHandSampled++
+			if pc.Code == 26077387 {
+				knownPinned++
+			}
 			if !ssSet[pc.Code] {
 				t.Fatalf("expected hidden opponent hand card sampled from inferred Sky Striker profile, got %d", pc.Code)
 			}
 		}
+		if pc.Owner == 1 && (pc.Loc == protocol.LocationHand || pc.Loc == protocol.LocationDeck) && pc.Code == 26077387 {
+			rayeTotal++
+		}
 	}
 	if oppHandSampled != 2 {
 		t.Fatalf("expected 2 hidden opponent hand cards sampled, got %d", oppHandSampled)
+	}
+	if knownPinned != 1 {
+		t.Fatalf("expected the revealed Raye to be pinned in hand exactly once, got %d copies in %v", knownPinned, sCfg.Cards)
+	}
+	if rayeTotal != 2 {
+		t.Fatalf("expected pinned Raye to be deducted from the unseen deck pool (one field + one remaining copy), found %d hand/deck copies", rayeTotal)
 	}
 }
 

@@ -135,6 +135,7 @@ type RunConfig struct {
 type StatusSnapshot struct {
 	Running              bool     `json:"running"`
 	Connected            bool     `json:"connected"`
+	Protocol             string   `json:"protocol"`
 	Turn                 int      `json:"turn"`
 	SelfLP               int32    `json:"self_lp"`
 	OppLP                int32    `json:"opp_lp"`
@@ -156,6 +157,7 @@ type Runner struct {
 	done    chan struct{}
 
 	connected            bool
+	protocol             string
 	turn                 int
 	selfLP               int32
 	oppLP                int32
@@ -220,6 +222,7 @@ func (r *Runner) Status() StatusSnapshot {
 	return StatusSnapshot{
 		Running:              r.running,
 		Connected:            r.connected,
+		Protocol:             r.protocol,
 		Turn:                 r.turn,
 		SelfLP:               r.selfLP,
 		OppLP:                r.oppLP,
@@ -248,9 +251,12 @@ func (r *Runner) Start(parentCtx context.Context, cfg RunConfig) error {
 		r.mu.Unlock()
 		return errors.New("bot session is already running")
 	}
+	cfg.Client.Protocol = protocol.NormalizeProtocolDialect(cfg.Client.Protocol)
+	cfg.Client.Verbose = cfg.Verbose
 	runCtx, cancel := context.WithCancel(parentCtx)
 	done := make(chan struct{})
 	r.running = true
+	r.protocol = string(cfg.Client.Protocol)
 	r.cancel = cancel
 	r.done = done
 	r.connected = false
@@ -329,6 +335,8 @@ func (r *Runner) Stop() {
 // RunSession executes a single synchronous live EDOPro TCP client session using the shared
 // ISMCTS engine, opponent archetype inference, idle cycle guard, and Bo3 automatic side-decking.
 func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
+	cfg.Client.Protocol = protocol.NormalizeProtocolDialect(cfg.Client.Protocol)
+	cfg.Client.Verbose = cfg.Verbose
 	engine := cfg.Engine
 	if engine == nil {
 		think := cfg.ThinkBudget
@@ -381,13 +389,13 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 		OnLog: func(format string, args ...any) {
 			msg := fmt.Sprintf(format, args...)
 			if r != nil {
-				if strings.HasPrefix(msg, "Connected to") || strings.HasPrefix(msg, "Joined room") || msg == "Duel started" {
+				if strings.HasPrefix(msg, "Connected to") || strings.HasPrefix(msg, "Joined room") || strings.HasPrefix(msg, "Joined classic room") || msg == "Duel started" {
 					r.mu.Lock()
 					r.connected = true
 					r.mu.Unlock()
 				}
 			}
-			emitLog("[edopro] " + msg)
+			emitLog("[" + string(cfg.Client.Protocol) + "] " + msg)
 		},
 		OnDuelStart: func() {
 			board.Reset()
@@ -444,7 +452,7 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 			return sided.Main, sided.Extra, sided.Side
 		},
 		OnGameMsg: func(msg protocol.RawMsg) {
-			board.ApplyMsg(msg)
+			board.ApplyMsgWithDialect(msg, cfg.Client.Protocol)
 			updateFromBoard()
 			if msg.Type == protocol.MsgWin {
 				emitLog(fmt.Sprintf("[duel] MSG_WIN: winner=%d reason=%d (Turn %d, LP %d vs %d)",

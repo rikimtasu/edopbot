@@ -11,11 +11,68 @@ import (
 	"edopbot/internal/state"
 )
 
+// ProtectionMask captures common card-text immunity/protection flags parsed from card descriptions.
+type ProtectionMask uint16
+
+const (
+	ProtUntargetable ProtectionMask = 1 << iota
+	ProtEffectIndestructible
+	ProtBattleIndestructible
+	ProtUnaffected
+	ProtGYFloater
+)
+
+const (
+	linkMarkerBottomLeft  uint32 = 0x001
+	linkMarkerBottom      uint32 = 0x002
+	linkMarkerBottomRight uint32 = 0x004
+	linkMarkerLeft        uint32 = 0x008
+	linkMarkerRight       uint32 = 0x020
+	linkMarkerTopLeft     uint32 = 0x040
+	linkMarkerTop         uint32 = 0x080
+	linkMarkerTopRight    uint32 = 0x100
+)
+
+func (m ProtectionMask) Has(flag ProtectionMask) bool { return m&flag != 0 }
+
+// CardProtections parses zero-migration protection flags directly from card text.
+func CardProtections(cd *carddb.CardRecord) ProtectionMask {
+	if cd == nil {
+		return 0
+	}
+	text := strings.ToLower(cd.Desc)
+	var mask ProtectionMask
+	if strings.Contains(text, "cannot be targeted by") || strings.Contains(text, "neither player can target") {
+		mask |= ProtUntargetable
+	}
+	if strings.Contains(text, "cannot be destroyed by card effects") || strings.Contains(text, "cannot be destroyed by card effect") {
+		mask |= ProtEffectIndestructible
+	}
+	if strings.Contains(text, "cannot be destroyed by battle") {
+		mask |= ProtBattleIndestructible
+	}
+	if strings.Contains(text, "unaffected by") || strings.Contains(text, "is unaffected") {
+		mask |= ProtUnaffected
+	}
+	if strings.Contains(text, "if this card is sent to the gy") || strings.Contains(text, "if this card is destroyed") {
+		mask |= ProtGYFloater
+	}
+	return mask
+}
+
 // CardLookup provides lock-free in-memory lookup of card metadata, RoleMask/Scores, and synergy weights.
 type CardLookup struct {
-	Cards      map[uint32]*carddb.CardRecord
-	SynergyAdj map[uint32]map[uint32]float64
-	Declarable []protocol.DeclarableCard
+	Cards       map[uint32]*carddb.CardRecord
+	SynergyAdj  map[uint32]map[uint32]float64
+	Protections map[uint32]ProtectionMask
+	Declarable  []protocol.DeclarableCard
+}
+
+func (l *CardLookup) Protection(code uint32) ProtectionMask {
+	if l == nil || l.Protections == nil || code == 0 {
+		return 0
+	}
+	return l.Protections[code]
 }
 
 // LoadCardLookup loads card_index.db into memory for zero-allocation search scoring.
@@ -45,10 +102,17 @@ func LoadCardLookup(indexDBPath string) (*CardLookup, error) {
 			Race:      c.Race,
 		})
 	}
+	prots := make(map[uint32]ProtectionMask, len(cards))
+	for code, cd := range cards {
+		if m := CardProtections(cd); m != 0 {
+			prots[code] = m
+		}
+	}
 	return &CardLookup{
-		Cards:      cards,
-		SynergyAdj: adj,
-		Declarable: decl,
+		Cards:       cards,
+		SynergyAdj:  adj,
+		Protections: prots,
+		Declarable:  decl,
 	}, nil
 }
 
@@ -78,7 +142,9 @@ func ScoreBoard(st *state.BoardState, perspective uint8, lookup *CardLookup) flo
 		return 0.0
 	}
 
-	evalSide := func(ps *state.PlayerState) float64 {
+	evalSide := func(player uint8) float64 {
+		ps := &st.Players[player]
+
 		// 1. Life points (non-linear urgency below 3000 LP)
 		lp := float64(ps.LP)
 		if lp < 0 {
@@ -107,15 +173,21 @@ func ScoreBoard(st *state.BoardState, perspective uint8, lookup *CardLookup) flo
 			if (m.Position & protocol.PosDefense) != 0 {
 				stat = def * 0.75
 			}
+			faceDown := (m.Position&protocol.PosFaceDown) != 0 || (m.Position&protocol.PosFaceUp) == 0 && !m.Public
 			mVal := 2.2 + stat/900.0 + float64(m.OverlayCount)*0.45
-			if cd != nil {
-				mVal += cd.Scores[carddb.IdxOmniNegate] * 4.5
-				mVal += cd.Scores[carddb.IdxNegate] * 2.5
-				mVal += cd.Scores[carddb.IdxQuickDisruption] * 2.4
+			if cd != nil && !faceDown {
+				negMultiplier := 1.0
+				if (cd.Type&protocol.TypeXyz) != 0 && m.OverlayCount == 0 {
+					// A spent Xyz with no material loses most of its live negation value.
+					negMultiplier = 0.35
+				}
+				mVal += cd.Scores[carddb.IdxOmniNegate] * 4.5 * negMultiplier
+				mVal += cd.Scores[carddb.IdxNegate] * 2.5 * negMultiplier
+				mVal += cd.Scores[carddb.IdxQuickDisruption] * 2.4 * negMultiplier
 				mVal += cd.Scores[carddb.IdxFloodgate] * 3.0
 				mVal += cd.Scores[carddb.IdxBossPayoff] * 2.2
 			}
-			if (m.Position & protocol.PosFaceDown) != 0 {
+			if faceDown {
 				mVal *= 0.65
 			}
 			score += mVal
@@ -153,16 +225,195 @@ func ScoreBoard(st *state.BoardState, perspective uint8, lookup *CardLookup) flo
 
 		// 5. GY resources
 		gyBonus := 0.0
+		hasGYReserve := false
 		for _, g := range ps.Grave {
 			if cd := lookup.Get(g.Code); cd != nil {
 				gyBonus += cd.Scores[carddb.IdxGYResource] * 0.75
+				if cd.Scores[carddb.IdxGYResource] >= 0.5 || lookup.Protection(g.Code).Has(ProtGYFloater) {
+					hasGYReserve = true
+				}
 			}
 		}
 		score += math.Min(gyBonus, 6.0)
+
+		// 6. Interruption diversity: reward mixed live disruption buckets over redundant stacks.
+		buckets := countDisruptionBuckets(ps, lookup)
+		if buckets > 4 {
+			buckets = 4
+		}
+		score += float64(buckets) * 1.2
+
+		// 7. Turn-3+ follow-up reserve alongside an active board.
+		if st.Turn >= 3 && hasActiveBoard(ps) {
+			hasUnspentStarter := false
+			for _, h := range ps.Hand {
+				if cd := lookup.Get(h.Code); cd != nil && cd.Scores[carddb.IdxStarter] >= 0.5 && st.ActivatedThisTurn[h.Code] == 0 {
+					hasUnspentStarter = true
+					break
+				}
+			}
+			switch {
+			case hasUnspentStarter && hasGYReserve:
+				score += 2.0
+			case hasUnspentStarter || hasGYReserve:
+				score += 1.0
+			}
+		}
 		return score
 	}
 
-	return evalSide(&st.Players[me]) - evalSide(&st.Players[opp])
+	score := evalSide(me) - evalSide(opp)
+
+	// Turn-1 Nibiru over-extension guard: caution against a fifth summon without a monster negate.
+	if st.Turn == 1 && st.TurnPlayer == me && st.SelfSummonsThisTurn >= 4 {
+		ps := &st.Players[me]
+		if !hasLiveMonsterNegate(ps, lookup) && countLiveInterruptions(ps, lookup) >= 2 {
+			score -= 1.5
+		}
+	}
+	return score
+}
+
+func isFaceUpFieldCard(c *state.CardInstance) bool {
+	if c == nil {
+		return false
+	}
+	if (c.Position & protocol.PosFaceDown) != 0 {
+		return false
+	}
+	return (c.Position&protocol.PosFaceUp) != 0 || c.Public
+}
+
+func hasActiveBoard(ps *state.PlayerState) bool {
+	if ps == nil {
+		return false
+	}
+	for _, m := range ps.MZone {
+		if m != nil {
+			return true
+		}
+	}
+	for _, s := range ps.SZone {
+		if s != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func countDisruptionBuckets(ps *state.PlayerState, lookup *CardLookup) int {
+	if ps == nil {
+		return 0
+	}
+	var omni, negate, quick, backrow, handtrap bool
+	for _, m := range ps.MZone {
+		if m == nil || !isFaceUpFieldCard(m) {
+			continue
+		}
+		cd := lookup.Get(m.Code)
+		if cd == nil {
+			continue
+		}
+		if cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.RoleMask.Has(carddb.RoleOmniNegate) {
+			omni = true
+		}
+		if cd.Scores[carddb.IdxNegate] >= 0.5 || cd.RoleMask.Has(carddb.RoleNegate) {
+			negate = true
+		}
+		if cd.Scores[carddb.IdxQuickDisruption] >= 0.5 || cd.RoleMask.Has(carddb.RoleQuickDisruption) {
+			quick = true
+		}
+	}
+	for _, s := range ps.SZone {
+		if s == nil {
+			continue
+		}
+		cd := lookup.Get(s.Code)
+		if cd == nil {
+			continue
+		}
+		if (s.Position & protocol.PosFaceUp) != 0 {
+			if cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.RoleMask.Has(carddb.RoleOmniNegate) {
+				omni = true
+			}
+			if cd.Scores[carddb.IdxNegate] >= 0.5 || cd.RoleMask.Has(carddb.RoleNegate) {
+				negate = true
+			}
+			if cd.Scores[carddb.IdxQuickDisruption] >= 0.5 || cd.RoleMask.Has(carddb.RoleQuickDisruption) {
+				quick = true
+			}
+		} else if cd.Scores[carddb.IdxNegate] >= 0.5 || cd.Scores[carddb.IdxOmniNegate] >= 0.5 ||
+			cd.Scores[carddb.IdxQuickDisruption] >= 0.5 || cd.Scores[carddb.IdxFloodgate] >= 0.5 ||
+			cd.RoleMask.Has(carddb.RoleNegate) || cd.RoleMask.Has(carddb.RoleOmniNegate) ||
+			cd.RoleMask.Has(carddb.RoleQuickDisruption) || cd.RoleMask.Has(carddb.RoleFloodgate) {
+			backrow = true
+		}
+	}
+	for _, h := range ps.Hand {
+		if cd := lookup.Get(h.Code); cd != nil && (cd.Scores[carddb.IdxHandTrap] >= 0.5 || cd.RoleMask.Has(carddb.RoleHandTrap)) {
+			handtrap = true
+			break
+		}
+	}
+	count := 0
+	for _, ok := range []bool{omni, negate, quick, backrow, handtrap} {
+		if ok {
+			count++
+		}
+	}
+	return count
+}
+
+func hasLiveMonsterNegate(ps *state.PlayerState, lookup *CardLookup) bool {
+	if ps == nil {
+		return false
+	}
+	for _, m := range ps.MZone {
+		if m == nil || !isFaceUpFieldCard(m) {
+			continue
+		}
+		if cd := lookup.Get(m.Code); cd != nil {
+			if cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.Scores[carddb.IdxNegate] >= 0.5 ||
+				cd.RoleMask.Has(carddb.RoleOmniNegate) || cd.RoleMask.Has(carddb.RoleNegate) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func countLiveInterruptions(ps *state.PlayerState, lookup *CardLookup) int {
+	if ps == nil {
+		return 0
+	}
+	count := 0
+	for _, m := range ps.MZone {
+		if m == nil || !isFaceUpFieldCard(m) {
+			continue
+		}
+		if cd := lookup.Get(m.Code); cd != nil {
+			if cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.Scores[carddb.IdxNegate] >= 0.5 ||
+				cd.Scores[carddb.IdxQuickDisruption] >= 0.5 || cd.Scores[carddb.IdxFloodgate] >= 0.5 ||
+				cd.RoleMask.Has(carddb.RoleOmniNegate) || cd.RoleMask.Has(carddb.RoleNegate) ||
+				cd.RoleMask.Has(carddb.RoleQuickDisruption) || cd.RoleMask.Has(carddb.RoleFloodgate) {
+				count++
+			}
+		}
+	}
+	for _, s := range ps.SZone {
+		if s == nil {
+			continue
+		}
+		if cd := lookup.Get(s.Code); cd != nil {
+			if cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.Scores[carddb.IdxNegate] >= 0.5 ||
+				cd.Scores[carddb.IdxQuickDisruption] >= 0.5 || cd.Scores[carddb.IdxFloodgate] >= 0.5 ||
+				cd.RoleMask.Has(carddb.RoleOmniNegate) || cd.RoleMask.Has(carddb.RoleNegate) ||
+				cd.RoleMask.Has(carddb.RoleQuickDisruption) || cd.RoleMask.Has(carddb.RoleFloodgate) {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 // ScorePromptAction assigns a deck-agnostic tactical heuristic prior to one legal response.
@@ -360,6 +611,27 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 		case 1: // Attack
 			if idx < len(pr.Attackables) {
 				atkCard := pr.Attackables[idx]
+				if st != nil {
+					plan := SolveBattlePhase(st, me, pr, lookup)
+					if len(plan.Attacks) > 0 {
+						for attackIdx, planned := range plan.Attacks {
+							if planned.AttackerSeq != atkCard.Sequence {
+								continue
+							}
+							if attackIdx == 0 {
+								if plan.Lethal {
+									return 16.0 + math.Min(float64(plan.Damage), 8000.0)/8000.0
+								}
+								return 13.0 + math.Max(-2.0, math.Min(plan.Score, 3.0))*0.25
+							}
+							if plan.Lethal {
+								return 14.5
+							}
+							return 7.0
+						}
+						return -3.0 // the solver omitted a crash or otherwise harmful attack
+					}
+				}
 				cd := lookup.Get(atkCard.Code)
 				myATK := int32(0)
 				if st != nil && int(atkCard.Sequence) < 7 && st.Players[me].MZone[atkCard.Sequence] != nil {
@@ -367,26 +639,16 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				} else if cd != nil {
 					myATK = cd.ATK
 				}
-				if oppMonsters == 0 {
-					if myATK <= 0 {
-						return 1.0
-					}
-					capped := math.Min(float64(myATK), 8000.0)
-					// Prefer lowest-ATK direct attacker first to play around battle traps.
-					return 14.0 - capped/2000.0
+				if myATK <= 0 {
+					return 1.0
 				}
-				if atkCard.DirectAttackable {
-					if myATK <= 0 {
-						return 1.0
-					}
-					capped := math.Min(float64(myATK), 8000.0)
-					return 9.5 - capped/4000.0
+				if oppMonsters == 0 || atkCard.DirectAttackable {
+					// Prefer the lowest-ATK direct attacker first to play around battle traps.
+					return 14.0 - math.Min(float64(myATK), 8000.0)/2000.0
 				}
 				if myATK >= minOppATK {
-					// Clear blockers cleanly first (prefer smallest sufficient attacker).
 					return 11.0 - math.Min(float64(myATK-minOppATK), 6000.0)/6000.0
 				}
-				// Suicidal attack into stronger monster
 				return -3.0
 			}
 		case 2: // To Main Phase 2
@@ -406,6 +668,14 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			topLink = &st.CurrentChain[len(st.CurrentChain)-1]
 			topIsOpponent = (topLink.Controller & 0x1) == opp
 		}
+		ownOptionalTriggers := 0
+		for _, ch := range pr.Chains {
+			if ch.Loc.Controller&0x1 == me {
+				ownOptionalTriggers++
+			}
+		}
+		preferAshableChainOne := st != nil && !pr.Forced && len(st.CurrentChain) == 0 && ownOptionalTriggers >= 2
+		preferChainBlock := st != nil && !pr.Forced && len(st.CurrentChain) == 1 && !topIsOpponent
 		if choice < 0 {
 			// Pass chain: good if top chain link is our own card!
 			if topLink != nil && !topIsOpponent {
@@ -418,6 +688,10 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			cd := lookup.Get(ch.Code)
 			if cd == nil {
 				return 3.0
+			}
+			isOwnTrigger := ch.Loc.Controller&0x1 == me
+			if isOwnTrigger && preferAshableChainOne && isAshableDeckTrigger(cd) {
+				return 14.0 + cd.Scores[carddb.IdxStarter]
 			}
 			isNegate := cd.RoleMask.Has(carddb.RoleNegate) || cd.RoleMask.Has(carddb.RoleOmniNegate) || cd.RoleMask.Has(carddb.RoleHandTrap) ||
 				cd.Scores[carddb.IdxNegate] >= 0.5 || cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.Scores[carddb.IdxHandTrap] >= 0.5
@@ -444,6 +718,9 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				return 0.5
 			}
 			// Proactive chainable starters/extenders/triggers
+			if isOwnTrigger && preferChainBlock {
+				return 11.0 + cd.Scores[carddb.IdxStarter]*2.0 + cd.Scores[carddb.IdxExtender]
+			}
 			return 5.5 + cd.Scores[carddb.IdxStarter]*2.0 + cd.Scores[carddb.IdxExtender]*1.5 + cd.Scores[carddb.IdxDrawPower]*2.5
 		}
 
@@ -493,6 +770,9 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			return 3.5
 		}
 		return 2.0
+
+	case *protocol.SelectPlacePrompt:
+		return scorePlaceSelection(pr, resp, me, st, lookup)
 
 	case *protocol.SelectCardPrompt:
 		if len(resp) == 4 && int32(binary.LittleEndian.Uint32(resp[:4])) == -1 {
@@ -598,6 +878,203 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 	}
 
 	return 1.0
+}
+
+func isAshableDeckTrigger(cd *carddb.CardRecord) bool {
+	if cd == nil {
+		return false
+	}
+	text := strings.ToLower(cd.Desc)
+	fromDeck := strings.Contains(text, "from your deck") || strings.Contains(text, "from the deck")
+	if !fromDeck {
+		return false
+	}
+	return cd.Scores[carddb.IdxStarter] >= 0.5 || strings.Contains(text, "add 1") || strings.Contains(text, "special summon")
+}
+
+func scorePlaceSelection(pr *protocol.SelectPlacePrompt, resp []byte, me uint8, st *state.BoardState, lookup *CardLookup) float64 {
+	if pr == nil || pr.Type == protocol.MsgSelectDisfield || len(resp) == 0 || len(resp)%3 != 0 {
+		return 1.0
+	}
+	me &= 0x1
+	code := uint32(0)
+	if st != nil && st.LastHintType == protocol.HintSelectMsg {
+		code = st.LastHintCardCode
+	}
+	cd := lookup.Get(code)
+	isLink := cd != nil && (cd.Type&protocol.TypeLink) != 0
+	var score float64
+	for off := 0; off+3 <= len(resp); off += 3 {
+		player := resp[off] & 0x1
+		location := resp[off+1]
+		seq := int(resp[off+2])
+		if player != me {
+			continue
+		}
+		switch uint32(location) {
+		case protocol.LocationSZone:
+			if seq <= 4 {
+				score += scoreBackrowColumnPlacement(me, seq, st)
+			}
+		case protocol.LocationMZone:
+			if isLink && (seq == 5 || seq == 6) {
+				score += scoreLinkExtraMonsterZone(seq, cd.LinkMarker, me, st)
+			} else if !isLink && seq <= 4 {
+				score += scoreMainMonsterZonePlacement(seq, me, st, lookup)
+			}
+		}
+	}
+	return score
+}
+
+func scoreBackrowColumnPlacement(me uint8, seq int, st *state.BoardState) float64 {
+	if st == nil || seq < 0 || seq > 4 {
+		return 0
+	}
+	opp := 1 - (me & 0x1)
+	mirror := 4 - seq
+	opponentSet := st.Players[opp].SZone[mirror]
+	hasSetCard := opponentSet != nil && !isFaceUpFieldCard(opponentSet)
+	columnCards := 0
+	if st.Players[me].MZone[seq] != nil {
+		columnCards++
+	}
+	if st.Players[me].SZone[seq] != nil {
+		columnCards++
+	}
+	if st.Players[opp].MZone[mirror] != nil {
+		columnCards++
+	}
+	if st.Players[opp].SZone[mirror] != nil {
+		columnCards++
+	}
+	if hasSetCard || columnCards >= 2 {
+		return -4.0
+	}
+	return 1.0 // prefer an uncontested column
+}
+
+func scoreLinkExtraMonsterZone(seq int, marker uint32, me uint8, st *state.BoardState) float64 {
+	if seq != 5 && seq != 6 {
+		return 0
+	}
+	openOwn := 0
+	if st != nil {
+		for _, zone := range linkOwnMZoneTargets(seq, marker) {
+			if zone >= 0 && st.Players[me&0x1].MZone[zone] == nil {
+				openOwn++
+			}
+		}
+	}
+	oppArrows := linkOpponentMZoneArrowCount(seq, marker)
+	return 1.0 + float64(openOwn)*1.5 - float64(oppArrows)
+}
+
+func scoreMainMonsterZonePlacement(seq int, me uint8, st *state.BoardState, lookup *CardLookup) float64 {
+	if st == nil || seq < 0 || seq > 4 {
+		return 0
+	}
+	opp := 1 - (me & 0x1)
+	mirror := 4 - seq
+	opponentSet := st.Players[opp].SZone[mirror]
+	if opponentSet != nil && !isFaceUpFieldCard(opponentSet) {
+		return -2.0 // keep a monster out of a likely Infinite Impermanence column
+	}
+	score := 0.75 // open column without a set opposing backrow card
+	if !ownLinkPointsToMZone(seq, me, st, lookup) {
+		return score
+	}
+	score += 1.5
+	openArrowZones, openUnpointedZones := 0, 0
+	for zone := 0; zone < 5; zone++ {
+		if st.Players[me&0x1].MZone[zone] != nil {
+			continue
+		}
+		if ownLinkPointsToMZone(zone, me, st, lookup) {
+			openArrowZones++
+		} else {
+			openUnpointedZones++
+		}
+	}
+	if openArrowZones == 1 && openUnpointedZones > 0 {
+		score -= 2.5 // preserve the last open Link-arrow zone when another zone is available
+	}
+	return score
+}
+
+func ownLinkPointsToMZone(target int, me uint8, st *state.BoardState, lookup *CardLookup) bool {
+	if st == nil || target < 0 || target > 4 {
+		return false
+	}
+	for seq, link := range st.Players[me&0x1].MZone {
+		if link == nil || !isFaceUpFieldCard(link) {
+			continue
+		}
+		cd := lookup.Get(link.Code)
+		if cd == nil || (cd.Type&protocol.TypeLink) == 0 {
+			continue
+		}
+		for _, zone := range linkOwnMZoneTargets(seq, cd.LinkMarker) {
+			if zone == target {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func linkOwnMZoneTargets(seq int, marker uint32) [3]int {
+	zones := [3]int{-1, -1, -1}
+	i := 0
+	add := func(zone int) {
+		if i < len(zones) {
+			zones[i] = zone
+			i++
+		}
+	}
+	switch {
+	case seq >= 0 && seq <= 4:
+		if seq > 0 && marker&linkMarkerLeft != 0 {
+			add(seq - 1)
+		}
+		if seq < 4 && marker&linkMarkerRight != 0 {
+			add(seq + 1)
+		}
+	case seq == 5:
+		if marker&linkMarkerBottomLeft != 0 {
+			add(0)
+		}
+		if marker&linkMarkerBottom != 0 {
+			add(1)
+		}
+		if marker&linkMarkerBottomRight != 0 {
+			add(2)
+		}
+	case seq == 6:
+		if marker&linkMarkerBottomLeft != 0 {
+			add(2)
+		}
+		if marker&linkMarkerBottom != 0 {
+			add(3)
+		}
+		if marker&linkMarkerBottomRight != 0 {
+			add(4)
+		}
+	}
+	return zones
+}
+
+func linkOpponentMZoneArrowCount(seq int, marker uint32) int {
+	if seq != 5 && seq != 6 {
+		return 0
+	}
+	count := 0
+	for _, flag := range []uint32{linkMarkerTopLeft, linkMarkerTop, linkMarkerTopRight} {
+		if marker&flag != 0 {
+			count++
+		}
+	}
+	return count
 }
 
 func isCostOrRemovalHint(hint uint64) bool {
@@ -972,8 +1449,45 @@ func opponentThreatValue(code uint32, con, loc uint8, seq uint32, st *state.Boar
 	}
 	if (uint32(loc) & protocol.LocationOnField) != 0 {
 		val *= 1.4
+		if isActiveFloodgate(code, cd, con, loc, seq, st) {
+			val += 12.0
+		}
 	}
 	return val
+}
+
+func isActiveFloodgate(code uint32, cd *carddb.CardRecord, con, loc uint8, seq uint32, st *state.BoardState) bool {
+	var fieldCard *state.CardInstance
+	if st != nil {
+		switch uint32(loc) {
+		case protocol.LocationMZone:
+			if seq < 7 {
+				fieldCard = st.Players[con&0x1].MZone[seq]
+			}
+		case protocol.LocationSZone:
+			if seq < 8 {
+				fieldCard = st.Players[con&0x1].SZone[seq]
+			}
+		}
+	}
+	if !isFaceUpFieldCard(fieldCard) {
+		return false
+	}
+	if cd != nil && (cd.RoleMask.Has(carddb.RoleFloodgate) || cd.Scores[carddb.IdxFloodgate] >= 0.5) {
+		return true
+	}
+	switch code {
+	case 82732705, // Skill Drain
+		53334471, // Gozen Match
+		90846359, // Rivalry of Warlords
+		24207889, // There Can Be Only One
+		30241314, // Macro Cosmos
+		58921041, // Anti-Spell Fragrance
+		81674782: // Dimensional Fissure
+		return true
+	default:
+		return false
+	}
 }
 
 func cardAcquireValue(cd *carddb.CardRecord, loc uint8, hint uint64) float64 {
@@ -1024,7 +1538,11 @@ func cardAcquireValue(cd *carddb.CardRecord, loc uint8, hint uint64) float64 {
 func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint64, st *state.BoardState, lookup *CardLookup) float64 {
 	ctrl := item.Loc.Controller & 0x1
 	if ctrl == opp {
-		return 6.0 + opponentThreatValue(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, st, lookup)
+		if hint == protocol.HintMsgAttackTarget {
+			return scoreBattleTarget(item, me, st, lookup)
+		}
+		return 6.0 + opponentThreatValue(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, st, lookup) -
+			opponentProtectionPenalty(item.Code, hint, lookup)
 	}
 	if isCostOrRemovalHint(hint) {
 		return -ownSacrificeCost(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, hint, st, lookup)
@@ -1040,6 +1558,99 @@ func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint
 	default:
 		return cardAcquireValue(lookup.Get(item.Code), item.Loc.Location, hint) * 0.5
 	}
+}
+
+func opponentProtectionPenalty(code uint32, hint uint64, lookup *CardLookup) float64 {
+	protection := lookup.Protection(code)
+	if protection == 0 {
+		return 0
+	}
+	penalty := 0.0
+	if isEffectRemovalHint(hint) {
+		if protection.Has(ProtUntargetable) {
+			penalty += 14.0
+		}
+		if protection.Has(ProtUnaffected) {
+			penalty += 14.0
+		}
+	}
+	if hint == protocol.HintMsgDestroy {
+		if protection.Has(ProtEffectIndestructible) && !protection.Has(ProtUnaffected) {
+			penalty += 12.0
+		}
+		if protection.Has(ProtGYFloater) {
+			penalty += 5.0
+		}
+	}
+	return penalty
+}
+
+func isEffectRemovalHint(hint uint64) bool {
+	switch hint {
+	case protocol.HintMsgDestroy, protocol.HintMsgRemove, protocol.HintMsgToGrave,
+		protocol.HintMsgToDeck, protocol.HintMsgRToHand, protocol.HintMsgAToHand,
+		protocol.HintMsgTarget:
+		return true
+	default:
+		return false
+	}
+}
+
+func scoreBattleTarget(item protocol.SelectCardItem, me uint8, st *state.BoardState, lookup *CardLookup) float64 {
+	ctrl := item.Loc.Controller & 0x1
+	threat := opponentThreatValue(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, st, lookup)
+	if st == nil || uint32(item.Loc.Location) != protocol.LocationMZone || item.Loc.Sequence >= 7 {
+		return 6.0 + threat
+	}
+	defCard := st.Players[ctrl].MZone[item.Loc.Sequence]
+	position := item.Loc.Position
+	if defCard != nil {
+		position = defCard.Position
+	}
+	faceDown := (position&protocol.PosFaceDown) != 0 || (position&protocol.PosFaceUp) == 0 && (defCard == nil || !defCard.Public)
+	def := battleDefender{
+		seq:      int(item.Loc.Sequence),
+		code:     item.Code,
+		faceDown: faceDown,
+		isAttack: !faceDown && (position&protocol.PosFaceUpAttack) != 0,
+		prot:     lookup.Protection(item.Code),
+		value:    threat,
+		critical: isCriticalBattleTarget(lookup.Get(item.Code)),
+	}
+	if defCard != nil {
+		def.atk = effectiveATK(defCard, lookup)
+		def.def = effectiveDEF(defCard, lookup)
+	} else if cd := lookup.Get(item.Code); cd != nil {
+		def.atk, def.def = cd.ATK, cd.DEF
+	}
+	if faceDown && def.def <= 0 {
+		def.def = faceDownDefenseEstimate
+	}
+
+	best := math.Inf(-1)
+	for seq, monster := range st.Players[me&0x1].MZone {
+		if monster == nil || (monster.Position&protocol.PosFaceUpAttack) == 0 || wasAttackedThisTurn(st, me, uint32(seq)) {
+			continue
+		}
+		atk := effectiveATK(monster, lookup)
+		if atk <= 0 {
+			continue
+		}
+		attacker := battleAttacker{
+			seq:   uint8(seq),
+			code:  monster.Code,
+			atk:   atk,
+			value: cardRetentionValue(monster.Code, me, uint8(protocol.LocationMZone), uint32(seq), st, lookup),
+			prot:  lookup.Protection(monster.Code),
+		}
+		if out := evaluateBattleOutcome(attacker, def); out.valid && out.scoreContribution > best {
+			best = out.scoreContribution
+		}
+	}
+	if math.IsInf(best, -1) {
+		return 5.0 + math.Min(threat, 8.0)*0.1
+	}
+	return 7.0 + best + math.Min(threat, 10.0)*0.15
 }
 
 func chainLinkThreat(cd *carddb.CardRecord) float64 {

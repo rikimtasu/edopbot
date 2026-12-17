@@ -1211,6 +1211,8 @@ func NewHandler(cfg Config) http.Handler {
 			YDK      string `json:"ydk"`
 			Host     string `json:"host"`
 			Port     int    `json:"port"`
+			Protocol string `json:"protocol"`
+			ProVer   uint16 `json:"pro_ver"`
 			Pass     string `json:"pass"`
 			RoomName string `json:"room_name"`
 			Mode     string `json:"mode"`
@@ -1243,6 +1245,14 @@ func NewHandler(cfg Config) http.Handler {
 		if strings.TrimSpace(req.Mode) == "" {
 			req.Mode = "join"
 		}
+		protocolName := strings.ToLower(strings.TrimSpace(req.Protocol))
+		if protocolName == "" {
+			protocolName = string(protocol.DialectEDOPro)
+		}
+		if protocolName != string(protocol.DialectEDOPro) && protocolName != string(protocol.DialectYGOPro) {
+			writeJSONErr(w, http.StatusBadRequest, fmt.Errorf("unsupported protocol %q (choose edopro or ygopro)", req.Protocol))
+			return
+		}
 		if strings.TrimSpace(req.Name) == "" {
 			req.Name = "EDOPBot"
 		}
@@ -1267,6 +1277,9 @@ func NewHandler(cfg Config) http.Handler {
 
 		err = botRunner.Start(context.Background(), botrunner.RunConfig{
 			Client: protocol.ClientConfig{
+				Protocol:    protocol.ProtocolDialect(protocolName),
+				ProVersion:  req.ProVer,
+				Verbose:     req.Verbose,
 				Host:        req.Host,
 				Port:        req.Port,
 				Name:        req.Name,

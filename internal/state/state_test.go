@@ -247,11 +247,12 @@ func TestTurnCommitmentTrackingAndReset(t *testing.T) {
 	bs.SelfBoardBreakersUsed = 2
 	bs.OpponentInterruptionCount = 4
 	bs.SelfActionsThisTurn = 5
+	bs.SelfSummonsThisTurn = 7
 	bs.ActivatedThisTurn[1234] = 1
 
 	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgNewTurn, Body: []byte{1}})
 	if bs.Turn != 1 || bs.OppNormalSummoned || bs.OppExtraSummons != 0 || bs.SelfBoardBreakersUsed != 0 ||
-		bs.OpponentInterruptionCount != 0 || bs.SelfActionsThisTurn != 0 || len(bs.ActivatedThisTurn) != 0 {
+		bs.OpponentInterruptionCount != 0 || bs.SelfActionsThisTurn != 0 || bs.SelfSummonsThisTurn != 0 || len(bs.ActivatedThisTurn) != 0 {
 		t.Fatalf("new turn did not reset commitments: %+v", bs)
 	}
 
@@ -262,8 +263,8 @@ func TestTurnCommitmentTrackingAndReset(t *testing.T) {
 	specialSummoning := make([]byte, 14)
 	specialSummoning[4] = 1
 	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgSpSummoning, Body: specialSummoning})
-	if !bs.OppNormalSummoned || bs.OppExtraSummons != 1 || bs.OpponentInterruptionCount != 2 {
-		t.Fatalf("opponent summons were not tracked: normal=%v extra=%d interruptions=%d", bs.OppNormalSummoned, bs.OppExtraSummons, bs.OpponentInterruptionCount)
+	if !bs.OppNormalSummoned || bs.OppExtraSummons != 1 || bs.OpponentInterruptionCount != 2 || bs.SelfSummonsThisTurn != 2 {
+		t.Fatalf("summons were not tracked: normal=%v extra=%d interruptions=%d self=%d", bs.OppNormalSummoned, bs.OppExtraSummons, bs.OpponentInterruptionCount, bs.SelfSummonsThisTurn)
 	}
 
 	bs.RecordAction([]byte{1, 2, 3})
@@ -273,7 +274,248 @@ func TestTurnCommitmentTrackingAndReset(t *testing.T) {
 
 	bs.Reset()
 	if bs.OppNormalSummoned || bs.OppExtraSummons != 0 || bs.SelfBoardBreakersUsed != 0 || bs.OpponentInterruptionCount != 0 ||
-		bs.SelfActionsThisTurn != 0 || len(bs.ActivatedThisTurn) != 0 {
+		bs.SelfActionsThisTurn != 0 || bs.SelfSummonsThisTurn != 0 || len(bs.ActivatedThisTurn) != 0 {
 		t.Fatalf("Reset did not clear turn commitments: %+v", bs)
+	}
+}
+
+func TestOpponentKnownHandTracking(t *testing.T) {
+	bs := NewBoardState()
+	bs.SelfPlayer = 0
+
+	makeMove := func(code uint32, prevLoc uint8, prevSeq uint32, currLoc uint8, currSeq uint32) []byte {
+		body := make([]byte, 28)
+		binary.LittleEndian.PutUint32(body[:4], code)
+		body[4] = 1
+		body[5] = prevLoc
+		binary.LittleEndian.PutUint32(body[6:10], prevSeq)
+		body[14] = 1
+		body[15] = currLoc
+		binary.LittleEndian.PutUint32(body[16:20], currSeq)
+		return body
+	}
+
+	// A revealed move into the opponent hand becomes a known copy, and leaving that hand removes it.
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgMove, Body: makeMove(123456, uint8(protocol.LocationDeck), 0, uint8(protocol.LocationHand), 0)})
+	if len(bs.OppKnownHand[1]) != 1 || bs.OppKnownHand[1][0] != 123456 {
+		t.Fatalf("known draw was not recorded: %v", bs.OppKnownHand[1])
+	}
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgMove, Body: makeMove(123456, uint8(protocol.LocationHand), 0, uint8(protocol.LocationGrave), 0)})
+	if len(bs.OppKnownHand[1]) != 0 {
+		t.Fatalf("known card leaving hand was not removed: %v", bs.OppKnownHand[1])
+	}
+
+	// MSG_CONFIRM_CARDS records revealed hand copies and caps the multiset at current hand size.
+	bs.Players[1].Hand = []CardInstance{{}, {}}
+	confirm := make([]byte, 5+3*10)
+	confirm[0] = 0
+	binary.LittleEndian.PutUint32(confirm[1:5], 3)
+	for i, code := range []uint32{7001, 7002, 7003} {
+		off := 5 + i*10
+		binary.LittleEndian.PutUint32(confirm[off:off+4], code)
+		confirm[off+4] = 1
+		confirm[off+5] = uint8(protocol.LocationHand)
+	}
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgConfirmCards, Body: confirm})
+	if got := bs.OppKnownHand[1]; len(got) != 2 || got[0] != 7002 || got[1] != 7003 {
+		t.Fatalf("confirmed hand cards were not capped correctly: %v", got)
+	}
+
+	// MSG_SHUFFLE_HAND replaces known codes with the newly exposed hand contents.
+	shuffle := make([]byte, 1+4+4*3)
+	shuffle[0] = 1
+	binary.LittleEndian.PutUint32(shuffle[1:5], 3)
+	for i, code := range []uint32{8001, 8002, 8003} {
+		binary.LittleEndian.PutUint32(shuffle[5+i*4:9+i*4], code)
+	}
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgShuffleHand, Body: shuffle})
+	if got := bs.OppKnownHand[1]; len(got) != 2 || got[0] != 8002 || got[1] != 8003 {
+		t.Fatalf("shuffled hand did not replace known codes within hand size: %v", got)
+	}
+	bs.Reset()
+	if len(bs.OppKnownHand[0]) != 0 || len(bs.OppKnownHand[1]) != 0 {
+		t.Fatalf("Reset left known hand cards: %v", bs.OppKnownHand)
+	}
+}
+
+func TestClassicYGOProMessageStateSync(t *testing.T) {
+	bs := NewBoardState()
+	start := make([]byte, 18)
+	start[0], start[1] = 0, 5
+	binary.LittleEndian.PutUint32(start[2:6], 8000)
+	binary.LittleEndian.PutUint32(start[6:10], 8000)
+	binary.LittleEndian.PutUint16(start[10:12], 40)
+	binary.LittleEndian.PutUint16(start[12:14], 15)
+	binary.LittleEndian.PutUint16(start[14:16], 35)
+	binary.LittleEndian.PutUint16(start[16:18], 10)
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgStart, Body: start}, protocol.DialectYGOPro)
+	if bs.SelfPlayer != 0 || bs.Players[0].LP != 8000 || bs.Players[1].DeckCount != 35 || len(bs.Players[0].Extra) != 15 {
+		t.Fatalf("classic MSG_START not applied: self=%d players=%+v", bs.SelfPlayer, bs.Players)
+	}
+	deckToHand := make([]byte, 0, 16)
+	deckToHand = binary.LittleEndian.AppendUint32(deckToHand, 9001)
+	deckToHand = append(deckToHand, 0, uint8(protocol.LocationDeck), 0, uint8(protocol.PosFaceDownDefense))
+	deckToHand = append(deckToHand, 0, uint8(protocol.LocationHand), 0, 0)
+	deckToHand = binary.LittleEndian.AppendUint32(deckToHand, 0)
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgMove, Body: deckToHand}, protocol.DialectYGOPro)
+	if bs.Players[0].DeckCount != 39 || len(bs.Players[0].Hand) != 1 || bs.Players[0].Hand[0].Code != 9001 {
+		t.Fatalf("classic deck-to-hand move state mismatch: deck=%d hand=%+v", bs.Players[0].DeckCount, bs.Players[0].Hand)
+	}
+
+	draw := []byte{1, 1}
+	draw = binary.LittleEndian.AppendUint32(draw, 7777)
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgDraw, Body: draw}, protocol.DialectYGOPro)
+	if len(bs.Players[1].Hand) != 1 || bs.Players[1].Hand[0].Code != 7777 || bs.Players[1].DeckCount != 34 {
+		t.Fatalf("classic MSG_DRAW not applied: opponent=%+v", bs.Players[1])
+	}
+	if len(bs.OppKnownHand[1]) != 1 || bs.OppKnownHand[1][0] != 7777 {
+		t.Fatalf("classic revealed draw missing from known hand: %v", bs.OppKnownHand[1])
+	}
+
+	move := make([]byte, 16)
+	binary.LittleEndian.PutUint32(move[:4], 7777)
+	move[4], move[5], move[6], move[7] = 1, uint8(protocol.LocationHand), 0, 0
+	move[8], move[9], move[10], move[11] = 1, uint8(protocol.LocationMZone), 0, uint8(protocol.PosFaceUpAttack)
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgMove, Body: move}, protocol.DialectYGOPro)
+	if len(bs.Players[1].Hand) != 0 || bs.Players[1].MZone[0] == nil || bs.Players[1].MZone[0].Code != 7777 || len(bs.OppKnownHand[1]) != 0 {
+		t.Fatalf("classic MSG_MOVE or known-hand removal failed: opponent=%+v known=%v", bs.Players[1], bs.OppKnownHand[1])
+	}
+
+	// Classic query blocks are [u32 total card length][u32 flags][field values...].
+	queryData := make([]byte, 0, 32)
+	flags := protocol.QueryCode | protocol.QueryPosition | protocol.QueryType | protocol.QueryAttack | protocol.QueryDefense | protocol.QueryIsPublic
+	queryData = binary.LittleEndian.AppendUint32(queryData, flags)
+	queryData = binary.LittleEndian.AppendUint32(queryData, 8888)
+	queryData = binary.LittleEndian.AppendUint32(queryData, 1<<24|uint32(protocol.LocationMZone)<<8|uint32(protocol.PosFaceUpAttack)<<24)
+	queryData = binary.LittleEndian.AppendUint32(queryData, protocol.TypeMonster|protocol.TypeEffect)
+	queryData = binary.LittleEndian.AppendUint32(queryData, 2800)
+	queryData = binary.LittleEndian.AppendUint32(queryData, 2000)
+	queryData = append(queryData, 1)
+	queryBlock := binary.LittleEndian.AppendUint32(nil, uint32(4+len(queryData)))
+	queryBlock = append(queryBlock, queryData...)
+	update := append([]byte{1, uint8(protocol.LocationMZone)}, queryBlock...)
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgUpdateData, Body: update}, protocol.DialectYGOPro)
+	card := bs.Players[1].MZone[0]
+	if card == nil || card.Code != 8888 || card.Attack != 2800 || card.Defense != 2000 || card.Position != protocol.PosFaceUpAttack || !card.Public {
+		t.Fatalf("classic MSG_UPDATE_DATA query not applied: %+v", card)
+	}
+
+	// Classic RefreshMzone delta with LEN_HEADER (8B, flags=0) must preserve existing card data.
+	deltaNoChange := append(binary.LittleEndian.AppendUint32(nil, 8), binary.LittleEndian.AppendUint32(nil, 0)...)
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgUpdateData, Body: append([]byte{1, uint8(protocol.LocationMZone)}, deltaNoChange...)}, protocol.DialectYGOPro)
+	if bs.Players[1].MZone[0] == nil || bs.Players[1].MZone[0].Code != 8888 || bs.Players[1].MZone[0].Attack != 2800 {
+		t.Fatalf("classic zero-flag delta wiped MZone card: %+v", bs.Players[1].MZone[0])
+	}
+
+	// Classic MSG_UPDATE_CARD updates a single card's ATK without wiping other fields.
+	atkDelta := binary.LittleEndian.AppendUint32(nil, protocol.QueryAttack)
+	atkDelta = binary.LittleEndian.AppendUint32(atkDelta, 3200)
+	atkBlock := append(binary.LittleEndian.AppendUint32(nil, uint32(4+len(atkDelta))), atkDelta...)
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgUpdateCard, Body: append([]byte{1, uint8(protocol.LocationMZone), 0}, atkBlock...)}, protocol.DialectYGOPro)
+	if bs.Players[1].MZone[0] == nil || bs.Players[1].MZone[0].Code != 8888 || bs.Players[1].MZone[0].Attack != 3200 {
+		t.Fatalf("classic MSG_UPDATE_CARD failed: %+v", bs.Players[1].MZone[0])
+	}
+
+	// Classic MSG_SET + MSG_POS_CHANGE + MSG_HINT
+	setBody := binary.LittleEndian.AppendUint32(nil, 4444)
+	setBody = append(setBody, 0, uint8(protocol.LocationSZone), 2, uint8(protocol.PosFaceDown))
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgSet, Body: setBody}, protocol.DialectYGOPro)
+	if bs.Players[0].SZone[2] == nil || bs.Players[0].SZone[2].Code != 4444 || bs.Players[0].SZone[2].Public {
+		t.Fatalf("classic MSG_SET failed: %+v", bs.Players[0].SZone[2])
+	}
+	hintBody := append([]byte{protocol.HintSelectMsg, 0}, binary.LittleEndian.AppendUint32(nil, uint32(protocol.HintMsgDestroy))...)
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgHint, Body: hintBody}, protocol.DialectYGOPro)
+	if bs.LastHintType != protocol.HintSelectMsg || bs.LastSelectHint[0] != protocol.HintMsgDestroy {
+		t.Fatalf("classic MSG_HINT failed: type=%d select=%d", bs.LastHintType, bs.LastSelectHint[0])
+	}
+
+	chain := make([]byte, 0, 16)
+	chain = binary.LittleEndian.AppendUint32(chain, 8888)
+	chain = append(chain, 1, uint8(protocol.LocationMZone), 0, 0, 1, uint8(protocol.LocationMZone), 0)
+	chain = binary.LittleEndian.AppendUint32(chain, 0x12345678)
+	chain = append(chain, 1) // chain count
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgChaining, Body: chain}, protocol.DialectYGOPro)
+	if len(bs.CurrentChain) != 1 || bs.CurrentChain[0].Code != 8888 || bs.CurrentChain[0].Controller != 1 || bs.CurrentChain[0].Location != uint8(protocol.LocationMZone) || bs.CurrentChain[0].Sequence != 0 || bs.CurrentChain[0].Desc != 0x12345678 {
+		t.Fatalf("classic MSG_CHAINING not applied: %+v", bs.CurrentChain)
+	}
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgChainSolved}, protocol.DialectYGOPro)
+	if len(bs.CurrentChain) != 0 {
+		t.Fatalf("classic MSG_CHAIN_SOLVED did not pop chain: %+v", bs.CurrentChain)
+	}
+
+	// Classic draw: player u8, count u8, u32 codes with 0x80000000 marking face-up.
+	draw2 := []byte{1, 2}
+	draw2 = binary.LittleEndian.AppendUint32(draw2, 0x80000000|5555)
+	draw2 = binary.LittleEndian.AppendUint32(draw2, 6666)
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgDraw, Body: draw2}, protocol.DialectYGOPro)
+	if len(bs.Players[1].Hand) != 2 || bs.Players[1].Hand[0].Code != 5555 || bs.Players[1].Hand[0].Position != protocol.PosFaceUpAttack || bs.Players[1].Hand[1].Code != 6666 {
+		t.Fatalf("classic face-up draw mismatch: %+v", bs.Players[1].Hand)
+	}
+	if len(bs.OppKnownHand[1]) != 2 {
+		t.Fatalf("classic draw known hand=%v, want two cards", bs.OppKnownHand[1])
+	}
+
+	// MSG_CONFIRM_CARDS classic header has viewer, skip-panel, count bytes.
+	bs.clearOppKnownHand(1)
+	confirm := []byte{0, 0, 1}
+	confirm = binary.LittleEndian.AppendUint32(confirm, 5555)
+	confirm = append(confirm, 1, uint8(protocol.LocationHand), 0)
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgConfirmCards, Body: confirm}, protocol.DialectYGOPro)
+	if len(bs.OppKnownHand[1]) != 1 || bs.OppKnownHand[1][0] != 5555 {
+		t.Fatalf("classic MSG_CONFIRM_CARDS (3B header) known hand=%v, want [5555]", bs.OppKnownHand[1])
+	}
+	// Older classic MSG_CONFIRM_CARDS (2B header: viewer, count) must also decode cleanly.
+	bs.clearOppKnownHand(1)
+	confirm2 := []byte{0, 1}
+	confirm2 = binary.LittleEndian.AppendUint32(confirm2, 6666)
+	confirm2 = append(confirm2, 1, uint8(protocol.LocationHand), 1)
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgConfirmCards, Body: confirm2}, protocol.DialectYGOPro)
+	if len(bs.OppKnownHand[1]) != 1 || bs.OppKnownHand[1][0] != 6666 {
+		t.Fatalf("classic MSG_CONFIRM_CARDS (2B header) known hand=%v, want [6666]", bs.OppKnownHand[1])
+	}
+
+	// MSG_SHUFFLE_HAND classic count is u8 and reveals the new order.
+	shuffle := []byte{1, 2}
+	shuffle = binary.LittleEndian.AppendUint32(shuffle, 6666)
+	shuffle = binary.LittleEndian.AppendUint32(shuffle, 5555)
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgShuffleHand, Body: shuffle}, protocol.DialectYGOPro)
+	if len(bs.OppKnownHand[1]) != 2 || bs.OppKnownHand[1][0] != 6666 || bs.OppKnownHand[1][1] != 5555 {
+		t.Fatalf("classic MSG_SHUFFLE_HAND known hand=%v, want [6666 5555]", bs.OppKnownHand[1])
+	}
+
+	// An empty classic query buffer is valid and clears the location.
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgUpdateData, Body: []byte{1, uint8(protocol.LocationHand)}}, protocol.DialectYGOPro)
+	if len(bs.Players[1].Hand) != 0 || len(bs.OppKnownHand[1]) != 0 {
+		t.Fatalf("empty classic MSG_UPDATE_DATA did not clear hand: hand=%+v known=%v", bs.Players[1].Hand, bs.OppKnownHand[1])
+	}
+
+	attack := []byte{1, uint8(protocol.LocationMZone), 0, 0, 0, 0, 0, 0}
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgAttack, Body: attack}, protocol.DialectYGOPro)
+	if !bs.AttackedThisTurn[(uint32(1)<<8)|0] {
+		t.Fatalf("classic MSG_ATTACK did not mark attacker sequence: %v", bs.AttackedThisTurn)
+	}
+
+	damage := append([]byte{1}, binary.LittleEndian.AppendUint32(nil, 500)...)
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgDamage, Body: damage}, protocol.DialectYGOPro)
+	if bs.Players[1].LP != 7500 {
+		t.Fatalf("classic MSG_DAMAGE LP=%d, want 7500", bs.Players[1].LP)
+	}
+	recover := append([]byte{1}, binary.LittleEndian.AppendUint32(nil, 100)...)
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgRecover, Body: recover}, protocol.DialectYGOPro)
+	if bs.Players[1].LP != 7600 {
+		t.Fatalf("classic MSG_RECOVER LP=%d, want 7600", bs.Players[1].LP)
+	}
+	lpUpdate := append([]byte{0}, binary.LittleEndian.AppendUint32(nil, 6500)...)
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgLPUpdate, Body: lpUpdate}, protocol.DialectYGOPro)
+	if bs.Players[0].LP != 6500 {
+		t.Fatalf("classic MSG_LPUPDATE LP=%d, want 6500", bs.Players[0].LP)
+	}
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgNewTurn, Body: []byte{1}}, protocol.DialectYGOPro)
+	if bs.Turn != 1 || bs.TurnPlayer != 1 || len(bs.AttackedThisTurn) != 0 {
+		t.Fatalf("classic MSG_NEW_TURN was not applied: turn=%d player=%d attacks=%v", bs.Turn, bs.TurnPlayer, bs.AttackedThisTurn)
+	}
+	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgWin, Body: []byte{1, 3}}, protocol.DialectYGOPro)
+	if bs.Winner != 1 || bs.WinReason != 3 {
+		t.Fatalf("classic MSG_WIN was not applied: winner=%d reason=%d", bs.Winner, bs.WinReason)
 	}
 }

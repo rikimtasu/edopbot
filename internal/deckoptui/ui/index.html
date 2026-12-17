@@ -1113,10 +1113,20 @@
   .deck-visual-section h3 { margin: 2px 0 8px; color: var(--muted); font-size: 13px; }
   .deck-visual-section-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 9px; }
   .deck-visual-card { position: relative; overflow: hidden; min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); }
-  .deck-visual-card .art { display: block; width: 100%; aspect-ratio: .72; object-fit: cover; background: var(--panel-hover); }
+  .deck-visual-card .art { display: block; width: 100%; aspect-ratio: .72; object-fit: cover; background: var(--panel-hover); cursor: pointer; }
+  .deck-visual-card svg.art { width: 100%; height: auto; }
   .deck-visual-card .art-placeholder { display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; }
-  .deck-visual-card .count { position: absolute; top: 6px; right: 6px; padding: 3px 6px; border-radius: 999px; color: var(--button-ink); background: var(--accent); font-weight: 800; }
-  .deck-visual-card .title { overflow: hidden; padding: 6px 7px 1px; color: var(--text); font-size: 12px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+  .deck-visual-card .count { position: absolute; top: 6px; right: 6px; padding: 3px 6px; border-radius: 999px; color: var(--button-ink); background: var(--accent); font-weight: 800; pointer-events: none; }
+  .deck-visual-card .title { overflow: hidden; padding: 6px 7px 1px; color: var(--text); font-size: 12px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  .deck-visual-card .title:hover { color: var(--accent); }
+  .card-thumb-cell { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
+  .card-thumb-meta { min-width: 0; flex: 1; }
+  .card-thumb { display: block; width: 32px; height: 46px; aspect-ratio: 59 / 86; object-fit: cover; border-radius: 4px; border: 1px solid var(--border); background: var(--panel-hover); flex-shrink: 0; cursor: pointer; transition: border-color .15s ease, transform .15s ease; }
+  .card-thumb:hover { border-color: var(--accent); transform: scale(1.04); }
+  .card-thumb.card-thumb-sm { width: 26px; height: 38px; }
+  .card-thumb.card-thumb-lg { width: 42px; height: 61px; }
+  .suggest-swap-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .suggest-swap-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
   .deck-visual-card .jp { overflow: hidden; padding: 0 7px 6px; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
   .deck-visual-card .quick-actions { position: absolute; inset: auto 0 38px; display: flex; justify-content: center; gap: 6px; padding: 8px; opacity: 0; background: linear-gradient(transparent, rgba(0,0,0,.75)); transition: opacity .15s ease; }
   .deck-visual-card:hover .quick-actions, .deck-visual-card:focus-within .quick-actions { opacity: 1; }
@@ -1220,8 +1230,8 @@
         <div class="deck-column-heading">
           <h2>Active Decklist</h2>
           <div class="deck-view-switch" role="group" aria-label="Decklist view">
-            <button id="deckViewTableButton" type="button" class="active" onclick="setDeckView('table')">Table</button>
-            <button id="deckViewGridButton" type="button" onclick="setDeckView('grid')">Visual Grid</button>
+            <button id="deckViewTableButton" type="button" onclick="setDeckView('table')">Table</button>
+            <button id="deckViewGridButton" type="button" class="active" onclick="setDeckView('grid')">Visual Grid</button>
           </div>
         </div>
         <div id="decklistMount"></div>
@@ -1631,7 +1641,7 @@
           <tbody id="cardsBody"></tbody>
         </table>
       </div>
-      <div id="deckVisualGrid" class="deck-visual-grid hidden"></div>
+      <div id="deckVisualGrid" class="deck-visual-grid"></div>
     </div>
   </details>
 
@@ -1798,8 +1808,8 @@
   <section class="card">
     <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
       <div>
-        <div style="font-size:16px;font-weight:700">Live EDOPro Bot Launcher &amp; Duel Monitor</div>
-        <div style="font-size:12px;color:var(--muted)">Runs the shared ISMCTS engine with your currently edited deck, opponent archetype inference &amp; automatic Bo3 side-decking.</div>
+        <div style="font-size:16px;font-weight:700">Live TCP Bot Launcher &amp; Duel Monitor</div>
+        <div style="font-size:12px;color:var(--muted)">Runs the shared ISMCTS engine with your edited deck, opponent inference and automatic Bo3 side-decking.</div>
       </div>
       <div style="display:flex;align-items:center;gap:8px">
         <span id="botConnBadge" class="badge">IDLE</span>
@@ -1812,7 +1822,14 @@
     <div class="row">
       <label>Host IP<input id="botHost" type="text" value="127.0.0.1" style="width:140px"></label>
       <label>Port<input id="botPort" type="number" value="7911" min="1" max="65535" style="width:90px"></label>
-      <label>Room Password<input id="botPass" type="text" placeholder="(open LAN room)" style="width:160px"></label>
+      <label>Server Protocol
+        <select id="botProtocol" style="width:220px" onchange="syncBotProtocolUI()">
+          <option value="edopro">EDOPro (OCG v11.0 TCP)</option>
+          <option value="ygopro">YGOPro / srvpro (Classic TCP)</option>
+        </select>
+      </label>
+      <label id="botProVerWrap" class="hidden">PRO_VERSION<input id="botProVer" type="text" value="" placeholder="0x1360 (auto)" style="width:115px" title="Optional classic PRO_VERSION override (hex 0x1360 or decimal); blank auto-negotiates"></label>
+      <label>Room Password / Code<input id="botPass" type="text" placeholder="Empty for open LAN room" style="width:270px"></label>
       <label>Mode
         <select id="botMode" style="width:110px">
           <option value="join">Join Room</option>
@@ -1829,7 +1846,7 @@
     <div class="actions" style="margin-top:10px">
       <button id="btnStartBot" class="primary2" onclick="runStartBot()">Start Bot with Current Deck</button>
       <button id="btnStopBot" class="secondary" onclick="runStopBot()" disabled>Stop Bot</button>
-      <span id="botActionMsg" style="font-size:12px;color:var(--muted);align-self:center">Ready to launch against local EDOPro LAN host.</span>
+      <span id="botActionMsg" style="font-size:12px;color:var(--muted);align-self:center">Ready to connect over TCP.</span>
     </div>
 
     </div>
@@ -1842,7 +1859,7 @@
       <div class="bot-stat"><div class="lbl">Last Decision</div><div id="botHudAction" class="val" style="font-size:13px">—</div></div>
     </div>
 
-    <div id="botLogConsole" class="bot-log-console">Bot is idle. Click "Start Bot with Current Deck" to connect to EDOPro.</div>
+    <div id="botLogConsole" class="bot-log-console">Bot is idle. Choose a TCP protocol, then click "Start Bot with Current Deck".</div>
     </div>
     </div>
   </section>
@@ -2495,10 +2512,15 @@ async function runCardSearch() {
       const snip = c.desc ? `<div class="desc-snip">${escHtml(c.desc)}</div>` : '';
       return `<tr>
         <td>
-          <button class="card-title-btn" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">${escHtml(c.name || c.code)}</button>
-          <span style="color:var(--muted);font-size:11px"> (${c.code})</span>
-          ${jpLine}
-          ${snip}
+          <div class="card-thumb-cell">
+            ${renderCardThumb(c.code, c.name || String(c.code), c.type_label || '')}
+            <div class="card-thumb-meta">
+              <button class="card-title-btn" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">${escHtml(c.name || c.code)}</button>
+              <span style="color:var(--muted);font-size:11px"> (${c.code})</span>
+              ${jpLine}
+              ${snip}
+            </div>
+          </div>
         </td>
         <td style="font-size:12px">
           <div>${escHtml(stats.join(' · '))}</div>
@@ -2517,32 +2539,87 @@ async function runCardSearch() {
   }
 }
 
-function buildCardPlaceholderSVG(c) {
+let cardSvgGradSeq = 0;
+
+function cardTypeLabelFromBits(cardType) {
+  const t = Number(cardType || 0);
+  if (!t) return '';
+  if (t & 0x2) return 'Spell Card';
+  if (t & 0x4) return 'Trap Card';
+  if (t & 0x800000) return 'Xyz Monster';
+  if (t & 0x4000000) return 'Link Monster';
+  if (t & 0x2000) return 'Synchro Monster';
+  if (t & 0x40) return 'Fusion Monster';
+  if (t & 0x80) return 'Ritual Monster';
+  if ((t & 0x10) && !(t & 0x20)) return 'Normal Monster';
+  return 'Effect Monster';
+}
+
+function cardFramePalette(typeLabel) {
+  const tl = String(typeLabel || '');
+  if (tl.includes('Spell')) return { bgTop: '#0f766e', bgBot: '#115e59', accent: '#2dd4bf', tag: 'SP' };
+  if (tl.includes('Trap')) return { bgTop: '#9d174d', bgBot: '#701a49', accent: '#f472b6', tag: 'TR' };
+  if (tl.includes('Fusion')) return { bgTop: '#6d28d9', bgBot: '#4c1d95', accent: '#c4b5fd', tag: 'FU' };
+  if (tl.includes('Synchro')) return { bgTop: '#cbd5e1', bgBot: '#64748b', accent: '#f8fafc', tag: 'SY' };
+  if (tl.includes('Xyz')) return { bgTop: '#1e293b', bgBot: '#0f172a', accent: '#facc15', tag: 'XZ' };
+  if (tl.includes('Link')) return { bgTop: '#0369a1', bgBot: '#0c4a6e', accent: '#38bdf8', tag: 'LK' };
+  if (tl.includes('Ritual')) return { bgTop: '#1d4ed8', bgBot: '#1e3a8a', accent: '#93c5fd', tag: 'RI' };
+  if (tl.includes('Normal')) return { bgTop: '#b89452', bgBot: '#7c5f2c', accent: '#fde68a', tag: 'NM' };
+  return { bgTop: '#9a5b2c', bgBot: '#5b3316', accent: '#f59e0b', tag: 'EF' };
+}
+
+function buildCompactThumbSVG(code, title, typeLabel, sizeClass) {
+  const pal = cardFramePalette(typeLabel);
+  const gid = 'ct' + String(code || 0) + '_' + (++cardSvgGradSeq);
+  const safeTitle = escHtml(title || ('Card #' + code));
+  return `<svg class="card-thumb${sizeClass}" viewBox="0 0 59 86" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${safeTitle}" data-name="${safeTitle}" onclick="openCardInfo(${Number(code) || 0}, this.dataset.name)">
+    <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${pal.bgTop}"/><stop offset="100%" stop-color="${pal.bgBot}"/></linearGradient></defs>
+    <rect x="1" y="1" width="57" height="84" rx="5" fill="url(#${gid})" stroke="${pal.accent}" stroke-width="2"/>
+    <rect x="6" y="12" width="47" height="44" rx="3" fill="rgba(15,23,42,0.45)" stroke="${pal.accent}" stroke-opacity="0.55"/>
+    <text x="29.5" y="39" text-anchor="middle" fill="${pal.accent}" font-size="14" font-weight="800" font-family="system-ui,sans-serif">${pal.tag}</text>
+    <rect x="6" y="61" width="47" height="17" rx="2.5" fill="rgba(15,23,42,0.55)"/>
+  </svg>`;
+}
+
+function replaceThumbWithFallback(img) {
+  if (!img || !img.parentNode) return;
+  const code = Number(img.dataset.code || 0);
+  const title = img.dataset.name || ('Card #' + code);
+  const typeLabel = img.dataset.typeLabel || '';
+  const sizeClass = img.dataset.sizeClass || '';
+  img.outerHTML = buildCompactThumbSVG(code, title, typeLabel, sizeClass);
+}
+
+function replaceVisualArtWithFallback(img) {
+  if (!img || !img.parentNode) return;
+  const code = Number(img.dataset.code || 0);
+  const title = img.dataset.name || ('Card #' + code);
+  const typeLabel = img.dataset.typeLabel || '';
+  img.outerHTML = buildCardPlaceholderSVG({ code, name: title, type_label: typeLabel }, 'art', true);
+}
+
+function renderCardThumb(code, title, typeLabel, size) {
+  const numCode = Number(code) || 0;
+  const safeTitle = escHtml(title || ('Card #' + numCode));
+  const safeType = escHtml(typeLabel || '');
+  const sizeClass = size === 'sm' ? ' card-thumb-sm' : (size === 'lg' ? ' card-thumb-lg' : '');
+  return `<img class="card-thumb${sizeClass}" src="/api/cards/art?code=${numCode}" loading="lazy" decoding="async" alt="${safeTitle}" title="${safeTitle}" data-code="${numCode}" data-name="${safeTitle}" data-type-label="${safeType}" data-size-class="${sizeClass}" onclick="openCardInfo(${numCode}, this.dataset.name)" onerror="replaceThumbWithFallback(this)">`;
+}
+
+function buildCardPlaceholderSVG(c, svgClass = 'modal-art', clickable = false) {
   const tl = String(c.type_label || '');
-  let bgTop = '#9a5b2c', bgBot = '#5b3316', accent = '#f59e0b';
-  if (tl.includes('Spell')) {
-    bgTop = '#0f766e'; bgBot = '#115e59'; accent = '#2dd4bf';
-  } else if (tl.includes('Trap')) {
-    bgTop = '#9d174d'; bgBot = '#701a49'; accent = '#f472b6';
-  } else if (tl.includes('Fusion')) {
-    bgTop = '#6d28d9'; bgBot = '#4c1d95'; accent = '#c4b5fd';
-  } else if (tl.includes('Synchro')) {
-    bgTop = '#cbd5e1'; bgBot = '#64748b'; accent = '#f8fafc';
-  } else if (tl.includes('Xyz')) {
-    bgTop = '#1e293b'; bgBot = '#0f172a'; accent = '#facc15';
-  } else if (tl.includes('Link')) {
-    bgTop = '#0369a1'; bgBot = '#0c4a6e'; accent = '#38bdf8';
-  } else if (tl.includes('Ritual')) {
-    bgTop = '#1d4ed8'; bgBot = '#1e3a8a'; accent = '#93c5fd';
-  } else if (tl.includes('Normal')) {
-    bgTop = '#b89452'; bgBot = '#7c5f2c'; accent = '#fde68a';
-  }
+  const pal = cardFramePalette(tl);
+  const bgTop = pal.bgTop, bgBot = pal.bgBot, accent = pal.accent;
   const isPend = !!c.is_pendulum;
-  const titleText = escHtml(String(c.name || ('Card #' + c.code)).slice(0, 22));
+  const rawTitle = String(c.name || ('Card #' + c.code));
+  const titleText = escHtml(rawTitle.slice(0, 22));
   const badgeText = escHtml(c.link_arrows || c.attribute || (tl.includes('Spell') ? 'SPELL' : tl.includes('Trap') ? 'TRAP' : 'CARD'));
   const typeText = escHtml(tl.slice(0, 24));
-  const gid = 'cg' + String(c.code || 0);
-  return `<svg class="modal-art" viewBox="0 0 180 262" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${titleText}">
+  const gid = 'cg' + String(c.code || 0) + '_' + (++cardSvgGradSeq);
+  const clickAttrs = clickable
+    ? ` data-name="${escHtml(rawTitle)}" onclick="openCardInfo(${Number(c.code) || 0}, this.dataset.name)"`
+    : '';
+  return `<svg class="${escHtml(svgClass)}" viewBox="0 0 180 262" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${titleText}"${clickAttrs}>
     <defs>
       <linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stop-color="${bgTop}"/>
@@ -2845,8 +2922,13 @@ function renderReport(rep, sim) {
         </span>
       </td>
       <td>
-        <button class="card-title-btn" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">${escHtml(c.name || c.code)}</button>${jp}
-        <span style="color:var(--muted);font-size:11px"> (${c.code})</span>
+        <div class="card-thumb-cell">
+          ${renderCardThumb(c.code, c.name || String(c.code), c.type_label || cardTypeLabelFromBits(c.card_type))}
+          <div class="card-thumb-meta">
+            <button class="card-title-btn" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">${escHtml(c.name || c.code)}</button>${jp}
+            <span style="color:var(--muted);font-size:11px"> (${c.code})</span>
+          </div>
+        </div>
       </td>
       <td>${secEsc}</td>
       <td>${(c.roles || []).map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</td>
@@ -2855,18 +2937,20 @@ function renderReport(rep, sim) {
   }).join('') || '<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:12px">Deck is empty. Use Card Search above to add cards!</td></tr>';
   const renderVisualCard = c => {
     const title = c.name || String(c.code);
+    const safeTitle = escHtml(title);
+    const typeLabel = escHtml(c.type_label || cardTypeLabelFromBits(c.card_type));
     const jpName = currentJPNames[c.code] || '';
     const image = `/api/cards/art?code=${c.code}`;
     const section = escHtml(String(c.section || 'Main').toLowerCase());
     return `<article class="deck-visual-card">
-      <img class="art" src="${image}" alt="${escHtml(title)}" loading="lazy" onerror="this.outerHTML='<div class=&quot;art art-placeholder&quot;>No Art</div>'">
+      <img class="art" src="${image}" alt="${safeTitle}" loading="lazy" decoding="async" data-code="${c.code}" data-name="${safeTitle}" data-type-label="${typeLabel}" onclick="openCardInfo(${c.code}, this.dataset.name)" onerror="replaceVisualArtWithFallback(this)">
       <span class="count">×${c.copies}</span>
       <div class="quick-actions">
         <button title="Remove one copy" onclick="adjustCardInDeck(${c.code}, '${section}', -1)">−</button>
         <button title="Add one copy" onclick="adjustCardInDeck(${c.code}, '${section}', 1)">+</button>
         <button title="Remove all copies" onclick="removeCardFromDeck(${c.code}, '${section}')">×</button>
       </div>
-      <div class="title" title="${escHtml(title)}">${escHtml(title)}</div>
+      <div class="title" title="${safeTitle}" data-name="${safeTitle}" onclick="openCardInfo(${c.code}, this.dataset.name)">${safeTitle}</div>
       ${jpName ? `<div class="jp" title="${escHtml(jpName)}">${escHtml(jpName)}</div>` : '<div class="jp">&nbsp;</div>'}
     </article>`;
   };
@@ -3144,10 +3228,18 @@ function renderSmartSuggestions(sugs, autoOpen) {
         const inJP = currentJPNames[sw.in_code] ? ` <span class="jp-sub">${escHtml(currentJPNames[sw.in_code])}</span>` : '';
         return `<div class="suggest-swap-row">
           <div>
-            <span class="bad">−1</span> <button class="card-title-btn" data-name="${escHtml(sw.out_name || '')}" onclick="openCardInfo(${sw.out_code}, this.dataset.name)">${escHtml(sw.out_name || sw.out_code)}</button>${outJP}
-            <span style="color:var(--muted);margin:0 4px">→</span>
-            <span class="ok">+1</span> <button class="card-title-btn" data-name="${escHtml(sw.in_name || '')}" onclick="openCardInfo(${sw.in_code}, this.dataset.name)">${escHtml(sw.in_name || sw.in_code)}</button>${inJP}
-            <div style="font-size:11px;color:var(--muted)">${escHtml(sw.reason || '')}</div>
+            <div class="suggest-swap-pair">
+              <span class="suggest-swap-item">
+                ${renderCardThumb(sw.out_code, sw.out_name || String(sw.out_code), sw.out_type_label || '')}
+                <span><span class="bad">−1</span> <button class="card-title-btn" data-name="${escHtml(sw.out_name || '')}" onclick="openCardInfo(${sw.out_code}, this.dataset.name)">${escHtml(sw.out_name || sw.out_code)}</button>${outJP}</span>
+              </span>
+              <span style="color:var(--muted);margin:0 2px">→</span>
+              <span class="suggest-swap-item">
+                ${renderCardThumb(sw.in_code, sw.in_name || String(sw.in_code), sw.in_type_label || '')}
+                <span><span class="ok">+1</span> <button class="card-title-btn" data-name="${escHtml(sw.in_name || '')}" onclick="openCardInfo(${sw.in_code}, this.dataset.name)">${escHtml(sw.in_name || sw.in_code)}</button>${inJP}</span>
+              </span>
+            </div>
+            <div style="font-size:11px;color:var(--muted);margin-top:4px">${escHtml(sw.reason || '')}</div>
           </div>
           <button type="button" class="mini-btn" onclick="applySuggestedSwap(${sw.out_code}, '${outSec}', ${sw.in_code}, '${inSec}')">Apply Swap</button>
         </div>`;
@@ -3168,10 +3260,15 @@ function renderSmartSuggestions(sugs, autoOpen) {
         const capTxt = `${c.current_count || 0}/${c.max_copies || 3}x`;
         return `<tr>
           <td>
-            <button class="card-title-btn" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">${escHtml(c.name || c.code)}</button>
-            <span style="color:var(--muted);font-size:11px"> (${capTxt})</span>
-            ${jpLine}
-            <div>${(c.roles || []).map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</div>
+            <div class="card-thumb-cell">
+              ${renderCardThumb(c.code, c.name || String(c.code), c.type_label || '')}
+              <div class="card-thumb-meta">
+                <button class="card-title-btn" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">${escHtml(c.name || c.code)}</button>
+                <span style="color:var(--muted);font-size:11px"> (${capTxt})</span>
+                ${jpLine}
+                <div>${(c.roles || []).map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</div>
+              </div>
+            </div>
           </td>
           <td><span class="cat-pill">${escHtml(c.category || 'Tech')}</span></td>
           <td style="font-size:12px;color:var(--muted)">${escHtml(c.reason || '')}</td>
@@ -3499,7 +3596,9 @@ function mountWorkspaceLayout() {
   const legacy = $('legacyWorkspaceContent');
   if (legacy) legacy.remove();
 
-  setDeckView(localStorage.getItem('mygo-deck-view') || 'table', false);
+  let savedDeckView = 'grid';
+  try { savedDeckView = localStorage.getItem('mygo-deck-view') || 'grid'; } catch (_) {}
+  setDeckView(savedDeckView, false);
   switchWorkbenchTab('search');
   switchAnalyzerTab('overview');
   switchMainTab('editor');
@@ -3617,13 +3716,14 @@ function renderBotStatus(st) {
   $('btnStartBot').disabled = running;
   $('btnStopBot').disabled = !running;
 
+  const protoTag = st.protocol ? ` (${String(st.protocol).toUpperCase()})` : '';
   const badge = $('botConnBadge');
   if (running && connected) {
     badge.className = 'badge legal';
-    badge.textContent = 'LIVE DUEL';
+    badge.textContent = 'LIVE DUEL' + protoTag;
   } else if (running) {
     badge.className = 'badge';
-    badge.textContent = 'CONNECTING...';
+    badge.textContent = 'CONNECTING' + protoTag + '...';
   } else {
     badge.className = 'badge';
     badge.textContent = 'IDLE';
@@ -3670,6 +3770,25 @@ async function pollBotStatus() {
   } catch (_) {}
 }
 
+function syncBotProtocolUI() {
+  const isClassic = $('botProtocol').value === 'ygopro';
+  const wrap = $('botProVerWrap');
+  if (wrap) wrap.classList.toggle('hidden', !isClassic);
+  const passEl = $('botPass');
+  if (passEl) {
+    passEl.placeholder = isClassic
+      ? 'M#room, S#room, T#room, AI, or blank for random queue'
+      : 'Empty for open LAN room';
+  }
+}
+
+function parseBotProVer(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return 0;
+  const val = /^0x[0-9a-f]+$/i.test(s) ? parseInt(s, 16) : parseInt(s, 10);
+  return Number.isFinite(val) && val > 0 && val <= 0xffff ? val : 0;
+}
+
 async function runStartBot() {
   const ydk = $('ydk').value;
   if (!ydk.trim()) {
@@ -3685,6 +3804,8 @@ async function runStartBot() {
         ydk,
         host: $('botHost').value.trim() || '127.0.0.1',
         port: parseInt($('botPort').value, 10) || 7911,
+        protocol: $('botProtocol').value,
+        pro_ver: parseBotProVer($('botProVer').value),
         pass: $('botPass').value,
         mode: $('botMode').value,
         name: $('botName').value.trim() || 'EDOPBot',
@@ -3726,7 +3847,7 @@ function renderTestHandThumb(c, subtitle) {
   const encodedSvg = encodeURIComponent(placeholder);
   const meta = subtitle || (c.roles && c.roles.length > 0 ? c.roles.slice(0, 2).join(', ') : (c.position || ''));
   return `<div class="hand-card-thumb" data-name="${escHtml(title)}" onclick="openCardInfo(${c.code}, this.dataset.name)" title="${escHtml(title + (jp ? ' / ' + jp : ''))}">
-    <img src="/api/cards/art?code=${c.code}" alt="${escHtml(title)}" onerror="this.outerHTML=decodeURIComponent('${encodedSvg}')">
+    <img src="/api/cards/art?code=${c.code}" loading="lazy" decoding="async" alt="${escHtml(title)}" onerror="this.outerHTML=decodeURIComponent('${encodedSvg}')">
     <div class="cname">${escHtml(title)}</div>
     ${meta ? `<div class="cmeta">${escHtml(meta)}</div>` : ''}
   </div>`;
@@ -4223,8 +4344,13 @@ async function runSmallWorldAnalysis() {
           const sample = (e.sample_paths && e.sample_paths[0]) ? e.sample_paths[0] : '';
           return `<tr>
             <td>
-              <button class="card-title-btn" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">${escHtml(c.name || c.code)}</button>
-              <div>${(c.roles || []).map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</div>
+              <div class="card-thumb-cell">
+                ${renderCardThumb(c.code, c.name || String(c.code), c.type_label || 'Effect Monster')}
+                <div class="card-thumb-meta">
+                  <button class="card-title-btn" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">${escHtml(c.name || c.code)}</button>
+                  <div>${(c.roles || []).map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</div>
+                </div>
+              </div>
             </td>
             <td style="font-size:11.5px;color:var(--muted)">${escHtml(stats)}</td>
             <td style="font-size:12px"><strong>${e.pairs_connected}</strong>${e.new_reveals_unlocked > 0 ? ` <span class="ok">(+${e.new_reveals_unlocked} new)</span>` : ''}</td>
@@ -4307,7 +4433,7 @@ async function runSplashPreview() {
       if (!list || list.length === 0) return '';
       return `<div style="margin-top:10px;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase">${title}</div>` +
         `<table><thead><tr><th>Qty</th><th>Card</th><th>Roles</th></tr></thead><tbody>` +
-        list.map(c => `<tr><td class="ok">+${c.copies}x</td><td><button class="card-title-btn" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">${escHtml(c.name || c.code)}</button></td><td>${(c.roles || []).map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</td></tr>`).join('') +
+        list.map(c => `<tr><td class="ok">+${c.copies}x</td><td><div class="card-thumb-cell">${renderCardThumb(c.code, c.name || String(c.code), c.type_label || cardTypeLabelFromBits(c.card_type))}<div class="card-thumb-meta"><button class="card-title-btn" data-name="${escHtml(c.name || '')}" onclick="openCardInfo(${c.code}, this.dataset.name)">${escHtml(c.name || c.code)}</button></div></div></td><td>${(c.roles || []).map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</td></tr>`).join('') +
         `</tbody></table>`;
     };
 

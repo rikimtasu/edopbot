@@ -301,3 +301,46 @@ func TestIdleCycleDetectorAllowsLongCombosAndBreaksRepeatedLoops(t *testing.T) {
 		t.Fatalf("expected CanBP fallback (6, 0) when CanBP=true, got %x", got)
 	}
 }
+
+func TestResolveProtocolAndWindBotArgs(t *testing.T) {
+	host := "127.0.0.1"
+	port := 7911
+	pass := ""
+	name := "EDOPBot"
+	deckPath := "./decks/starter_warrior.ydk"
+	hand := 2
+	protoName := "edopro"
+	ver := protocol.DefaultClientVersion()
+
+	args := []string{
+		"Host=233.mycard.moe",
+		"Port=7922",
+		"HostInfo=M#12345",
+		"Name=SrvBot",
+		"Deck=./decks/starter_warrior.ydk",
+		"Hand=3",
+		"Version=0x1360",
+		"Protocol=ygopro",
+	}
+	dialect, proVer, _, err := resolveProtocolArgs(args, &host, &port, &pass, &name, &deckPath, &hand, &protoName, "", ver)
+	if err != nil {
+		t.Fatalf("resolveProtocolArgs: %v", err)
+	}
+	if dialect != protocol.DialectYGOPro || proVer != 0x1360 {
+		t.Fatalf("dialect=%q proVer=%#x, want ygopro 0x1360", dialect, proVer)
+	}
+	if host != "233.mycard.moe" || port != 7922 || pass != "M#12345" || name != "SrvBot" || hand != 3 {
+		t.Fatalf("WindBot args mismatch: host=%q port=%d pass=%q name=%q hand=%d", host, port, pass, name, hand)
+	}
+
+	// Explicit -pro-ver overrides WindBot Version=
+	dialect2, proVer2, _, err := resolveProtocolArgs(args, &host, &port, &pass, &name, &deckPath, &hand, &protoName, "0x1372", ver)
+	if err != nil || dialect2 != protocol.DialectYGOPro || proVer2 != 0x1372 {
+		t.Fatalf("explicit -pro-ver override failed: dialect=%q proVer=%#x err=%v", dialect2, proVer2, err)
+	}
+
+	// Invalid -pro-ver returns an error
+	if _, _, _, err := resolveProtocolArgs(nil, &host, &port, &pass, &name, &deckPath, &hand, &protoName, "not-a-ver", ver); err == nil {
+		t.Fatal("expected error for invalid -pro-ver")
+	}
+}

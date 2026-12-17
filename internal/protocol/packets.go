@@ -7,16 +7,34 @@ import (
 	"unicode/utf16"
 )
 
+// ProtocolDialect selects the TCP packet and OCG message layout used by a server.
+type ProtocolDialect string
+
+const (
+	DialectEDOPro ProtocolDialect = "edopro"
+	DialectYGOPro ProtocolDialect = "ygopro"
+)
+
+func (d ProtocolDialect) normalized() ProtocolDialect {
+	if d == DialectYGOPro {
+		return DialectYGOPro
+	}
+	return DialectEDOPro
+}
+
+// NormalizeProtocolDialect maps unknown or empty values to the backwards-compatible EDOPro dialect.
+func NormalizeProtocolDialect(d ProtocolDialect) ProtocolDialect { return d.normalized() }
+
 // ProVersion is EDOPro's legacy 16-bit PRO_VERSION (0x1354 in game.cpp).
 const ProVersion uint16 = 0x1354
 
 // Error type constants from network.h (ERROR_TYPE).
 const (
-	ErrTypeJoin    uint8 = 0x1
-	ErrTypeDeck    uint8 = 0x2
-	ErrTypeSide    uint8 = 0x3
-	ErrTypeVer     uint8 = 0x4
-	ErrTypeVer2    uint8 = 0x5
+	ErrTypeJoin uint8 = 0x1
+	ErrTypeDeck uint8 = 0x2
+	ErrTypeSide uint8 = 0x3
+	ErrTypeVer  uint8 = 0x4
+	ErrTypeVer2 uint8 = 0x5
 )
 
 // Player change status flags from network.h.
@@ -84,6 +102,76 @@ type HostInfo struct {
 	ForbiddenTypes     uint32
 	ExtraRules         uint16
 	Sizes              DeckSizes
+}
+
+// ClassicHostInfo matches the 32-byte HostInfo used by classic YGOPro servers.
+// C alignment inserts three bytes before StartLP and two trailing bytes after ExtraRules.
+type ClassicHostInfo struct {
+	LFList             uint32
+	Rule               uint8
+	Mode               uint8
+	DuelRule           uint8
+	NoCheckDeckContent uint8
+	NoShuffleDeck      uint8
+	StartLP            uint32
+	StartHand          uint8
+	DrawCount          uint8
+	TimeLimit          uint16
+	DuelFlag           uint32
+	ForbiddenTypes     uint32
+	ExtraRules         uint16
+}
+
+func DefaultClassicHostInfo() ClassicHostInfo {
+	return ClassicHostInfo{
+		Rule:               5,
+		NoCheckDeckContent: 1,
+		StartLP:            8000,
+		StartHand:          5,
+		DrawCount:          1,
+		TimeLimit:          240,
+	}
+}
+
+// EncodeClassicHostInfo serializes the classic 32-byte HostInfo C structure.
+func EncodeClassicHostInfo(h ClassicHostInfo) []byte {
+	b := make([]byte, 32)
+	binary.LittleEndian.PutUint32(b[0:4], h.LFList)
+	b[4] = h.Rule
+	b[5] = h.Mode
+	b[6] = h.DuelRule
+	b[7] = h.NoCheckDeckContent
+	b[8] = h.NoShuffleDeck
+	binary.LittleEndian.PutUint32(b[12:16], h.StartLP)
+	b[16] = h.StartHand
+	b[17] = h.DrawCount
+	binary.LittleEndian.PutUint16(b[18:20], h.TimeLimit)
+	binary.LittleEndian.PutUint32(b[20:24], h.DuelFlag)
+	binary.LittleEndian.PutUint32(b[24:28], h.ForbiddenTypes)
+	binary.LittleEndian.PutUint16(b[28:30], h.ExtraRules)
+	return b
+}
+
+// EncodeJoinGameClassic emits the classic 48-byte CTOS_JOIN_GAME structure.
+func EncodeJoinGameClassic(version uint16, gameID uint32, pass string) []byte {
+	if version == 0 {
+		version = 0x1360
+	}
+	b := make([]byte, 48)
+	binary.LittleEndian.PutUint16(b[0:2], version)
+	// bytes 2..3 are the structure's alignment padding.
+	binary.LittleEndian.PutUint32(b[4:8], gameID)
+	copy(b[8:48], EncodeUTF16Fixed(pass, 20))
+	return b
+}
+
+// EncodeCreateGameClassic emits classic HostInfo followed by fixed UTF-16 name and password.
+func EncodeCreateGameClassic(info ClassicHostInfo, name, pass string) []byte {
+	b := make([]byte, 32+40+40)
+	copy(b[:32], EncodeClassicHostInfo(info))
+	copy(b[32:72], EncodeUTF16Fixed(name, 20))
+	copy(b[72:112], EncodeUTF16Fixed(pass, 20))
+	return b
 }
 
 // DefaultHostInfo returns standard MR5 1v1 HostInfo for CTOS_CREATE_GAME.

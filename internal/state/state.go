@@ -62,8 +62,11 @@ type BoardState struct {
 	SelfBoardBreakersUsed     int
 	OpponentInterruptionCount int
 	SelfActionsThisTurn       int
+	SelfSummonsThisTurn       int
 	ActivatedThisTurn         map[uint32]int
+	OppKnownHand              [2][]uint32 // revealed/known hand codes per player (multiset)
 	LastHintType              uint8
+	LastHintCardCode          uint32
 	LastSelectHint            [2]uint64
 	Winner                    int8 // -1 ongoing, 0/1 player win, 2 draw
 	WinReason                 uint8
@@ -93,8 +96,11 @@ func (bs *BoardState) Reset() {
 	bs.SelfBoardBreakersUsed = 0
 	bs.OpponentInterruptionCount = 0
 	bs.SelfActionsThisTurn = 0
+	bs.SelfSummonsThisTurn = 0
 	clear(bs.ActivatedThisTurn)
+	bs.OppKnownHand = [2][]uint32{}
 	bs.LastHintType = 0
+	bs.LastHintCardCode = 0
 	bs.LastSelectHint = [2]uint64{}
 	bs.Winner = -1
 	bs.WinReason = 0
@@ -112,9 +118,8 @@ func (bs *BoardState) RecordAction(resp []byte) {
 	bs.SelfActionsThisTurn++
 }
 
-// StateHash computes a lightweight, allocation-free 64-bit FNV-1a hash of the visible board state
-// (Turn, Phase, both players' LP, DeckCount, Hand codes, MZone/SZone codes+positions, Grave codes,
-// and Removed codes) for cycle detection.
+// StateHash computes a lightweight, allocation-free 64-bit FNV-1a hash of the board and tactical
+// information state, including turn-scoped summon count and known hand codes, for cycle detection.
 func (bs *BoardState) StateHash() uint64 {
 	if bs == nil {
 		return 0
@@ -147,6 +152,13 @@ func (bs *BoardState) StateHash() uint64 {
 	h = mixU8(h, boolByte(bs.OppNormalSummoned))
 	h = mixU32(h, uint32(bs.OppExtraSummons))
 	h = mixU32(h, uint32(bs.SelfBoardBreakersUsed))
+	h = mixU32(h, uint32(bs.SelfSummonsThisTurn))
+	for p := 0; p < 2; p++ {
+		h = mixU32(h, uint32(len(bs.OppKnownHand[p])))
+		for _, code := range bs.OppKnownHand[p] {
+			h = mixU32(h, code)
+		}
+	}
 
 	for p := 0; p < 2; p++ {
 		ps := &bs.Players[p]
@@ -203,6 +215,233 @@ func (bs *BoardState) ApplyBatch(batch []byte) error {
 	return nil
 }
 
+// ApplyMsgWithDialect updates board state from one wire message using the server's OCG layout.
+func (bs *BoardState) ApplyMsgWithDialect(msg protocol.RawMsg, dialect protocol.ProtocolDialect) {
+	if dialect != protocol.DialectYGOPro {
+		bs.ApplyMsg(msg)
+		return
+	}
+	b := msg.Body
+	switch msg.Type {
+	case protocol.MsgStart:
+		// Classic: player, duel rule, LP0, LP1, deck0, extra0, deck1, extra1 (18-byte body).
+		// Legacy pre-MR4 servers omit duel rule (17-byte body, matching EDOPro layout).
+		if len(b) == 17 {
+			bs.ApplyMsg(msg)
+			return
+		}
+		if len(b) < 18 {
+			return
+		}
+		canonical := make([]byte, 17)
+		canonical[0] = b[0]
+		copy(canonical[1:9], b[2:10])
+		copy(canonical[9:17], b[10:18])
+		bs.ApplyMsg(protocol.RawMsg{Type: msg.Type, Body: canonical})
+	case protocol.MsgDraw:
+		if len(b) < 2 {
+			return
+		}
+		count := int(b[1])
+		if count > (len(b)-2)/4 {
+			return
+		}
+		canonical := make([]byte, 5+count*8)
+		canonical[0] = b[0]
+		binary.LittleEndian.PutUint32(canonical[1:5], uint32(count))
+		for i := 0; i < count; i++ {
+			code := binary.LittleEndian.Uint32(b[2+i*4 : 6+i*4])
+			pos := uint32(0)
+			if code&0x80000000 != 0 {
+				code &= 0x7fffffff
+				pos = uint32(protocol.PosFaceUpAttack)
+			}
+			binary.LittleEndian.PutUint32(canonical[5+i*8:9+i*8], code)
+			binary.LittleEndian.PutUint32(canonical[9+i*8:13+i*8], pos)
+		}
+		bs.ApplyMsg(protocol.RawMsg{Type: msg.Type, Body: canonical})
+	case protocol.MsgMove:
+		if len(b) < 16 {
+			return
+		}
+		canonical := make([]byte, 28)
+		copy(canonical[:4], b[:4])
+		writeClassicLocCanonical(canonical[4:14], b[4], b[5], b[6], b[7])
+		writeClassicLocCanonical(canonical[14:24], b[8], b[9], b[10], b[11])
+		copy(canonical[24:28], b[12:16])
+		bs.ApplyMsg(protocol.RawMsg{Type: msg.Type, Body: canonical})
+	case protocol.MsgSet:
+		if len(b) < 8 {
+			return
+		}
+		code := binary.LittleEndian.Uint32(b[:4])
+		controller, location, sequence, position := b[4], b[5], uint32(b[6]), uint32(b[7])
+		card := bs.getCard(controller, location, sequence)
+		var instance CardInstance
+		if card != nil {
+			instance = *card
+		} else {
+			instance = bs.removeHandCardByCode(controller, code)
+			if instance.Code == 0 {
+				instance.Code = code
+			}
+			if controller != bs.SelfPlayer {
+				bs.removeOppKnownHand(controller, code)
+			}
+		}
+		instance.Position = position
+		instance.Public = (position & protocol.PosFaceUp) != 0
+		bs.addCard(controller, location, sequence, instance)
+	case protocol.MsgSwap:
+		if len(b) < 16 {
+			return
+		}
+		canonical := make([]byte, 28)
+		copy(canonical[:4], b[:4])
+		writeClassicLocCanonical(canonical[4:14], b[4], b[5], b[6], b[7])
+		copy(canonical[14:18], b[8:12])
+		writeClassicLocCanonical(canonical[18:28], b[12], b[13], b[14], b[15])
+		bs.ApplyMsg(protocol.RawMsg{Type: msg.Type, Body: canonical})
+	case protocol.MsgAttack:
+		if len(b) < 8 {
+			return
+		}
+		canonical := make([]byte, 20)
+		writeClassicLocCanonical(canonical[:10], b[0], b[1], b[2], b[3])
+		writeClassicLocCanonical(canonical[10:], b[4], b[5], b[6], b[7])
+		bs.ApplyMsg(protocol.RawMsg{Type: msg.Type, Body: canonical})
+	case protocol.MsgChaining:
+		// Classic: code u32, handler info_location u32, trigger controller/location/sequence
+		// as three u8s, description u32, and optional chain count u8 (15 or 16 bytes total).
+		if len(b) < 15 {
+			return
+		}
+		canonical := make([]byte, 32)
+		copy(canonical[:4], b[:4])
+		writeClassicLocCanonical(canonical[4:14], b[4], b[5], b[6], b[7])
+		canonical[14] = b[8]
+		canonical[15] = b[9]
+		binary.LittleEndian.PutUint32(canonical[16:20], uint32(b[10]))
+		binary.LittleEndian.PutUint64(canonical[20:28], uint64(binary.LittleEndian.Uint32(b[11:15])))
+		if len(b) >= 16 {
+			binary.LittleEndian.PutUint32(canonical[28:32], uint32(b[15]))
+		}
+		bs.ApplyMsg(protocol.RawMsg{Type: msg.Type, Body: canonical})
+	case protocol.MsgConfirmCards:
+		// Modern classic: viewer u8, skip-panel u8, count u8, then count * 7B entries.
+		// Older classic:  viewer u8, count u8, then count * 7B entries.
+		hdrOff, count := 0, 0
+		if len(b) >= 3 && len(b) == 3+int(b[2])*7 {
+			hdrOff, count = 3, int(b[2])
+		} else if len(b) >= 2 && len(b) == 2+int(b[1])*7 {
+			hdrOff, count = 2, int(b[1])
+		} else {
+			return
+		}
+		canonical := make([]byte, 5+count*10)
+		canonical[0] = b[0]
+		binary.LittleEndian.PutUint32(canonical[1:5], uint32(count))
+		for i := 0; i < count; i++ {
+			src, dst := hdrOff+i*7, 5+i*10
+			copy(canonical[dst:dst+4], b[src:src+4])
+			canonical[dst+4], canonical[dst+5] = b[src+4], b[src+5]
+			binary.LittleEndian.PutUint32(canonical[dst+6:dst+10], uint32(b[src+6]))
+		}
+		bs.ApplyMsg(protocol.RawMsg{Type: msg.Type, Body: canonical})
+	case protocol.MsgHint:
+		if len(b) < 6 {
+			return
+		}
+		canonical := make([]byte, 10)
+		copy(canonical[:2], b[:2])
+		binary.LittleEndian.PutUint64(canonical[2:10], uint64(binary.LittleEndian.Uint32(b[2:6])))
+		bs.ApplyMsg(protocol.RawMsg{Type: msg.Type, Body: canonical})
+	case protocol.MsgUpdateData:
+		// Classic: player u8, location u8, then concatenated per-card query blocks.
+		// An empty query buffer is valid and clears the location.
+		// Classic Refresh* sends delta blocks (len==8/flags==0 for unchanged slots),
+		// so merge into existing slot metadata instead of wiping unchanged fields.
+		if len(b) < 2 {
+			return
+		}
+		player, location := b[0]&1, b[1]
+		cards, err := protocol.ParseLocationQueryClassic(b[2:])
+		if err != nil {
+			return
+		}
+		bs.noteNewOpponentReveals(player, uint32(location), cards)
+		bs.applyClassicLocationQuery(player, uint32(location), cards)
+		if player != bs.SelfPlayer && uint32(location) == protocol.LocationHand {
+			hasCodeUpdate := len(cards) == 0
+			for _, card := range cards {
+				if (card.Flags & protocol.QueryCode) != 0 {
+					hasCodeUpdate = true
+					break
+				}
+			}
+			if hasCodeUpdate {
+				bs.clearOppKnownHand(player)
+				for _, ci := range bs.Players[player].Hand {
+					if ci.Code != 0 {
+						bs.addOppKnownHand(player, ci.Code)
+					}
+				}
+			}
+		}
+	case protocol.MsgUpdateCard:
+		if len(b) < 7 {
+			return
+		}
+		player, location, sequence := b[0]&1, b[1], uint32(b[2])
+		cards, err := protocol.ParseLocationQueryClassic(b[3:])
+		if err != nil || len(cards) == 0 || cards[0].Empty {
+			return
+		}
+		if dst := bs.getCard(player, location, sequence); dst != nil {
+			oldCode := dst.Code
+			mergeQueriedCard(dst, cards[0])
+			if player != bs.SelfPlayer && oldCode == 0 && dst.Code != 0 {
+				bs.OpponentInterruptionCount++
+			}
+		}
+	case protocol.MsgShuffleHand:
+		// Classic: player u8, count u8, then count * u32 card codes.
+		if len(b) < 2 {
+			return
+		}
+		count := int(b[1])
+		if count > (len(b)-2)/4 {
+			return
+		}
+		canonical := make([]byte, 5+count*4)
+		canonical[0] = b[0]
+		binary.LittleEndian.PutUint32(canonical[1:5], uint32(count))
+		copy(canonical[5:], b[2:2+count*4])
+		bs.ApplyMsg(protocol.RawMsg{Type: msg.Type, Body: canonical})
+	default:
+		// The remaining listed state messages share their scalar layout across dialects.
+		bs.ApplyMsg(msg)
+	}
+}
+
+func writeClassicLocCanonical(dst []byte, controller, location, sequence, position uint8) {
+	dst[0], dst[1] = controller, location
+	binary.LittleEndian.PutUint32(dst[2:6], uint32(sequence))
+	binary.LittleEndian.PutUint32(dst[6:10], uint32(position))
+}
+
+func (bs *BoardState) removeHandCardByCode(player uint8, code uint32) CardInstance {
+	p := player & 1
+	hand := bs.Players[p].Hand
+	for i, card := range hand {
+		if card.Code == code {
+			bs.Players[p].Hand = append(hand[:i], hand[i+1:]...)
+			return card
+		}
+	}
+	return CardInstance{}
+}
+
 // ApplyMsg updates visible board state from a single OCG/EDOPro MSG_* frame.
 func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 	b := msg.Body
@@ -216,6 +455,10 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			bs.LastHintType = hintType
 			if hintType == protocol.HintSelectMsg {
 				bs.LastSelectHint[player] = data
+				bs.LastHintCardCode = uint32(data)
+			}
+			if hintType == protocol.HintCode || hintType == protocol.HintCard {
+				bs.LastHintCardCode = uint32(data)
 			}
 		}
 
@@ -250,8 +493,10 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			bs.SelfBoardBreakersUsed = 0
 			bs.OpponentInterruptionCount = 0
 			bs.SelfActionsThisTurn = 0
+			bs.SelfSummonsThisTurn = 0
 			clear(bs.ActivatedThisTurn)
 			bs.LastHintType = 0
+			bs.LastHintCardCode = 0
 			bs.LastSelectHint = [2]uint64{}
 		}
 
@@ -312,6 +557,7 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 				})
 				if p != bs.SelfPlayer && code != 0 {
 					bs.OpponentInterruptionCount++
+					bs.addOppKnownHand(p, code)
 				}
 			}
 		}
@@ -334,6 +580,52 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 				moved.Public = true
 			}
 			bs.addCard(curr.Controller, curr.Location, curr.Sequence, moved)
+
+			knownCode := code
+			if knownCode == 0 {
+				knownCode = moved.Code
+			}
+			if knownCode != 0 {
+				if uint32(prev.Location) == protocol.LocationHand {
+					bs.removeOppKnownHand(prev.Controller, knownCode)
+				}
+				if uint32(curr.Location) == protocol.LocationHand && uint32(prev.Location) != protocol.LocationHand {
+					switch uint32(prev.Location) {
+					case protocol.LocationDeck, protocol.LocationExtra, protocol.LocationGrave,
+						protocol.LocationRemoved, protocol.LocationMZone, protocol.LocationSZone:
+						bs.addOppKnownHand(curr.Controller, knownCode)
+					}
+				}
+			}
+		}
+
+	case protocol.MsgShuffleHand:
+		// u8 player, u32 count, count * u32 card codes.
+		if len(b) >= 5 {
+			player := b[0] & 0x1
+			count := int(binary.LittleEndian.Uint32(b[1:5]))
+			if count <= (len(b)-5)/4 {
+				bs.clearOppKnownHand(player)
+				for i, off := 0, 5; i < count; i, off = i+1, off+4 {
+					bs.addOppKnownHand(player, binary.LittleEndian.Uint32(b[off:off+4]))
+				}
+			}
+		}
+
+	case protocol.MsgConfirmCards:
+		// u8 viewer, u32 count, count * (u32 code, u8 controller, u8 location, u32 sequence)
+		if len(b) >= 5 {
+			count := int(binary.LittleEndian.Uint32(b[1:5]))
+			off := 5
+			for i := 0; i < count && off+10 <= len(b); i++ {
+				code := binary.LittleEndian.Uint32(b[off : off+4])
+				ctrl := b[off+4] & 0x1
+				loc := b[off+5]
+				off += 10
+				if code != 0 && uint32(loc) == protocol.LocationHand {
+					bs.addOppKnownHand(ctrl, code)
+				}
+			}
 		}
 
 	case protocol.MsgPosChange:
@@ -396,6 +688,9 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 	case protocol.MsgSummoning:
 		if len(b) >= 5 {
 			controller := b[4] & 0x1
+			if controller == bs.TurnPlayer {
+				bs.SelfSummonsThisTurn++
+			}
 			if controller != bs.SelfPlayer {
 				bs.OppNormalSummoned = true
 				bs.OpponentInterruptionCount++
@@ -405,6 +700,9 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 	case protocol.MsgSpSummoning:
 		if len(b) >= 5 {
 			controller := b[4] & 0x1
+			if controller == bs.TurnPlayer {
+				bs.SelfSummonsThisTurn++
+			}
 			if controller != bs.SelfPlayer {
 				bs.OppExtraSummons++
 				bs.OpponentInterruptionCount++
@@ -438,6 +736,10 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 
 	case protocol.MsgChainEnd:
 		bs.CurrentChain = bs.CurrentChain[:0]
+	case protocol.MsgChainSolved:
+		if len(bs.CurrentChain) > 0 {
+			bs.CurrentChain = bs.CurrentChain[:len(bs.CurrentChain)-1]
+		}
 	}
 }
 
@@ -446,6 +748,41 @@ func boolByte(v bool) uint8 {
 		return 1
 	}
 	return 0
+}
+
+func (bs *BoardState) addOppKnownHand(player uint8, code uint32) {
+	if code == 0 {
+		return
+	}
+	p := player & 0x1
+	bs.OppKnownHand[p] = append(bs.OppKnownHand[p], code)
+	handN := len(bs.Players[p].Hand)
+	if handN <= 0 {
+		bs.OppKnownHand[p] = bs.OppKnownHand[p][:0]
+		return
+	}
+	if len(bs.OppKnownHand[p]) > handN {
+		bs.OppKnownHand[p] = bs.OppKnownHand[p][len(bs.OppKnownHand[p])-handN:]
+	}
+}
+
+func (bs *BoardState) removeOppKnownHand(player uint8, code uint32) {
+	if code == 0 {
+		return
+	}
+	p := player & 0x1
+	known := bs.OppKnownHand[p]
+	for i, c := range known {
+		if c == code {
+			bs.OppKnownHand[p] = append(known[:i], known[i+1:]...)
+			return
+		}
+	}
+}
+
+func (bs *BoardState) clearOppKnownHand(player uint8) {
+	p := player & 0x1
+	bs.OppKnownHand[p] = bs.OppKnownHand[p][:0]
 }
 
 func (bs *BoardState) noteNewOpponentReveals(player uint8, location uint32, cards []protocol.QueriedCard) {
@@ -683,6 +1020,77 @@ func (bs *BoardState) addCard(con, loc uint8, seq uint32, card CardInstance) {
 		ps.Removed = append(ps.Removed, card)
 	case protocol.LocationExtra:
 		ps.Extra = append(ps.Extra, card)
+	}
+}
+
+func (bs *BoardState) applyClassicLocationQuery(con uint8, loc uint32, qcards []protocol.QueriedCard) {
+	ps := &bs.Players[con&0x1]
+	mergeList := func(existing []CardInstance) []CardInstance {
+		if len(qcards) == 0 {
+			return existing[:0]
+		}
+		out := make([]CardInstance, 0, len(qcards))
+		for i, q := range qcards {
+			if q.Empty {
+				continue
+			}
+			var ci CardInstance
+			if i < len(existing) {
+				ci = existing[i]
+			}
+			mergeQueriedCard(&ci, q)
+			out = append(out, ci)
+		}
+		return out
+	}
+
+	switch loc {
+	case protocol.LocationMZone:
+		for i := 0; i < 7; i++ {
+			if i >= len(qcards) {
+				if len(qcards) == 0 {
+					ps.MZone[i] = nil
+				}
+				continue
+			}
+			if qcards[i].Empty {
+				ps.MZone[i] = nil
+				continue
+			}
+			var ci CardInstance
+			if ps.MZone[i] != nil {
+				ci = *ps.MZone[i]
+			}
+			mergeQueriedCard(&ci, qcards[i])
+			ps.MZone[i] = &ci
+		}
+	case protocol.LocationSZone:
+		for i := 0; i < 8; i++ {
+			if i >= len(qcards) {
+				if len(qcards) == 0 {
+					ps.SZone[i] = nil
+				}
+				continue
+			}
+			if qcards[i].Empty {
+				ps.SZone[i] = nil
+				continue
+			}
+			var ci CardInstance
+			if ps.SZone[i] != nil {
+				ci = *ps.SZone[i]
+			}
+			mergeQueriedCard(&ci, qcards[i])
+			ps.SZone[i] = &ci
+		}
+	case protocol.LocationHand:
+		ps.Hand = mergeList(ps.Hand)
+	case protocol.LocationGrave:
+		ps.Grave = mergeList(ps.Grave)
+	case protocol.LocationRemoved:
+		ps.Removed = mergeList(ps.Removed)
+	case protocol.LocationExtra:
+		ps.Extra = mergeList(ps.Extra)
 	}
 }
 

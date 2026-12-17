@@ -2115,6 +2115,44 @@ func (e *Engine) buildShadowStateConfig(
 			}
 		}
 	}
+	// Pin any known opponent hand codes before sampling the remaining hidden hand.
+	oppHandN := len(st.Players[oppLive].Hand)
+	pinnedHand := make([]uint32, 0, oppHandN)
+	if oppHandN > 0 {
+		for _, code := range st.OppKnownHand[oppLive] {
+			if code == 0 {
+				continue
+			}
+			pinnedHand = append(pinnedHand, code)
+			if len(pinnedHand) >= oppHandN {
+				break
+			}
+		}
+	}
+	if len(pinnedHand) > 0 {
+		for _, code := range pinnedHand {
+			for i, c := range inferredDeck {
+				if c == code {
+					inferredDeck = append(inferredDeck[:i], inferredDeck[i+1:]...)
+					break
+				}
+			}
+		}
+	}
+	oppFallback := oppPool
+	if len(pinnedHand) > 0 && len(oppPool) > 0 {
+		cp := append([]uint32(nil), oppPool...)
+		for _, code := range pinnedHand {
+			for i, c := range cp {
+				if c == code {
+					cp = append(cp[:i], cp[i+1:]...)
+					break
+				}
+			}
+		}
+		oppFallback = cp
+	}
+
 	drawFromInferred := func(pool *[]uint32, fallback []uint32, def uint32) uint32 {
 		if pool != nil && len(*pool) > 0 {
 			c := (*pool)[0]
@@ -2132,15 +2170,19 @@ func (e *Engine) buildShadowStateConfig(
 		isOpp := liveP == oppLive
 
 		// 1. Hand
+		handIdx := 0
 		for _, h := range ps.Hand {
 			code := h.Code
-			if code == 0 {
+			if isOpp && handIdx < len(pinnedHand) {
+				code = pinnedHand[handIdx]
+			} else if code == 0 {
 				if isOpp {
-					code = drawFromInferred(&inferredDeck, oppPool, 423705)
+					code = drawFromInferred(&inferredDeck, oppFallback, 423705)
 				} else {
 					code = sampleFrom(oppPool, 423705)
 				}
 			}
+			handIdx++
 			cards = append(cards, ocgcore.PlacedCard{
 				Code:  code,
 				Owner: sp,
@@ -2274,9 +2316,9 @@ func (e *Engine) buildShadowStateConfig(
 				deckN = 40
 			}
 			for i := 0; i < deckN; i++ {
-				code := sampleFrom(oppPool, 423705)
+				code := sampleFrom(oppFallback, 423705)
 				if isOpp {
-					code = drawFromInferred(&inferredDeck, oppPool, 423705)
+					code = drawFromInferred(&inferredDeck, oppFallback, 423705)
 				}
 				cards = append(cards, ocgcore.PlacedCard{
 					Code:  code,

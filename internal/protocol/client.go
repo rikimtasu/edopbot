@@ -12,6 +12,9 @@ import (
 
 // ClientConfig configures a live EDOPro TCP client session.
 type ClientConfig struct {
+	Protocol    ProtocolDialect
+	ProVersion  uint16 // Classic YGOPro legacy PRO_VERSION; 0 selects the dialect default.
+	Verbose     bool
 	Host        string
 	Port        int
 	Name        string
@@ -51,6 +54,7 @@ type Client struct {
 }
 
 func NewClient(cfg ClientConfig, handlers ClientHandlers) *Client {
+	cfg.Protocol = cfg.Protocol.normalized()
 	if cfg.Host == "" {
 		cfg.Host = "127.0.0.1"
 	}
@@ -86,6 +90,12 @@ func (c *Client) logf(format string, args ...any) {
 func (c *Client) Run(ctx context.Context) error {
 	ver := c.cfg.Version
 	proVer := ProVersion
+	if c.cfg.Protocol == DialectYGOPro {
+		proVer = 0x1360
+	}
+	if c.cfg.ProVersion != 0 {
+		proVer = c.cfg.ProVersion
+	}
 	for attempt := 0; attempt < 10; attempt++ {
 		res, err := c.runOnce(ctx, proVer, ver)
 		if res.retryVer != nil {
@@ -93,7 +103,7 @@ func (c *Client) Run(ctx context.Context) error {
 			ver = *res.retryVer
 			continue
 		}
-		if res.retryProVer != 0 {
+		if res.retryProVer != 0 && res.retryProVer != proVer {
 			c.logf("Server requested legacy PRO_VERSION 0x%04x (was 0x%04x); reconnecting...", res.retryProVer, proVer)
 			proVer = res.retryProVer
 			continue
@@ -167,7 +177,11 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 		}
 	}()
 
-	c.logf("Connected to %s as %q (%s, mode=%s)", dialedAddr, c.cfg.Name, ver.String(), c.cfg.Mode)
+	if c.cfg.Protocol == DialectYGOPro {
+		c.logf("Connected to %s as %q (protocol=%s, pro_ver=0x%04x, mode=%s)", dialedAddr, c.cfg.Name, c.cfg.Protocol, proVer, c.cfg.Mode)
+	} else {
+		c.logf("Connected to %s as %q (protocol=%s, %s, mode=%s)", dialedAddr, c.cfg.Name, c.cfg.Protocol, ver.String(), c.cfg.Mode)
+	}
 
 	// 1. Send CTOS_PLAYER_INFO
 	if err := WriteFrame(conn, CTOSPlayerInfo, EncodePlayerInfo(c.cfg.Name)); err != nil {
@@ -176,12 +190,24 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 
 	// 2. Send CTOS_CREATE_GAME or CTOS_JOIN_GAME
 	if c.cfg.Mode == "create" {
-		hi := DefaultHostInfo(ver)
-		if err := WriteFrame(conn, CTOSCreateGame, EncodeCreateGame(hi, c.cfg.RoomName, c.cfg.Pass, "EDOPBot")); err != nil {
+		var payload []byte
+		if c.cfg.Protocol == DialectYGOPro {
+			payload = EncodeCreateGameClassic(DefaultClassicHostInfo(), c.cfg.RoomName, c.cfg.Pass)
+		} else {
+			hi := DefaultHostInfo(ver)
+			payload = EncodeCreateGame(hi, c.cfg.RoomName, c.cfg.Pass, "EDOPBot")
+		}
+		if err := WriteFrame(conn, CTOSCreateGame, payload); err != nil {
 			return runOnceOutcome{}, fmt.Errorf("send CTOS_CREATE_GAME: %w", err)
 		}
 	} else {
-		if err := WriteFrame(conn, CTOSJoinGame, EncodeJoinGame(proVer, c.cfg.GameID, c.cfg.Pass, ver)); err != nil {
+		var payload []byte
+		if c.cfg.Protocol == DialectYGOPro {
+			payload = EncodeJoinGameClassic(proVer, c.cfg.GameID, c.cfg.Pass)
+		} else {
+			payload = EncodeJoinGame(proVer, c.cfg.GameID, c.cfg.Pass, ver)
+		}
+		if err := WriteFrame(conn, CTOSJoinGame, payload); err != nil {
 			return runOnceOutcome{}, fmt.Errorf("send CTOS_JOIN_GAME: %w", err)
 		}
 	}
@@ -191,22 +217,24 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 
 	var (
-		isHost         bool
-		myPos          uint8 = 0xff
-		sentDeck       bool
-		readyPlayers   = make(map[uint8]bool)
-		catchingUp     bool
-		inDuel         bool
-		handChoice     = c.cfg.HandChoice
-		mainDeck       = append([]uint32(nil), c.cfg.MainDeck...)
-		extraDeck      = append([]uint32(nil), c.cfg.ExtraDeck...)
-		sideDeck       = append([]uint32(nil), c.cfg.SideDeck...)
-		rejectedCodes  = make(map[uint32]bool)
-		deckAutoFixes  int
-		selfPlayer     uint8
-		lastWon        bool
-		oppSeenSet     = make(map[uint32]bool)
-		oppSeenCards   []uint32
+		isHost           bool
+		myPos            uint8 = 0xff
+		sentDeck         bool
+		requestedDuelist bool
+		startSent        bool
+		readyPlayers     = make(map[uint8]bool)
+		catchingUp       bool
+		inDuel           bool
+		handChoice       = c.cfg.HandChoice
+		mainDeck         = append([]uint32(nil), c.cfg.MainDeck...)
+		extraDeck        = append([]uint32(nil), c.cfg.ExtraDeck...)
+		sideDeck         = append([]uint32(nil), c.cfg.SideDeck...)
+		rejectedCodes    = make(map[uint32]bool)
+		deckAutoFixes    int
+		selfPlayer       uint8
+		lastWon          bool
+		oppSeenSet       = make(map[uint32]bool)
+		oppSeenCards     []uint32
 	)
 	recordOppCard := func(code uint32) {
 		if code != 0 && !oppSeenSet[code] {
@@ -305,8 +333,11 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 		case STOCJoinGame:
 			joinedRoom = true
 			_ = conn.SetReadDeadline(time.Time{})
-			hi, decErr := DecodeHostInfo(payload)
-			if decErr == nil {
+			if c.cfg.Protocol == DialectYGOPro {
+				if hi, decErr := DecodeClassicHostInfo(payload); decErr == nil {
+					c.logf("Joined classic room (LP=%d, Hand=%d)", hi.StartLP, hi.StartHand)
+				}
+			} else if hi, decErr := DecodeHostInfo(payload); decErr == nil {
 				c.logf("Joined room (LP=%d, Hand=%d, BestOf=%d, %s)", hi.StartLP, hi.StartHand, hi.BestOf, hi.Version.String())
 			}
 
@@ -318,13 +349,26 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 				isHost = (t & 0x10) != 0
 				myPos = t & 0x0f
 				c.logf("Assigned slot=%d (host=%v)", myPos, isHost)
-				if myPos == 7 {
+				if myPos == 7 && !requestedDuelist {
 					// Observer slot -> try switching to duelist
-					_ = WriteFrame(conn, CTOSHSToDuelist, nil)
+					if err := WriteFrame(conn, CTOSHSToDuelist, nil); err != nil {
+						return runOnceOutcome{}, err
+					}
+					requestedDuelist = true
 				} else if !sentDeck {
 					if err := sendDeckAndReady(); err != nil {
 						return runOnceOutcome{}, err
 					}
+				}
+				if myPos == 7 {
+					c.logf("Assigned as observer; requested duelist seat")
+				}
+				if isHost && !inDuel && readyPlayers[0] && readyPlayers[1] && !startSent {
+					c.logf("All players ready -> sending CTOS_HS_START")
+					if err := WriteFrame(conn, CTOSHSStart, nil); err != nil {
+						return runOnceOutcome{}, err
+					}
+					startSent = true
 				}
 			}
 
@@ -333,6 +377,16 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 				pname := DecodeUTF16Fixed(payload[:40])
 				pos := payload[40]
 				c.logf("Player entered slot %d: %q", pos, pname)
+			} else if len(payload) >= 21 {
+				pname := DecodeUTF16Fixed(payload[:20])
+				pos := payload[20]
+				c.logf("Player entered slot %d: %q", pos, pname)
+			}
+			if isHost && !inDuel && readyPlayers[0] && readyPlayers[1] && !startSent {
+				if err := WriteFrame(conn, CTOSHSStart, nil); err != nil {
+					return runOnceOutcome{}, err
+				}
+				startSent = true
 			}
 
 		case STOCPlayerChange:
@@ -345,10 +399,21 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 					readyPlayers[pos] = true
 				case PlayerChangeNotReady, PlayerChangeLeave, PlayerChangeObserve:
 					delete(readyPlayers, pos)
+					startSent = false
+				default:
+					if state < 8 {
+						// Player moved from slot pos to slot state; clear ready status.
+						delete(readyPlayers, pos)
+						delete(readyPlayers, state)
+						startSent = false
+					}
 				}
-				if isHost && !inDuel && len(readyPlayers) >= 2 {
+				if isHost && !inDuel && readyPlayers[0] && readyPlayers[1] && !startSent {
 					c.logf("All players ready -> sending CTOS_HS_START")
-					_ = WriteFrame(conn, CTOSHSStart, nil)
+					if err := WriteFrame(conn, CTOSHSStart, nil); err != nil {
+						return runOnceOutcome{}, err
+					}
+					startSent = true
 				}
 			}
 
@@ -357,7 +422,7 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 			if em.Type == ErrTypeVer2 && em.ServerVersion != nil {
 				return runOnceOutcome{retryVer: em.ServerVersion}, nil
 			}
-			if em.Type == ErrTypeVer && em.Code > 0 && em.Code <= 0xffff {
+			if em.Type == ErrTypeVer && em.Code > 0 && em.Code <= 0xffff && uint16(em.Code) != proVer {
 				return runOnceOutcome{retryProVer: uint16(em.Code)}, nil
 			}
 			if em.Type == ErrTypeDeck && !inDuel && autoFixDeckError(em.DeckCardCode) {
@@ -418,11 +483,34 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 
 		case STOCDuelEnd:
 			inDuel = false
+			startSent = false
 			c.logf("Duel ended")
 			if c.handlers.OnDuelEnd != nil {
 				c.handlers.OnDuelEnd()
 			}
 			return runOnceOutcome{}, nil
+
+		case STOCLeaveGame:
+			c.logf("Removed from room (STOC_LEAVE_GAME)")
+			return runOnceOutcome{}, nil
+
+		case STOCWaitingSide:
+			if c.cfg.Verbose {
+				c.logf("Waiting for opponent to finish siding...")
+			}
+
+		case STOCReplay:
+			c.logf("Server sent replay data (%d bytes)", len(payload))
+
+		case STOCChat:
+			if c.cfg.Verbose {
+				c.logf("Lobby chat: %s", decodeChatNotice(payload))
+			}
+
+		case STOCWatchChange:
+			if len(payload) >= 2 {
+				c.logf("Lobby observers: %d", binary.LittleEndian.Uint16(payload[:2]))
+			}
 
 		case STOCRematch:
 			c.logf("Rematch prompt -> accept=%v", c.cfg.AutoRematch)
@@ -464,7 +552,14 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 					lastWon = (raw.Body[0] & 0x1) == selfPlayer
 				}
 			case MsgMove:
-				if len(raw.Body) >= 24 {
+				if c.cfg.Protocol == DialectYGOPro && len(raw.Body) >= 12 {
+					code := binary.LittleEndian.Uint32(raw.Body[0:4])
+					prevCon := raw.Body[4] & 0x1
+					currCon := raw.Body[8] & 0x1
+					if prevCon != selfPlayer || currCon != selfPlayer {
+						recordOppCard(code)
+					}
+				} else if len(raw.Body) >= 24 {
 					code := binary.LittleEndian.Uint32(raw.Body[0:4])
 					prevCon := raw.Body[4] & 0x1
 					currCon := raw.Body[14] & 0x1
@@ -480,19 +575,48 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 					}
 				}
 			case MsgChaining:
-				if len(raw.Body) >= 20 {
+				if c.cfg.Protocol == DialectYGOPro && len(raw.Body) >= 12 {
+					code := binary.LittleEndian.Uint32(raw.Body[0:4])
+					if (raw.Body[8] & 0x1) != selfPlayer {
+						recordOppCard(code)
+					}
+				} else if len(raw.Body) >= 20 {
 					code := binary.LittleEndian.Uint32(raw.Body[0:4])
 					if (raw.Body[14] & 0x1) != selfPlayer {
 						recordOppCard(code)
 					}
 				}
 			case MsgDraw:
-				if len(raw.Body) >= 5 && (raw.Body[0]&0x1) != selfPlayer {
+				if c.cfg.Protocol == DialectYGOPro && len(raw.Body) >= 2 && (raw.Body[0]&0x1) != selfPlayer {
+					cnt := int(raw.Body[1])
+					off := 2
+					for i := 0; i < cnt && off+4 <= len(raw.Body); i++ {
+						code := binary.LittleEndian.Uint32(raw.Body[off:off+4]) & 0x7fffffff
+						recordOppCard(code)
+						off += 4
+					}
+				} else if len(raw.Body) >= 5 && (raw.Body[0]&0x1) != selfPlayer {
 					cnt := int(binary.LittleEndian.Uint32(raw.Body[1:5]))
 					off := 5
 					for i := 0; i < cnt && off+8 <= len(raw.Body); i++ {
 						recordOppCard(binary.LittleEndian.Uint32(raw.Body[off : off+4]))
 						off += 8
+					}
+				}
+			case MsgConfirmCards:
+				if c.cfg.Protocol == DialectYGOPro {
+					hdrOff, cnt := 0, 0
+					if len(raw.Body) >= 3 && len(raw.Body) == 3+int(raw.Body[2])*7 {
+						hdrOff, cnt = 3, int(raw.Body[2])
+					} else if len(raw.Body) >= 2 && len(raw.Body) == 2+int(raw.Body[1])*7 {
+						hdrOff, cnt = 2, int(raw.Body[1])
+					}
+					for i := 0; i < cnt && hdrOff+i*7+7 <= len(raw.Body); i++ {
+						off := hdrOff + i*7
+						code := binary.LittleEndian.Uint32(raw.Body[off : off+4])
+						if (raw.Body[off+4] & 0x1) != selfPlayer {
+							recordOppCard(code)
+						}
 					}
 				}
 			}
@@ -504,7 +628,7 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 				continue
 			}
 			if !catchingUp && IsPromptMsgType(raw.Type) && c.handlers.OnPrompt != nil {
-				prompt, perr := ParsePrompt(raw)
+				prompt, perr := DecodePromptWithDialect(raw, c.cfg.Protocol)
 				if perr != nil {
 					return runOnceOutcome{}, fmt.Errorf("parse prompt type=%d: %w", raw.Type, perr)
 				}
@@ -512,7 +636,8 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 				if rerr != nil {
 					return runOnceOutcome{}, fmt.Errorf("choose response for type=%d: %w", raw.Type, rerr)
 				}
-				if err := WriteFrame(conn, CTOSResponse, resp); err != nil {
+				wireResp := TranslateResponseForDialect(prompt, resp, c.cfg.Protocol)
+				if err := WriteFrame(conn, CTOSResponse, wireResp); err != nil {
 					return runOnceOutcome{}, fmt.Errorf("send CTOS_RESPONSE: %w", err)
 				}
 			}

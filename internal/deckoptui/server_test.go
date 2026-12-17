@@ -500,6 +500,50 @@ func TestBotEndpointsAndTestHandTraceHandler(t *testing.T) {
 		t.Fatalf("read starter_warrior.ydk: %v", err)
 	}
 
+	// 3b. POST /api/bot/start rejects unknown protocol and wires classic ygopro protocol + pro_ver
+	badProtoBody, _ := json.Marshal(map[string]any{
+		"ydk":      string(ydkRaw),
+		"protocol": "neos-ws",
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bot/start", bytes.NewReader(badProtoBody)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unsupported protocol, got %d", rec.Code)
+	}
+
+	classicBody, _ := json.Marshal(map[string]any{
+		"ydk":      string(ydkRaw),
+		"host":     "127.0.0.1",
+		"port":     1,
+		"protocol": "ygopro",
+		"pro_ver":  0x1360,
+		"pass":     "M#room",
+		"name":     "ClassicGUIBot",
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bot/start", bytes.NewReader(classicBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/bot/start (ygopro) failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var classicSt botrunner.StatusSnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &classicSt); err != nil {
+		t.Fatalf("decode classic bot status: %v", err)
+	}
+	if classicSt.Protocol != "ygopro" {
+		t.Fatalf("expected protocol=ygopro in /api/bot/start response, got %q", classicSt.Protocol)
+	}
+	// Verify GET /api/bot/status also exposes protocol=ygopro, then stop cleanly.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/bot/status", nil))
+	if err := json.Unmarshal(rec.Body.Bytes(), &classicSt); err != nil || classicSt.Protocol != "ygopro" {
+		t.Fatalf("GET /api/bot/status protocol=%q err=%v, want ygopro", classicSt.Protocol, err)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bot/stop", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/bot/stop after ygopro start failed: %d", rec.Code)
+	}
+
 	// Draw 5 (no playout)
 	bodyDraw5, _ := json.Marshal(map[string]any{
 		"ydk":          string(ydkRaw),
@@ -855,5 +899,31 @@ func TestComboOddsSmallWorldAndSplashEndpoints(t *testing.T) {
 	}
 	if len(spResp.ValidationIssues) != 0 {
 		t.Errorf("expected 0 validation issues on splash preview, got: %v", spResp.ValidationIssues)
+	}
+}
+
+func TestDeckBuilderDefaultVisualGridAndCardThumbs(t *testing.T) {
+	h := NewHandler(Config{DefaultFormat: deckbuilder.FormatTCG})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / failed: %d", rec.Code)
+	}
+	html := rec.Body.String()
+	for _, want := range []string{
+		`localStorage.getItem('mygo-deck-view') || 'grid'`,
+		`<div id="deckVisualGrid" class="deck-visual-grid"></div>`,
+		`function renderCardThumb(code, title, typeLabel, size)`,
+		`loading="lazy" decoding="async"`,
+		`replaceVisualArtWithFallback(this)`,
+		`replaceThumbWithFallback(this)`,
+		`/api/cards/art?code=`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html missing expected card-art markup %q", want)
+		}
+	}
+	if strings.Contains(html, `art-placeholder&quot;>No Art`) {
+		t.Errorf("index.html still contains legacy plain 'No Art' fallback")
 	}
 }

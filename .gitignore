@@ -6,4 +6,6 @@
 /internal/ocgcore/lib/*.a
 /internal/ocgcore/lib/obj/
 /bin/
+/pics/
+/.freebuff/
 *.exe

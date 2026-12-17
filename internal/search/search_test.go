@@ -1930,3 +1930,142 @@ func TestGoingSecondTimingChokePointsAndSelfHarmGuards(t *testing.T) {
 		t.Fatalf("must guard destructive activation with no opponent targets while ahead: wipe=%.2f end=%.2f", wipe, endPhase)
 	}
 }
+
+func TestBattleSolverFaceUpZeroDefAndDirectUpperBound(t *testing.T) {
+	lookup := &CardLookup{Cards: map[uint32]*carddb.CardRecord{
+		7001: {ID: 7001, Name: "Small Attacker", Type: protocol.TypeMonster | protocol.TypeEffect, ATK: 1000, DEF: 1000},
+		7002: {ID: 7002, Name: "Direct Finisher", Type: protocol.TypeMonster | protocol.TypeEffect, ATK: 2500, DEF: 2000},
+		7003: {ID: 7003, Name: "Zero Def Token", Type: protocol.TypeMonster | protocol.TypeNormal, ATK: 0, DEF: 0},
+		7004: {ID: 7004, Name: "Mid Attacker", Type: protocol.TypeMonster | protocol.TypeEffect, ATK: 2000, DEF: 1500},
+	}}
+
+	// (a) Clearing a face-up 0 DEF monster with a 1000 ATK attacker enables a 2500 direct lethal.
+	st := state.NewBoardState()
+	st.Players[1].LP = 2500
+	st.Players[0].MZone[0] = &state.CardInstance{Code: 7001, Position: protocol.PosFaceUpAttack, Attack: 1000, Public: true}
+	st.Players[0].MZone[1] = &state.CardInstance{Code: 7002, Position: protocol.PosFaceUpAttack, Attack: 2500, Public: true}
+	st.Players[1].MZone[0] = &state.CardInstance{Code: 7003, Position: protocol.PosFaceUpDefense, Attack: 0, Defense: 0, Public: true}
+	bp := &protocol.SelectBattleCmdPrompt{
+		PlayerID: 0,
+		Attackables: []protocol.AttackableCard{
+			{Code: 7001, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0},
+			{Code: 7002, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 1},
+		},
+	}
+	plan := SolveBattlePhase(st, 0, bp, lookup)
+	if !plan.Lethal || plan.Damage < 2500 || len(plan.Attacks) != 2 {
+		t.Fatalf("expected lethal by clearing face-up 0 DEF monster with 1000 ATK attacker, got %+v", plan)
+	}
+	if plan.Attacks[0].AttackerSeq != 0 || plan.Attacks[0].TargetSeq != 0 || !plan.Attacks[0].DestroyedDefender {
+		t.Fatalf("expected 1000 ATK attacker to destroy 0 DEF blocker first, got %+v", plan.Attacks[0])
+	}
+	if plan.Attacks[1].AttackerSeq != 1 || !plan.Attacks[1].Direct {
+		t.Fatalf("expected 2500 ATK finisher to attack directly second, got %+v", plan.Attacks[1])
+	}
+
+	// (b) Multi-attacker direct lethal when blockers == 0 and DirectAttackable is false on AttackableCard.
+	stOpen := state.NewBoardState()
+	stOpen.Players[1].LP = 4500
+	stOpen.Players[0].MZone[0] = &state.CardInstance{Code: 7004, Position: protocol.PosFaceUpAttack, Attack: 2000, Public: true}
+	stOpen.Players[0].MZone[1] = &state.CardInstance{Code: 7002, Position: protocol.PosFaceUpAttack, Attack: 2500, Public: true}
+	bpOpen := &protocol.SelectBattleCmdPrompt{
+		PlayerID: 0,
+		Attackables: []protocol.AttackableCard{
+			{Code: 7004, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0, DirectAttackable: false},
+			{Code: 7002, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 1, DirectAttackable: false},
+		},
+	}
+	planOpen := SolveBattlePhase(stOpen, 0, bpOpen, lookup)
+	if !planOpen.Lethal || planOpen.Damage != 4500 || len(planOpen.Attacks) != 2 {
+		t.Fatalf("expected multi-attacker direct lethal on open board, got %+v", planOpen)
+	}
+	// Also verify battleRemainingUpperBound credits direct damage when blockers==0 and not when unmodeledDefenders==true.
+	attackers := []battleAttacker{
+		{seq: 0, code: 7004, atk: 2000, direct: false},
+		{seq: 1, code: 7002, atk: 2500, direct: false},
+	}
+	emptyOutcomes := [][]battleOutcome{{}, {}}
+	if dmg, _ := battleRemainingUpperBound(0, 0, false, attackers, emptyOutcomes); dmg != 4500 {
+		t.Fatalf("upper bound on open board = %d, want 4500", dmg)
+	}
+	if dmg, _ := battleRemainingUpperBound(0, 0, true, attackers, emptyOutcomes); dmg != 0 {
+		t.Fatalf("upper bound with unmodeled defenders and no direct attackers = %d, want 0", dmg)
+	}
+}
+
+func TestLinkEMZPlacementAfterHintSelectMsg(t *testing.T) {
+	lookup := &CardLookup{Cards: map[uint32]*carddb.CardRecord{
+		7101: {
+			ID:         7101,
+			Name:       "Arrow Link",
+			Type:       protocol.TypeMonster | protocol.TypeLink,
+			LinkMarker: linkMarkerBottomLeft | linkMarkerBottom | linkMarkerBottomRight,
+		},
+		7102: {ID: 7102, Name: "Body", Type: protocol.TypeMonster | protocol.TypeEffect, ATK: 1500},
+	}}
+	st := state.NewBoardState()
+	// Record Link card via HintCard, then send HintSelectMsg(500) just before MSG_SELECT_PLACE.
+	hintCard := make([]byte, 10)
+	hintCard[0] = protocol.HintCard
+	hintCard[1] = 0
+	binary.LittleEndian.PutUint64(hintCard[2:10], 7101)
+	st.ApplyMsg(protocol.RawMsg{Type: protocol.MsgHint, Body: hintCard})
+
+	hintSel := make([]byte, 10)
+	hintSel[0] = protocol.HintSelectMsg
+	hintSel[1] = 0
+	binary.LittleEndian.PutUint64(hintSel[2:10], 500)
+	st.ApplyMsg(protocol.RawMsg{Type: protocol.MsgHint, Body: hintSel})
+
+	// Occupy MZone 2 and 3 so left EMZ (seq 5 -> zones 0,1,2) has 2 open arrows while right EMZ (seq 6 -> zones 2,3,4) has only 1.
+	st.Players[0].MZone[2] = &state.CardInstance{Code: 7102, Position: protocol.PosFaceUpAttack, Public: true}
+	st.Players[0].MZone[3] = &state.CardInstance{Code: 7102, Position: protocol.PosFaceUpAttack, Public: true}
+
+	place := &protocol.SelectPlacePrompt{Type: protocol.MsgSelectPlace, PlayerID: 0, Count: 1}
+	leftEMZ := ScorePromptAction(place, protocol.EncodePlaceResponse([]protocol.ZoneSelection{{Player: 0, Location: uint8(protocol.LocationMZone), Sequence: 5}}), st, lookup)
+	rightEMZ := ScorePromptAction(place, protocol.EncodePlaceResponse([]protocol.ZoneSelection{{Player: 0, Location: uint8(protocol.LocationMZone), Sequence: 6}}), st, lookup)
+	if leftEMZ <= rightEMZ {
+		t.Fatalf("Link EMZ scoring should survive HintSelectMsg(500) and prefer more open own arrows: left=%.2f right=%.2f", leftEMZ, rightEMZ)
+	}
+}
+
+func TestScoreBattleTargetUsesActiveAttackerSeq(t *testing.T) {
+	lookup := &CardLookup{Cards: map[uint32]*carddb.CardRecord{
+		7201: {ID: 7201, Name: "Small Attacker", Type: protocol.TypeMonster | protocol.TypeEffect, ATK: 1200, DEF: 1000},
+		7202: {ID: 7202, Name: "Boss Monster", Type: protocol.TypeMonster | protocol.TypeEffect, ATK: 3000, DEF: 2500},
+		7203: {ID: 7203, Name: "Weak Defender", Type: protocol.TypeMonster | protocol.TypeEffect, ATK: 1000, DEF: 1000},
+		7204: {ID: 7204, Name: "Strong Defender", Type: protocol.TypeMonster | protocol.TypeEffect, ATK: 2500, DEF: 2000},
+	}}
+	st := state.NewBoardState()
+	st.SelfPlayer = 0
+	st.Players[0].MZone[0] = &state.CardInstance{Code: 7201, Position: protocol.PosFaceUpAttack, Attack: 1200, Public: true}
+	st.Players[0].MZone[1] = &state.CardInstance{Code: 7202, Position: protocol.PosFaceUpAttack, Attack: 3000, Public: true}
+	st.Players[1].MZone[0] = &state.CardInstance{Code: 7203, Position: protocol.PosFaceUpAttack, Attack: 1000, Public: true}
+	st.Players[1].MZone[1] = &state.CardInstance{Code: 7204, Position: protocol.PosFaceUpAttack, Attack: 2500, Public: true}
+
+	// Declare attack with the 1200 ATK monster (seq 0) while the 3000 ATK boss (seq 1) is also on board.
+	bp := &protocol.SelectBattleCmdPrompt{
+		PlayerID: 0,
+		Attackables: []protocol.AttackableCard{
+			{Code: 7201, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0},
+			{Code: 7202, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 1},
+		},
+	}
+	st.RecordPromptAction(bp, protocol.EncodeCmdResponse(1, 0))
+	st.LastSelectHint[0] = protocol.HintMsgAttackTarget
+
+	targetPrompt := &protocol.SelectCardPrompt{
+		PlayerID: 0,
+		Min:      1,
+		Max:      1,
+		Cards: []protocol.SelectCardItem{
+			{Code: 7203, Loc: protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 0, Position: protocol.PosFaceUpAttack}},
+			{Code: 7204, Loc: protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 1, Position: protocol.PosFaceUpAttack}},
+		},
+	}
+	scWeak := ScorePromptAction(targetPrompt, protocol.EncodeCardListResponse([]uint32{0}), st, lookup)
+	scStrong := ScorePromptAction(targetPrompt, protocol.EncodeCardListResponse([]uint32{1}), st, lookup)
+	if scWeak <= scStrong {
+		t.Fatalf("with 1200 ATK active attacker, expected 1000 ATK target > 2500 ATK target: weak=%.2f strong=%.2f", scWeak, scStrong)
+	}
+}

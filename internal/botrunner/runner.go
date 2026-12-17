@@ -492,7 +492,7 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 					emitLog(fmt.Sprintf("[guard] Broke repeated idle cycle on Turn %d", board.Turn))
 				}
 			}
-			board.RecordAction(resp)
+			board.RecordPromptAction(prompt, resp)
 			if cfg.Lookup != nil {
 				if code := promptActionCardCode(prompt, resp); code != 0 {
 					if card := cfg.Lookup.Get(code); card != nil && (card.RoleMask.Has(carddb.RoleBoardBreaker) || card.Scores[carddb.IdxBoardBreaker] >= 0.5) {

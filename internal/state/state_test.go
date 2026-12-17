@@ -321,7 +321,25 @@ func TestOpponentKnownHandTracking(t *testing.T) {
 		t.Fatalf("confirmed hand cards were not capped correctly: %v", got)
 	}
 
-	// MSG_SHUFFLE_HAND replaces known codes with the newly exposed hand contents.
+	// MSG_SHUFFLE_HAND with all-zero codes (normal hidden opponent shuffle) preserves known cards and clamps to count.
+	bs.Players[1].Hand = []CardInstance{{}, {}}
+	hiddenShuffle := make([]byte, 1+4+4*2)
+	hiddenShuffle[0] = 1
+	binary.LittleEndian.PutUint32(hiddenShuffle[1:5], 2)
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgShuffleHand, Body: hiddenShuffle})
+	if got := bs.OppKnownHand[1]; len(got) != 2 || got[0] != 7002 || got[1] != 7003 {
+		t.Fatalf("hidden all-zero MSG_SHUFFLE_HAND cleared known hand: %v", got)
+	}
+	// Clamping when hand count shrinks on an all-zero shuffle.
+	hiddenShuffle1 := make([]byte, 1+4+4*1)
+	hiddenShuffle1[0] = 1
+	binary.LittleEndian.PutUint32(hiddenShuffle1[1:5], 1)
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgShuffleHand, Body: hiddenShuffle1})
+	if got := bs.OppKnownHand[1]; len(got) != 1 || got[0] != 7003 {
+		t.Fatalf("hidden MSG_SHUFFLE_HAND did not clamp known hand to count=1: %v", got)
+	}
+
+	// MSG_SHUFFLE_HAND replaces known codes when revealed non-zero codes are sent.
 	shuffle := make([]byte, 1+4+4*3)
 	shuffle[0] = 1
 	binary.LittleEndian.PutUint32(shuffle[1:5], 3)
@@ -390,7 +408,7 @@ func TestClassicYGOProMessageStateSync(t *testing.T) {
 	queryData = binary.LittleEndian.AppendUint32(queryData, protocol.TypeMonster|protocol.TypeEffect)
 	queryData = binary.LittleEndian.AppendUint32(queryData, 2800)
 	queryData = binary.LittleEndian.AppendUint32(queryData, 2000)
-	queryData = append(queryData, 1)
+	queryData = binary.LittleEndian.AppendUint32(queryData, 1)
 	queryBlock := binary.LittleEndian.AppendUint32(nil, uint32(4+len(queryData)))
 	queryBlock = append(queryBlock, queryData...)
 	update := append([]byte{1, uint8(protocol.LocationMZone)}, queryBlock...)
@@ -517,5 +535,57 @@ func TestClassicYGOProMessageStateSync(t *testing.T) {
 	bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgWin, Body: []byte{1, 3}}, protocol.DialectYGOPro)
 	if bs.Winner != 1 || bs.WinReason != 3 {
 		t.Fatalf("classic MSG_WIN was not applied: winner=%d reason=%d", bs.Winner, bs.WinReason)
+	}
+}
+
+func TestActiveAttackerSeqAndHintCardCodePreservation(t *testing.T) {
+	bs := NewBoardState()
+	if bs.ActiveAttackerSeq != -1 {
+		t.Fatalf("expected initial ActiveAttackerSeq=-1, got %d", bs.ActiveAttackerSeq)
+	}
+	// RecordPromptAction captures attacking monster sequence from SelectBattleCmdPrompt.
+	bp := &protocol.SelectBattleCmdPrompt{
+		PlayerID: 0,
+		Attackables: []protocol.AttackableCard{
+			{Code: 1001, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 2},
+		},
+	}
+	bs.RecordPromptAction(bp, protocol.EncodeCmdResponse(1, 0))
+	if bs.ActiveAttackerSeq != 2 {
+		t.Fatalf("expected ActiveAttackerSeq=2 after battle attack action, got %d", bs.ActiveAttackerSeq)
+	}
+	// MsgNewPhase resets ActiveAttackerSeq.
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgNewPhase, Body: binary.LittleEndian.AppendUint16(nil, protocol.PhaseMain2)})
+	if bs.ActiveAttackerSeq != -1 {
+		t.Fatalf("expected ActiveAttackerSeq=-1 on MSG_NEW_PHASE, got %d", bs.ActiveAttackerSeq)
+	}
+	// MsgAttack updates ActiveAttackerSeq; MsgNewTurn resets it.
+	atk := make([]byte, 20)
+	atk[0], atk[1] = 0, uint8(protocol.LocationMZone)
+	binary.LittleEndian.PutUint32(atk[2:6], 4)
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgAttack, Body: atk})
+	if bs.ActiveAttackerSeq != 4 {
+		t.Fatalf("expected ActiveAttackerSeq=4 on MSG_ATTACK, got %d", bs.ActiveAttackerSeq)
+	}
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgNewTurn, Body: []byte{1}})
+	if bs.ActiveAttackerSeq != -1 {
+		t.Fatalf("expected ActiveAttackerSeq=-1 on MSG_NEW_TURN, got %d", bs.ActiveAttackerSeq)
+	}
+
+	// HintSelectMsg must NOT overwrite LastHintCardCode set by HintCard / SpSummoning.
+	spBody := make([]byte, 14)
+	binary.LittleEndian.PutUint32(spBody[0:4], 6011)
+	spBody[4] = 0
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgSpSummoning, Body: spBody})
+	if bs.LastHintCardCode != 6011 {
+		t.Fatalf("expected LastHintCardCode=6011 after MSG_SPSUMMONING, got %d", bs.LastHintCardCode)
+	}
+	selHint := make([]byte, 10)
+	selHint[0] = protocol.HintSelectMsg
+	selHint[1] = 0
+	binary.LittleEndian.PutUint64(selHint[2:10], 500)
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgHint, Body: selHint})
+	if bs.LastSelectHint[0] != 500 || bs.LastHintCardCode != 6011 {
+		t.Fatalf("HintSelectMsg clobbered LastHintCardCode: select=%d code=%d", bs.LastSelectHint[0], bs.LastHintCardCode)
 	}
 }

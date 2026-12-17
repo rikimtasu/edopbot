@@ -984,19 +984,10 @@ func parseClassicQueryCard(r *classicReader) (QueriedCard, error) {
 				card.Cover = v
 			}
 		case QueryOwner, QueryIsPublic, QueryIsHidden:
-			var (
-				v uint32
-				e error
-			)
-			if flag == QueryOwner {
-				// Classic QUERY_OWNER is an int32_t; EDOPro v11 stores it as u8.
-				v, e = r.u32()
-			} else {
-				var b uint8
-				b, e = r.u8()
-				v = uint32(b)
-			}
-			err = e
+			// Classic Fluorohydride/ygopro-core writes QUERY_OWNER, QUERY_IS_PUBLIC,
+			// and QUERY_IS_HIDDEN as 4-byte int32_t values (unlike EDOPro v11's u8).
+			var v uint32
+			v, err = r.u32()
 			switch flag {
 			case QueryOwner:
 				card.Owner = uint8(v)

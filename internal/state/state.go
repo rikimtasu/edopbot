@@ -57,6 +57,7 @@ type BoardState struct {
 	Players                   [2]PlayerState
 	CurrentChain              []ChainLink
 	AttackedThisTurn          map[uint32]bool // keyed by (uint32(controller)<<8) | uint32(seq)
+	ActiveAttackerSeq         int             // MZone sequence of the currently declaring attacker, or -1
 	OppNormalSummoned         bool
 	OppExtraSummons           int
 	SelfBoardBreakersUsed     int
@@ -76,6 +77,7 @@ type BoardState struct {
 func NewBoardState() *BoardState {
 	bs := &BoardState{
 		AttackedThisTurn:  make(map[uint32]bool),
+		ActiveAttackerSeq: -1,
 		ActivatedThisTurn: make(map[uint32]int),
 		Winner:            -1,
 	}
@@ -91,6 +93,7 @@ func (bs *BoardState) Reset() {
 	bs.Phase = 0
 	bs.CurrentChain = nil
 	clear(bs.AttackedThisTurn)
+	bs.ActiveAttackerSeq = -1
 	bs.OppNormalSummoned = false
 	bs.OppExtraSummons = 0
 	bs.SelfBoardBreakersUsed = 0
@@ -116,6 +119,24 @@ func (bs *BoardState) RecordAction(resp []byte) {
 	copy(cp, resp)
 	bs.ActionLog = append(bs.ActionLog, cp)
 	bs.SelfActionsThisTurn++
+}
+
+// RecordPromptAction records a prompt response and updates prompt-derived transient state
+// such as ActiveAttackerSeq when a SelectBattleCmd attack is declared.
+func (bs *BoardState) RecordPromptAction(prompt protocol.Prompt, resp []byte) {
+	bs.RecordAction(resp)
+	if bp, ok := prompt.(*protocol.SelectBattleCmdPrompt); ok {
+		if len(resp) >= 4 {
+			v := binary.LittleEndian.Uint32(resp[:4])
+			cmdType := v & 0xffff
+			idx := int(v >> 16)
+			if cmdType == 1 && idx < len(bp.Attackables) && bp.Attackables[idx].Sequence < 7 {
+				bs.ActiveAttackerSeq = int(bp.Attackables[idx].Sequence)
+				return
+			}
+		}
+		bs.ActiveAttackerSeq = -1
+	}
 }
 
 // StateHash computes a lightweight, allocation-free 64-bit FNV-1a hash of the board and tactical
@@ -455,7 +476,6 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			bs.LastHintType = hintType
 			if hintType == protocol.HintSelectMsg {
 				bs.LastSelectHint[player] = data
-				bs.LastHintCardCode = uint32(data)
 			}
 			if hintType == protocol.HintCode || hintType == protocol.HintCard {
 				bs.LastHintCardCode = uint32(data)
@@ -488,6 +508,7 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			bs.Turn++
 			bs.TurnPlayer = b[0] & 0x1
 			clear(bs.AttackedThisTurn)
+			bs.ActiveAttackerSeq = -1
 			bs.OppNormalSummoned = false
 			bs.OppExtraSummons = 0
 			bs.SelfBoardBreakersUsed = 0
@@ -508,11 +529,15 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 				bs.AttackedThisTurn = make(map[uint32]bool)
 			}
 			bs.AttackedThisTurn[(uint32(att.Controller&0x1)<<8)|att.Sequence] = true
+			if uint32(att.Location) == protocol.LocationMZone && att.Sequence < 7 {
+				bs.ActiveAttackerSeq = int(att.Sequence)
+			}
 		}
 
 	case protocol.MsgNewPhase:
 		if len(b) >= 2 {
 			bs.Phase = binary.LittleEndian.Uint16(b[:2])
+			bs.ActiveAttackerSeq = -1
 		}
 
 	case protocol.MsgDamage, protocol.MsgPayLPCost:
@@ -601,13 +626,26 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 
 	case protocol.MsgShuffleHand:
 		// u8 player, u32 count, count * u32 card codes.
+		// Normal hidden opponent hand shuffles send all-zero codes; preserve known hand codes
+		// and clamp to count unless count == 0 or at least one revealed non-zero code is sent.
 		if len(b) >= 5 {
 			player := b[0] & 0x1
 			count := int(binary.LittleEndian.Uint32(b[1:5]))
 			if count <= (len(b)-5)/4 {
-				bs.clearOppKnownHand(player)
+				hasNonZero := false
 				for i, off := 0, 5; i < count; i, off = i+1, off+4 {
-					bs.addOppKnownHand(player, binary.LittleEndian.Uint32(b[off:off+4]))
+					if binary.LittleEndian.Uint32(b[off:off+4]) != 0 {
+						hasNonZero = true
+						break
+					}
+				}
+				if count == 0 || hasNonZero {
+					bs.clearOppKnownHand(player)
+					for i, off := 0, 5; i < count; i, off = i+1, off+4 {
+						bs.addOppKnownHand(player, binary.LittleEndian.Uint32(b[off:off+4]))
+					}
+				} else if len(bs.OppKnownHand[player]) > count {
+					bs.OppKnownHand[player] = bs.OppKnownHand[player][len(bs.OppKnownHand[player])-count:]
 				}
 			}
 		}
@@ -687,6 +725,9 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 
 	case protocol.MsgSummoning:
 		if len(b) >= 5 {
+			if code := binary.LittleEndian.Uint32(b[0:4]); code != 0 {
+				bs.LastHintCardCode = code
+			}
 			controller := b[4] & 0x1
 			if controller == bs.TurnPlayer {
 				bs.SelfSummonsThisTurn++
@@ -699,6 +740,9 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 
 	case protocol.MsgSpSummoning:
 		if len(b) >= 5 {
+			if code := binary.LittleEndian.Uint32(b[0:4]); code != 0 {
+				bs.LastHintCardCode = code
+			}
 			controller := b[4] & 0x1
 			if controller == bs.TurnPlayer {
 				bs.SelfSummonsThisTurn++
@@ -713,6 +757,9 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 		// u32 code, LocInfo(10B), u8 cc, u8 cl, u32 cs, u64 desc, u32 ct
 		if len(b) >= 28 {
 			code := binary.LittleEndian.Uint32(b[0:4])
+			if code != 0 {
+				bs.LastHintCardCode = code
+			}
 			cc := b[14] & 0x1
 			cl := b[15]
 			cs := binary.LittleEndian.Uint32(b[16:20])

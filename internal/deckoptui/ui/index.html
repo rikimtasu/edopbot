@@ -3599,6 +3599,7 @@ function mountWorkspaceLayout() {
   let savedDeckView = 'grid';
   try { savedDeckView = localStorage.getItem('mygo-deck-view') || 'grid'; } catch (_) {}
   setDeckView(savedDeckView, false);
+  syncBotProtocolUI();
   switchWorkbenchTab('search');
   switchAnalyzerTab('overview');
   switchMainTab('editor');

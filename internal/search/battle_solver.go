@@ -228,7 +228,7 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 
 		// Use a state-dependent upper bound. Normal attackers contribute direct
 		// damage only when the remaining attackers can clear every blocker first.
-		remDamage, remScore := battleRemainingUpperBound(ai, aliveMask, attackers, outcomes)
+		remDamage, remScore := battleRemainingUpperBound(ai, aliveMask, unmodeledDefenders, attackers, outcomes)
 		upperDamage := curDamage + remDamage
 		if upperDamage < oppLP {
 			upperScore := curScore + remScore
@@ -303,7 +303,7 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 	return BattlePlan{}
 }
 
-func battleRemainingUpperBound(start int, aliveMask uint32, attackers []battleAttacker, outcomes [][]battleOutcome) (int32, float64) {
+func battleRemainingUpperBound(start int, aliveMask uint32, unmodeledDefenders bool, attackers []battleAttacker, outcomes [][]battleOutcome) (int32, float64) {
 	if start >= len(attackers) {
 		return 0, 0
 	}
@@ -312,16 +312,7 @@ func battleRemainingUpperBound(start int, aliveMask uint32, attackers []battleAt
 	for mask := aliveMask; mask != 0; mask &= mask - 1 {
 		blockers++
 	}
-	directPossible := false
-	for ai := start; ai < len(attackers); ai++ {
-		if attackers[ai].direct {
-			directPossible = true
-			break
-		}
-	}
-	if !directPossible && blockers > 0 && remaining > blockers && canClearBattleDefenders(start, aliveMask, outcomes) {
-		directPossible = true
-	}
+	canDirectNormally := !unmodeledDefenders && (blockers == 0 || (remaining > blockers && canClearBattleDefenders(start, aliveMask, outcomes)))
 
 	var damageBound int32
 	var scoreBound float64
@@ -343,7 +334,7 @@ func battleRemainingUpperBound(start int, aliveMask uint32, attackers []battleAt
 				bestScore = outcome.scoreContribution
 			}
 		}
-		if attackers[ai].direct || directPossible {
+		if attackers[ai].direct || canDirectNormally {
 			directScore := float64(attackers[ai].atk) * 0.0025
 			if attackers[ai].atk > bestDamage {
 				bestDamage = attackers[ai].atk
@@ -401,7 +392,7 @@ func evaluateBattleOutcome(att battleAttacker, def battleDefender) battleOutcome
 	if !def.isAttack {
 		// Defense position (including face-down): compare ATK against DEF.
 		d := def.def
-		if d <= 0 {
+		if def.faceDown && d <= 0 {
 			d = faceDownDefenseEstimate
 		}
 		switch {

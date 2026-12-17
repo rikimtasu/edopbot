@@ -898,7 +898,7 @@ func scorePlaceSelection(pr *protocol.SelectPlacePrompt, resp []byte, me uint8, 
 	}
 	me &= 0x1
 	code := uint32(0)
-	if st != nil && st.LastHintType == protocol.HintSelectMsg {
+	if st != nil {
 		code = st.LastHintCardCode
 	}
 	cd := lookup.Get(code)
@@ -1628,6 +1628,24 @@ func scoreBattleTarget(item protocol.SelectCardItem, me uint8, st *state.BoardSt
 	}
 
 	best := math.Inf(-1)
+	if st.ActiveAttackerSeq >= 0 && st.ActiveAttackerSeq < 7 {
+		if monster := st.Players[me&0x1].MZone[st.ActiveAttackerSeq]; monster != nil {
+			atk := effectiveATK(monster, lookup)
+			if atk > 0 {
+				attacker := battleAttacker{
+					seq:   uint8(st.ActiveAttackerSeq),
+					code:  monster.Code,
+					atk:   atk,
+					value: cardRetentionValue(monster.Code, me, uint8(protocol.LocationMZone), uint32(st.ActiveAttackerSeq), st, lookup),
+					prot:  lookup.Protection(monster.Code),
+				}
+				if out := evaluateBattleOutcome(attacker, def); out.valid {
+					return 7.0 + out.scoreContribution + math.Min(threat, 10.0)*0.15
+				}
+				return 5.0 + math.Min(threat, 8.0)*0.1
+			}
+		}
+	}
 	for seq, monster := range st.Players[me&0x1].MZone {
 		if monster == nil || (monster.Position&protocol.PosFaceUpAttack) == 0 || wasAttackedThisTurn(st, me, uint32(seq)) {
 			continue

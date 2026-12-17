@@ -388,10 +388,10 @@ func TestParseLocationQueryClassic(t *testing.T) {
 	// Empty zone uses LEN_EMPTY = 4 (length only); unchanged card uses LEN_HEADER = 8 (flags = 0).
 	empty := classicU32(nil, 4)
 	unchanged := append(classicU32(nil, 8), classicU32(nil, 0)...)
-	// Card 4: code with u8 public flag (srvpro variant flag).
+	// Card 4: code with 4-byte u32 public flag (classic int32_t layout).
 	card3 := classicU32(nil, QueryCode|QueryIsPublic)
 	card3 = classicU32(card3, 9999)
-	card3 = append(card3, 1)
+	card3 = classicU32(card3, 1)
 	block3 := classicU32(nil, uint32(4+len(card3)))
 	block3 = append(block3, card3...)
 
@@ -411,6 +411,33 @@ func TestParseLocationQueryClassic(t *testing.T) {
 	}
 	if cards[3].Code != 9999 || cards[3].IsPublic != 1 {
 		t.Fatalf("classic card 4 mismatch: %+v", cards[3])
+	}
+}
+
+func TestClassicHandRefreshWithQueryIsPublic(t *testing.T) {
+	// Classic RefreshHand block with QueryCode | QueryPosition | QueryIsPublic (all u32 fields).
+	makeHandBlock := func(code uint32, seq uint8, isPublic uint32) []byte {
+		body := classicU32(nil, QueryCode|QueryPosition|QueryIsPublic)
+		body = classicU32(body, code)
+		packedPos := uint32(1) | (uint32(LocationHand) << 8) | (uint32(seq) << 16) | (uint32(PosFaceUpAttack) << 24)
+		body = classicU32(body, packedPos)
+		body = classicU32(body, isPublic)
+		block := classicU32(nil, uint32(4+len(body)))
+		return append(block, body...)
+	}
+	payload := append(makeHandBlock(14558127, 0, 1), makeHandBlock(0, 1, 0)...)
+	cards, err := ParseLocationQueryClassic(payload)
+	if err != nil {
+		t.Fatalf("ParseLocationQueryClassic hand refresh with QueryIsPublic failed: %v", err)
+	}
+	if len(cards) != 2 {
+		t.Fatalf("expected 2 hand cards, got %d", len(cards))
+	}
+	if cards[0].Code != 14558127 || cards[0].Position != PosFaceUpAttack || cards[0].IsPublic != 1 {
+		t.Fatalf("revealed hand card mismatch: %+v", cards[0])
+	}
+	if cards[1].Code != 0 || cards[1].IsPublic != 0 {
+		t.Fatalf("hidden hand card mismatch: %+v", cards[1])
 	}
 }
 

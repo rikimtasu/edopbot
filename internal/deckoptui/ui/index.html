@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>EDOPBot — Offline Auto-Deck Builder &amp; Optimizer</title>
 <style>
+  @font-face { font-family: "Katagami Sans"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("/fonts/KatagamiSans.woff2") format("woff2"); }
+  @font-face { font-family: "Katagami Mono"; font-style: normal; font-weight: 100 700; font-display: swap; src: url("/fonts/KatagamiMono.woff2") format("woff2"); }
   @font-face { font-family: "Plus Jakarta Sans"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/PlusJakartaSans-Regular.woff2") format("woff2"); }
   @font-face { font-family: "Plus Jakarta Sans"; font-style: normal; font-weight: 500; font-display: swap; src: url("/fonts/PlusJakartaSans-Medium.woff2") format("woff2"); }
   @font-face { font-family: "Plus Jakarta Sans"; font-style: normal; font-weight: 600; font-display: swap; src: url("/fonts/PlusJakartaSans-SemiBold.woff2") format("woff2"); }
@@ -43,9 +45,10 @@
     --frame-link: #5E81AC;
     --frame-spell: #8FBCBB;
     --frame-trap: #BE9DB8;
-    --font-sans: "Plus Jakarta Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+    --font-sans: "Katagami Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+    --font-jakarta: "Plus Jakarta Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
     --font-inter: "Inter", "Noto Sans JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
-    --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+    --font-mono: "Katagami Mono", "JetBrains Mono", ui-monospace, Consolas, monospace;
   }
   :root[data-theme="light"] {
     color-scheme: light;
@@ -435,12 +438,12 @@
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 12px;
-    max-width: 780px;
+    max-width: 1160px;
     width: 100%;
-    max-height: 88vh;
+    max-height: 92vh;
     overflow-y: auto;
-    padding: 18px;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    padding: 16px 20px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
   }
   .modal-head {
     display: flex;
@@ -448,16 +451,40 @@
     align-items: flex-start;
     gap: 12px;
     border-bottom: 1px solid var(--border);
-    padding-bottom: 10px;
+    padding-bottom: 8px;
     margin-bottom: 12px;
   }
   .modal-grid {
     display: grid;
-    grid-template-columns: 185px minmax(0, 1fr);
+    grid-template-columns: 196px minmax(0, 1fr);
     gap: 16px;
+    align-items: start;
   }
-  @media (max-width: 640px) {
+  .modal-meta-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    font-size: 13px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .lore-split {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 8px;
+  }
+  .lore-split.single { grid-template-columns: 1fr; }
+  .lore-pane { min-width: 0; }
+  .lore-pane-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  @media (max-width: 860px) {
     .modal-grid { grid-template-columns: 1fr; }
+    .lore-split { grid-template-columns: 1fr; }
   }
   .modal-art {
     width: 100%;
@@ -469,11 +496,85 @@
     background: var(--panel2);
     border: 1px solid var(--border);
     border-radius: 6px;
-    padding: 10px;
-    font-size: 12.5px;
-    white-space: pre-wrap;
-    margin-top: 6px;
+    padding: 10px 12px;
+    font-size: 13.5px;
+    line-height: 1.65;
+    white-space: normal;
+    margin-top: 0;
   }
+  .lore-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 6px;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .lore-legend span { display: inline-flex; align-items: center; gap: 4px; }
+  .ct-clause { display: block; margin-bottom: 6px; }
+  .ct-clause:last-child { margin-bottom: 0; }
+  .ct-section {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text);
+    background: var(--panel-hover);
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    padding: 0 6px;
+    margin-right: 5px;
+  }
+  .ct-materials {
+    display: block;
+    font-weight: 700;
+    color: var(--text);
+    padding-bottom: 6px;
+    margin-bottom: 7px;
+    border-bottom: 1px solid var(--border);
+  }
+  .ct-sep {
+    border: 0;
+    border-top: 1px dashed var(--border-strong);
+    margin: 8px 0;
+  }
+  .ct-flavor {
+    font-style: italic;
+    color: var(--muted);
+  }
+  .ct-cond { color: var(--accent); border-bottom: 1px dotted var(--accent); }
+  .ct-cost { color: var(--accent2); font-weight: 600; }
+  .ct-timing {
+    background: rgba(235, 203, 139, 0.16);
+    color: var(--warn);
+    font-weight: 600;
+    padding: 0 3px;
+    border-radius: 3px;
+  }
+  .ct-adv {
+    background: rgba(163, 190, 140, 0.16);
+    color: var(--ok);
+    font-weight: 600;
+    padding: 0 3px;
+    border-radius: 3px;
+  }
+  .ct-disrupt {
+    background: rgba(191, 97, 106, 0.18);
+    color: var(--bad);
+    font-weight: 600;
+    padding: 0 3px;
+    border-radius: 3px;
+  }
+  .ct-lock {
+    background: rgba(180, 142, 173, 0.18);
+    color: var(--frame-fusion);
+    font-weight: 600;
+    padding: 0 3px;
+    border-radius: 3px;
+  }
+  :root[data-theme="light"] .ct-timing { background: rgba(167, 125, 44, 0.14); }
+  :root[data-theme="light"] .ct-adv { background: rgba(102, 140, 99, 0.14); }
+  :root[data-theme="light"] .ct-disrupt { background: rgba(191, 97, 106, 0.14); }
+  :root[data-theme="light"] .ct-lock { background: rgba(138, 92, 148, 0.14); color: #7c4d8a; }
   .modal-links a {
     color: var(--accent);
     font-size: 12px;
@@ -1001,15 +1102,17 @@
   /* MyGo desktop workspace and Nordic palette. */
   html, body { min-height: 100%; }
   body { font-variant-numeric: tabular-nums; }
+  body[data-font="jakarta"] { font-family: var(--font-jakarta); }
   body[data-font="inter"] { font-family: var(--font-inter); }
   body[data-font="system"] { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
-  body[data-text-size="large"] { font-size: 16px; }
-  header { background: var(--panel2); border-color: var(--border); }
-  .header-inner { max-width: 1480px; align-items: center; }
-  header h1 { color: var(--text); font-size: 20px; }
-  .sub { color: var(--muted); font-size: 12px; }
-  main { max-width: 1480px; margin: 0 auto; padding: 14px 22px 36px; }
-  .card, details.drawer { background: var(--panel); border-color: var(--border); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12); }
+  body { font-size: 14.5px; }
+  body[data-text-size="large"] { font-size: 16.5px; }
+  header { background: var(--panel2); border-bottom: 1px solid var(--border); padding: 10px 20px; }
+  .header-inner { max-width: 1720px; align-items: center; }
+  header h1 { color: var(--text); font-size: 18px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 13px; }
+  main { max-width: 1720px; margin: 0 auto; padding: 12px 20px 32px; }
+  .card, details.drawer { background: var(--panel); border-color: var(--border); box-shadow: none; }
   input, select, textarea, .lore-box, pre, .search-results-wrap, .arch-dropdown, .bot-log-console {
     background: var(--panel2); color: var(--text-body); border-color: var(--border-strong);
   }
@@ -1030,11 +1133,11 @@
   .warn { color: var(--warn); }
   .bad { color: var(--bad); }
   .jp-sub { color: var(--muted); }
-  .desc-snip { font-size: 12px; color: var(--muted); }
+  .desc-snip { font-size: 13px; color: var(--muted); line-height: 1.5; }
   .stat .k, th, .chip small, .arch-group-hdr, .arch-opt-meta, .bot-stat .lbl, .mini-btn, .qty-ctrl button, .pill, .cap-pill, .sub-chip,
-  .trace-metrics, .mode-pill, .combo-card-chip, .cat-pill, .link-center { font-size: 12px; }
+  .trace-metrics, .mode-pill, .combo-card-chip, .cat-pill, .link-center { font-size: 13px; }
   [style*="font-size:11px"], [style*="font-size: 11px"], [style*="font-size:10px"], [style*="font-size: 10px"],
-  [style*="font-size:11.5px"], [style*="font-size: 11.5px"], [style*="font-size:10.5px"], [style*="font-size: 10.5px"] { font-size: 12px !important; }
+  [style*="font-size:11.5px"], [style*="font-size: 11.5px"], [style*="font-size:10.5px"], [style*="font-size: 10.5px"] { font-size: 13px !important; }
   table { border-color: var(--border); }
   th { background: var(--panel-hover); color: var(--muted); border-color: var(--border); padding: 10px 12px; }
   td { border-color: var(--border); padding: 10px 12px; }
@@ -1050,15 +1153,15 @@
   .header-inner { gap: 14px; }
   .header-controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 12px; }
   .readability-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-  .readability-controls label { display: flex; align-items: center; gap: 5px; margin: 0; color: var(--muted); font-size: 12px; }
-  .readability-controls select { width: auto; min-width: 104px; padding: 5px 7px; font-size: 12px; }
-  .top-tabs { display: flex; flex-wrap: wrap; gap: 5px; margin-left: auto; }
-  .top-tabs .tab-btn { color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 7px; padding: 8px 11px; font-size: 13px; }
-  .top-tabs .tab-btn.active { color: var(--text); background: var(--panel-hover); border-color: var(--border); }
-  .deck-status-strip { position: sticky; top: 0; z-index: 30; display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 14px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 9px; background: color-mix(in srgb, var(--panel2) 94%, transparent); box-shadow: 0 5px 16px rgba(0,0,0,.18); }
-  .deck-status-counts, .deck-status-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-  .deck-count { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--muted); }
-  .deck-count strong { color: var(--text); font-size: 14px; }
+  .readability-controls label { display: flex; align-items: center; gap: 5px; margin: 0; color: var(--muted); font-size: 12.5px; }
+  .readability-controls select { width: auto; min-width: 96px; padding: 5px 8px; font-size: 12.5px; }
+  .top-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+  .top-tabs .tab-btn { color: var(--muted); background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; padding: 7px 12px; font-size: 14px; font-weight: 600; }
+  .top-tabs .tab-btn.active { color: var(--text); background: var(--panel-hover); border-bottom-color: var(--accent); }
+  .deck-status-strip { position: sticky; top: 0; z-index: 30; display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 14px; padding: 8px 2px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: color-mix(in srgb, var(--bg) 95%, transparent); backdrop-filter: blur(6px); box-shadow: none; }
+  .deck-status-counts, .deck-status-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+  .deck-count { display: inline-flex; align-items: center; gap: 5px; padding: 3px 6px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font-size: 13.5px; }
+  .deck-count strong { color: var(--text); font-size: 15px; }
   .stat { min-height: 102px; padding: 16px; border-color: var(--border); background: var(--panel2); }
   .stat .v { font-size: 25px; }
   .badge.illegal { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, var(--panel)); border-color: color-mix(in srgb, var(--bad) 55%, var(--border)); }
@@ -1070,22 +1173,23 @@
   .cap-1 { color: var(--warn); background: color-mix(in srgb, var(--warn) 15%, var(--panel)); border-color: var(--warn); }
   .cap-0 { color: var(--bad); background: color-mix(in srgb, var(--bad) 15%, var(--panel)); border-color: var(--bad); }
   .trace-act { color: var(--text); }
-  .deck-status-actions button { padding: 6px 9px; font-size: 12px; }
-  #status { color: var(--muted); min-width: 100px; }
+  .deck-status-actions button { padding: 6px 11px; font-size: 13px; }
+  #status { color: var(--muted); min-width: 100px; font-size: 13px; }
   .workspace-panel { min-width: 0; }
-  .workspace-tabs, .subworkspace-tabs, .workbench-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; padding: 5px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel2); }
-  .workspace-tabs button, .subworkspace-tabs button, .workbench-tabs button { color: var(--muted); background: transparent; border: 1px solid transparent; padding: 8px 12px; }
-  .workspace-tabs button.active, .subworkspace-tabs button.active, .workbench-tabs button.active { color: var(--text); background: var(--panel-hover); border-color: var(--border); }
-  .editor-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(400px, 0.85fr); align-items: start; gap: 16px; }
+  .workspace-tabs, .subworkspace-tabs, .workbench-tabs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: 0 0 14px; padding: 0 0 6px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; }
+  .workspace-tabs button, .subworkspace-tabs button, .workbench-tabs button { color: var(--muted); background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; padding: 7px 11px; font-size: 13.5px; font-weight: 600; }
+  .workspace-tabs button.active, .subworkspace-tabs button.active, .workbench-tabs button.active { color: var(--text); background: var(--panel-hover); border-bottom-color: var(--accent); }
+  .editor-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(420px, 0.75fr); align-items: start; gap: 18px; }
   .deck-column, .workbench, .analyzer-grid, .bot-workspace, .test-hand-workspace { min-width: 0; }
   .deck-column-heading, .workbench-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
-  .deck-column-heading h2, .workbench-heading h2 { margin: 0; color: var(--text); font-size: 17px; }
-  .deck-view-switch { display: flex; gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel2); }
-  .deck-view-switch button { padding: 5px 9px; color: var(--muted); background: transparent; border: 0; font-size: 12px; }
+  .deck-column-heading h2, .workbench-heading h2 { margin: 0; color: var(--text); font-size: 16px; font-weight: 700; }
+  .deck-view-switch { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel2); }
+  .deck-view-switch button { padding: 5px 10px; color: var(--muted); background: transparent; border: 0; font-size: 13px; }
   .deck-view-switch button.active { color: var(--text); background: var(--panel-hover); }
-  .workbench { padding: 14px; }
-  .workbench-tabs { margin: 0 -2px 12px; }
-  .workbench-tabs button { padding: 7px 9px; font-size: 12px; }
+  .workbench { padding: 14px 16px; position: sticky; top: 54px; max-height: calc(100vh - 72px); overflow-y: auto; }
+  .workbench-pane > .card, .workbench-pane > details.drawer { border: 0; background: transparent; padding: 0; margin: 0; box-shadow: none; }
+  .workbench-tabs { margin: 0 0 12px; }
+  .workbench-tabs button { padding: 6px 10px; font-size: 13px; }
   .workbench-pane, .analyzer-pane { min-width: 0; }
   .analyzer-overview-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
   .analyzer-overview-grid #analyzerKpiMount { grid-column: 1 / -1; }
@@ -1108,26 +1212,27 @@
   #cardsBody tr.frame-trap td:first-child { border-left-color: var(--frame-trap); }
   #cardsDrawer .card-title-btn { color: var(--text); font-size: 13px; }
   #cardsDrawer .jp-sub { display: block; margin-top: 1px; color: var(--muted); font-size: 12px; }
-  .deck-visual-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 9px; padding: 10px; }
+  .deck-visual-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; padding: 12px; }
   .deck-visual-section { grid-column: 1 / -1; min-width: 0; }
-  .deck-visual-section h3 { margin: 2px 0 8px; color: var(--muted); font-size: 13px; }
-  .deck-visual-section-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 9px; }
-  .deck-visual-card { position: relative; overflow: hidden; min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); }
+  .deck-visual-section h3 { margin: 4px 0 10px; color: var(--text); font-size: 14px; font-weight: 700; }
+  .deck-visual-section-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
+  .deck-visual-card { position: relative; overflow: hidden; min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); transition: border-color 150ms ease; }
+  .deck-visual-card:hover { border-color: var(--accent); }
   .deck-visual-card .art { display: block; width: 100%; aspect-ratio: .72; object-fit: cover; background: var(--panel-hover); cursor: pointer; }
   .deck-visual-card svg.art { width: 100%; height: auto; }
-  .deck-visual-card .art-placeholder { display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; }
-  .deck-visual-card .count { position: absolute; top: 6px; right: 6px; padding: 3px 6px; border-radius: 999px; color: var(--button-ink); background: var(--accent); font-weight: 800; pointer-events: none; }
-  .deck-visual-card .title { overflow: hidden; padding: 6px 7px 1px; color: var(--text); font-size: 12px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  .deck-visual-card .art-placeholder { display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12.5px; }
+  .deck-visual-card .count { position: absolute; top: 6px; right: 6px; padding: 2px 7px; border-radius: 999px; color: var(--button-ink); background: var(--accent); font-size: 12.5px; font-weight: 600; pointer-events: none; }
+  .deck-visual-card .title { overflow: hidden; padding: 7px 8px 2px; color: var(--text); font-size: 13px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
   .deck-visual-card .title:hover { color: var(--accent); }
   .card-thumb-cell { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
   .card-thumb-meta { min-width: 0; flex: 1; }
-  .card-thumb { display: block; width: 32px; height: 46px; aspect-ratio: 59 / 86; object-fit: cover; border-radius: 4px; border: 1px solid var(--border); background: var(--panel-hover); flex-shrink: 0; cursor: pointer; transition: border-color .15s ease, transform .15s ease; }
-  .card-thumb:hover { border-color: var(--accent); transform: scale(1.04); }
+  .card-thumb { display: block; width: 32px; height: 46px; aspect-ratio: 59 / 86; object-fit: cover; border-radius: 4px; border: 1px solid var(--border); background: var(--panel-hover); flex-shrink: 0; cursor: pointer; transition: border-color 150ms ease; }
+  .card-thumb:hover { border-color: var(--accent); }
   .card-thumb.card-thumb-sm { width: 26px; height: 38px; }
   .card-thumb.card-thumb-lg { width: 42px; height: 61px; }
   .suggest-swap-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .suggest-swap-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-  .deck-visual-card .jp { overflow: hidden; padding: 0 7px 6px; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+  .deck-visual-card .jp { overflow: hidden; padding: 0 8px 7px; color: var(--muted); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
   .deck-visual-card .quick-actions { position: absolute; inset: auto 0 38px; display: flex; justify-content: center; gap: 6px; padding: 8px; opacity: 0; background: linear-gradient(transparent, rgba(0,0,0,.75)); transition: opacity .15s ease; }
   .deck-visual-card:hover .quick-actions, .deck-visual-card:focus-within .quick-actions { opacity: 1; }
   .deck-visual-card .quick-actions button { min-width: 32px; padding: 4px 8px; border: 0; }
@@ -1173,8 +1278,7 @@
 <header>
   <div class="header-inner">
     <div>
-      <h1>MyGo &mdash; EDOPBot Deck Workspace</h1>
-      <span class="sub">Offline deck building, analysis, test hands, and EDOPro play</span>
+      <h1>EDOPBot</h1>
     </div>
     <div class="header-controls">
       <nav class="top-tabs" aria-label="Primary workspace">
@@ -1192,6 +1296,7 @@
         </label>
         <label>Font
           <select id="fontPreference" onchange="setFontPreference(this.value)">
+            <option value="katagami">Katagami</option>
             <option value="jakarta">Plus Jakarta</option>
             <option value="inter">Inter</option>
             <option value="system">System</option>
@@ -1228,7 +1333,7 @@
     <div class="editor-grid">
       <div class="deck-column">
         <div class="deck-column-heading">
-          <h2>Active Decklist</h2>
+          <h2>Decklist</h2>
           <div class="deck-view-switch" role="group" aria-label="Decklist view">
             <button id="deckViewTableButton" type="button" onclick="setDeckView('table')">Table</button>
             <button id="deckViewGridButton" type="button" class="active" onclick="setDeckView('grid')">Visual Grid</button>
@@ -1239,7 +1344,7 @@
         <div id="rawYdkMount"></div>
       </div>
       <section class="card workbench">
-        <div class="workbench-heading"><h2>Deck Workbench</h2></div>
+        <div class="workbench-heading"><h2>Workbench</h2></div>
         <nav class="workbench-tabs" aria-label="Deck workbench">
           <button id="workbenchTabSearch" class="active" onclick="switchWorkbenchTab('search')">Card Search</button>
           <button id="workbenchTabAuto" onclick="switchWorkbenchTab('auto')">Auto-Build &amp; Randomizer</button>
@@ -1419,9 +1524,8 @@
 
   <!-- Card Search & Manual Deckbuilder -->
   <section id="cardSearchPanel" class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
-      <strong style="font-size:14px">Card Search &amp; Manual Deckbuilder (EN / 日本語 / Card Text)</strong>
-      <span id="searchMeta" style="font-size:12px;color:var(--muted)">Type English name, 日本語 (Kanji/Kana), Romaji, card text, or passcode</span>
+    <div style="display:flex;justify-content:flex-end;align-items:center;margin-bottom:4px">
+      <span id="searchMeta" style="font-size:12.5px;color:var(--muted)"></span>
     </div>
     <div class="search-bar">
       <input id="cardSearchInput" type="text" placeholder="e.g. Ash Blossom, 灰流うらら, はるうらら, Haru Urara, negate that effect, 墓地へ送る..." onkeydown="if(event.key==='Enter') runCardSearch()" oninput="scheduleCardSearch()">
@@ -2517,7 +2621,7 @@ async function runCardSearch() {
         stats.push(`${atkTxt}/${defTxt}`);
       }
       const addTarget = c.section === 'Extra' ? 'Extra' : 'Main';
-      const snip = c.desc ? `<div class="desc-snip">${escHtml(c.desc)}</div>` : '';
+      const snip = c.desc ? `<div class="desc-snip">${highlightEnglishKeywords(c.desc)}</div>` : '';
       return `<tr>
         <td>
           <div class="card-thumb-cell">
@@ -2664,6 +2768,236 @@ function buildCardPlaceholderSVG(c, svgClass = 'modal-art', clickable = false) {
   </svg>`;
 }
 
+const EN_CARD_TEXT_RULES = [
+  { cls: 'ct-timing', re: /You can only (?:use (?:each of the following effects|each Pendulum Effect|the previous effect|each|this|the|1) (?:effect )?of|use 1 "[^"]+" effect|activate 1|Special Summon|apply [^.;]{1,40}|control 1)[^.;]{0,105}(?:once per turn(?: this way)?|and only once that turn|per turn|"[^"]+")|\(Quick Effect\)|Once per (?:turn|Chain|Duel)|Twice per turn|Once while face-up on the field|FLIP:|During (?:either player's|your opponent's|your|the Main|the Battle|the Standby|the End|the Damage) (?:turn|Phase|Step)/gi },
+  { cls: 'ct-lock', re: /Cannot be Normal Summoned\/Set|Must (?:first )?be (?:Special|Fusion|Synchro|Xyz|Link|Ritual) Summoned[^.;]{0,55}|(?:also )?(?:you|your opponent|neither player) cannot (?:Special Summon|Normal Summon|activate|conduct|attack|target|destroy)[^.;]{0,70}|cannot be (?:destroyed|targeted|negated|Special Summoned|Normal Summoned|Tributed|used as)[^.;,]{0,45}|cannot attack(?: directly)?|unaffected by [^.;,]{1,45}|for the rest of this turn/gi },
+  { cls: 'ct-disrupt', re: /negate(?:s|d)?(?: the (?:activation|effects?|Summon))?|destroy(?:s|ed|ing)?|banish(?:es|ed|ing)?|send [^.;,:]{1,36} to the (?:GY|Graveyard)|return [^.;,:]{1,36} to the (?:hand|Extra Deck)|shuffle [^.;,:]{1,36} into the Deck|discard(?:s|ed|ing)?|detach(?:es|ed|ing)?|Tribute(?:s|d)?|inflict [^.;,]{1,30} damage|halve(?:s|d)?(?: the)? (?:ATK|DEF|LP|battle damage)|take control of/gi },
+  { cls: 'ct-adv', re: /(?:Special|Normal|Fusion|Synchro|Xyz|Link|Ritual|Pendulum) Summon(?:s|ed|ing)?|add [^.;,:]{1,48} to (?:your|their|the) hand|draw \d+ cards?|Set [^.;,:]{1,36} from your Deck|excavate(?:s|ed|ing)?|equip(?:s|ped|ping)?|attach(?:es|ed|ing)?|attack directly|piercing battle damage/gi },
+];
+
+const JA_CARD_TEXT_RULES = [
+  { cls: 'ct-timing', re: /このカード名の[^。]{1,65}(?:１ターンに(?:１度|１枚|２度)|デュエル中に１度)[^。]{0,25}(?:しか(?:使用|発動)できない|しかできず[^。]{0,40}できない)|相手ターンでも発動できる|自分・相手(?:の)?(?:メインフェイズ|バトルフェイズ|スタンバイフェイズ|エンドフェイズ|ダメージステップ|ターン)|(?:自分|相手)ターンに|同一チェーン上(?:では)?１度|１ターンに(?:１度|２度|１枚)|デュエル中に１度|リバース：/g },
+  { cls: 'ct-lock', re: /このカードは通常召喚できない|この効果を発動するターン[^。]{0,45}できない|このターン、自分は[^。]{1,45}(?:特殊召喚|発動|攻撃)できない|相手は[^。]{0,35}(?:効果を発動|発動)できない|[^。、]{0,22}しか(?:特殊召喚|発動|使用)できない|特殊召喚できない|発動できない|対象にならない|破壊されない|効果を受けない|無効化されない|効果は無効化される|攻撃できない|バトルフェイズを行えない/g },
+  { cls: 'ct-disrupt', re: /無効(?:にし(?:て|た)?|にする|化(?:し(?:て|た)?|する)?)|破壊(?:し(?:て|た)?|する|され(?:る|た)?)|除外(?:し(?:て|た)?|する|され(?:る|た)?)|墓地へ送(?:る|り|って|った|られ(?:る|た)?)|手札に戻(?:す|し(?:て|た)?)|デッキ(?:の(?:一番下|一番上))?に戻(?:す|し(?:て|た)?)|捨て(?:て|る|た)|リリース(?:し(?:て|た)?|する)|裏側守備表示に(?:する|し(?:て|た)?)|コントロールを得る|ダメージを与え(?:る|て|た)|半分にな(?:る|り)|半分に(?:する|し(?:て|た)?)/g },
+  { cls: 'ct-adv', re: /(?:融合|S|シンクロ|X|エクシーズ|L|リンク|儀式|P|ペンデュラム)?特殊召喚(?:し(?:て|た)?|する)|通常召喚(?:し(?:て|た)?|する)|手札に加え(?:る|て|た)|\d+枚ドロー(?:し(?:て|た)?|する)|ドロー(?:し(?:て|た)?|する)|デッキから[^、。]{1,24}(?:手札に加え(?:る|て|た)?|特殊召喚(?:する|し(?:て|た)?)?|墓地へ送(?:る|り|って|った)?|セット(?:する|し(?:て|た)?)?)|装備(?:し(?:て|た)?|する)|めく(?:り|って|る)|回復(?:し(?:て|た)?|する)|直接攻撃/g },
+];
+
+function highlightByRules(plainText, rules) {
+  const src = String(plainText || '');
+  if (!src) return '';
+  const hits = [];
+  for (const rule of rules) {
+    rule.re.lastIndex = 0;
+    let m;
+    while ((m = rule.re.exec(src)) !== null) {
+      if (!m[0]) { rule.re.lastIndex++; continue; }
+      hits.push({ start: m.index, end: m.index + m[0].length, cls: rule.cls });
+    }
+  }
+  if (hits.length === 0) return escHtml(src);
+  hits.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+  let out = '';
+  let pos = 0;
+  for (const h of hits) {
+    if (h.start < pos) continue;
+    if (h.start > pos) out += escHtml(src.slice(pos, h.start));
+    out += `<span class="${h.cls}">${escHtml(src.slice(h.start, h.end))}</span>`;
+    pos = h.end;
+  }
+  if (pos < src.length) out += escHtml(src.slice(pos));
+  return out;
+}
+
+function highlightEnglishKeywords(text) {
+  return highlightByRules(text, EN_CARD_TEXT_RULES);
+}
+
+function findUnquotedChar(str, ch, fromIdx) {
+  let inQuotes = false;
+  for (let i = fromIdx || 0; i < str.length; i++) {
+    if (str[i] === '"') inQuotes = !inQuotes;
+    else if (!inQuotes && str[i] === ch) return i;
+  }
+  return -1;
+}
+
+function formatEnglishSentencePSCT(sentence) {
+  const trimmed = sentence.trim();
+  if (!trimmed) return '';
+  if (/^\[\s*(?:Pendulum|Monster|Flavor)\s+(?:Effect|Text)\s*\]$/i.test(trimmed)) {
+    return `<span class="ct-section">${escHtml(trimmed)}</span>`;
+  }
+  const colonIdx = findUnquotedChar(trimmed, ':', 0);
+  const semiIdx = findUnquotedChar(trimmed, ';', colonIdx >= 0 ? colonIdx + 1 : 0);
+  if (colonIdx < 0 && semiIdx < 0) {
+    return highlightByRules(trimmed, EN_CARD_TEXT_RULES);
+  }
+  let out = '';
+  let restStart = 0;
+  if (colonIdx >= 0) {
+    const condPart = trimmed.slice(0, colonIdx + 1);
+    out += `<span class="ct-cond">${highlightByRules(condPart, [EN_CARD_TEXT_RULES[0]])}</span>`;
+    restStart = colonIdx + 1;
+  }
+  if (semiIdx >= 0) {
+    const costPart = trimmed.slice(restStart, semiIdx + 1);
+    out += `<span class="ct-cost">${escHtml(costPart)}</span>`;
+    restStart = semiIdx + 1;
+  }
+  if (restStart < trimmed.length) {
+    out += highlightByRules(trimmed.slice(restStart), EN_CARD_TEXT_RULES);
+  }
+  return out;
+}
+
+function isPureNormalMonster(card) {
+  if (!card) return false;
+  const t = Number(card.card_type || 0);
+  if (t > 0) return (t & 0x10) !== 0 && (t & 0x20) === 0 && (t & 0x1000000) === 0;
+  const tl = String(card.type_label || '');
+  return /Normal/i.test(tl) && !/Effect|Pendulum/i.test(tl);
+}
+
+function isExtraDeckCard(card) {
+  if (!card) return false;
+  if (String(card.section || '').toLowerCase() === 'extra') return true;
+  const t = Number(card.card_type || 0);
+  return (t & (0x40 | 0x2000 | 0x800000 | 0x4000000)) !== 0;
+}
+
+function formatCardTextHTML(raw, card) {
+  const text = String(raw || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return '';
+  if (isPureNormalMonster(card)) {
+    return `<span class="ct-clause ct-flavor">${escHtml(text)}</span>`;
+  }
+  const rawLines = text.split('\n');
+  const out = [];
+  let inFlavor = false;
+  let seenFirstLine = false;
+  const isExtra = isExtraDeckCard(card);
+  for (const line of rawLines) {
+    const clean = line.trim();
+    if (!clean) continue;
+    if (/^-{4,}$/.test(clean)) {
+      out.push('<hr class="ct-sep">');
+      continue;
+    }
+    if (/^\[\s*Flavor\s+Text\s*\]$/i.test(clean)) {
+      inFlavor = true;
+      out.push(`<span class="ct-clause"><span class="ct-section">${escHtml(clean)}</span></span>`);
+      continue;
+    }
+    if (/^\[\s*(?:Pendulum|Monster)\s+Effect\s*\]$/i.test(clean)) {
+      inFlavor = false;
+      out.push(`<span class="ct-clause"><span class="ct-section">${escHtml(clean)}</span></span>`);
+      continue;
+    }
+    if (inFlavor) {
+      out.push(`<span class="ct-clause ct-flavor">${escHtml(clean)}</span>`);
+      continue;
+    }
+    if (!seenFirstLine && isExtra && clean.length <= 120 && !clean.includes(':') && !clean.includes(';') && !clean.includes('.')) {
+      seenFirstLine = true;
+      out.push(`<span class="ct-materials">${escHtml(clean)}</span>`);
+      continue;
+    }
+    seenFirstLine = true;
+    if (clean.startsWith('●')) {
+      out.push(`<span class="ct-clause"><span class="ct-section">●</span>${formatEnglishSentencePSCT(clean.slice(1))}</span>`);
+      continue;
+    }
+    const parts = clean.split(/(?<=[.!?])\s+(?=[A-Z●"(])/);
+    for (const part of parts) {
+      const pt = part.trim();
+      if (!pt) continue;
+      if (pt.startsWith('●')) {
+        out.push(`<span class="ct-clause"><span class="ct-section">●</span>${formatEnglishSentencePSCT(pt.slice(1))}</span>`);
+      } else {
+        out.push(`<span class="ct-clause">${formatEnglishSentencePSCT(pt)}</span>`);
+      }
+    }
+  }
+  return out.join('');
+}
+
+function formatJapaneseSentencePSCT(sentence) {
+  const trimmed = sentence.trim();
+  if (!trimmed) return '';
+  if (/^【[^】]+】$/.test(trimmed)) {
+    return `<span class="ct-section">${escHtml(trimmed)}</span>`;
+  }
+  const isActSentence = /(?:発動できる|特殊召喚できる|セットできる|召喚できる)。?$/.test(trimmed) &&
+    !/しか(?:使用|発動|特殊召喚)できない。?$/.test(trimmed);
+  if (isActSentence) {
+    let splitIdx = -1;
+    const condRe = /(?:時|場合|ターンに|フェイズに|限り|間)、/g;
+    let cm;
+    while ((cm = condRe.exec(trimmed)) !== null) {
+      splitIdx = cm.index + cm[0].length;
+    }
+    if (splitIdx > 0 && splitIdx < trimmed.length) {
+      const condPart = trimmed.slice(0, splitIdx);
+      const costPart = trimmed.slice(splitIdx);
+      return `<span class="ct-cond">${highlightByRules(condPart, [JA_CARD_TEXT_RULES[0]])}</span><span class="ct-cost">${highlightByRules(costPart, [JA_CARD_TEXT_RULES[0]])}</span>`;
+    }
+    if (/(?:て|で|対象として)発動できる。?$/.test(trimmed)) {
+      return `<span class="ct-cost">${highlightByRules(trimmed, [JA_CARD_TEXT_RULES[0]])}</span>`;
+    }
+    if (/(?:時に|場合に|フェイズに|ターンに)(?:発動できる|特殊召喚できる|セットできる)。?$/.test(trimmed)) {
+      return `<span class="ct-cond">${highlightByRules(trimmed, [JA_CARD_TEXT_RULES[0]])}</span>`;
+    }
+  }
+  return highlightByRules(trimmed, JA_CARD_TEXT_RULES);
+}
+
+function formatJapaneseCardTextHTML(raw, card) {
+  const text = String(raw || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return '';
+  if (isPureNormalMonster(card)) {
+    return `<span class="ct-clause ct-flavor">${escHtml(text)}</span>`;
+  }
+  // Only split on numbered effect markers followed by a colon (①：, ②：) so HOPT refs like このカード名の①②の効果 stay intact.
+  const normalized = text
+    .replace(/([①②③④⑤⑥][：:])/g, '\n$1')
+    .replace(/(【[^】]+】)/g, '\n$1\n')
+    .replace(/([。\n])\s*(●)/g, '$1\n$2');
+  const lines = normalized.split('\n').map(x => x.trim()).filter(Boolean);
+  const out = [];
+  const isExtra = isExtraDeckCard(card);
+  let seenFirstLine = false;
+  for (const ch of lines) {
+    if (/^-{4,}$/.test(ch)) {
+      out.push('<hr class="ct-sep">');
+      continue;
+    }
+    if (/^【[^】]+】$/.test(ch)) {
+      out.push(`<span class="ct-clause"><span class="ct-section">${escHtml(ch)}</span></span>`);
+      continue;
+    }
+    if (!seenFirstLine && isExtra && ch.length <= 60 && !ch.includes('。') && !/^[①②③④⑤⑥●]/.test(ch)) {
+      seenFirstLine = true;
+      out.push(`<span class="ct-materials">${escHtml(ch)}</span>`);
+      continue;
+    }
+    seenFirstLine = true;
+    const m = ch.match(/^([①②③④⑤⑥])[：:\s]*(.*)$/);
+    if (m) {
+      const badge = `<span class="ct-section">${escHtml(m[1])}</span>`;
+      const sentences = m[2].trim().split(/(?<=。)/).map(x => x.trim()).filter(Boolean);
+      out.push(`<span class="ct-clause">${badge}${sentences.map(formatJapaneseSentencePSCT).join('')}</span>`);
+      continue;
+    }
+    if (ch.startsWith('●')) {
+      const sentences = ch.slice(1).trim().split(/(?<=。)/).map(x => x.trim()).filter(Boolean);
+      out.push(`<span class="ct-clause"><span class="ct-section">●</span>${sentences.map(formatJapaneseSentencePSCT).join('')}</span>`);
+      continue;
+    }
+    const sentences = ch.split(/(?<=。)/).map(x => x.trim()).filter(Boolean);
+    out.push(`<span class="ct-clause">${sentences.map(formatJapaneseSentencePSCT).join('')}</span>`);
+  }
+  return out.join('');
+}
 async function openCardInfo(code, name) {
   $('cardInfoModal').classList.remove('hidden');
   $('modalTitle').textContent = name || ('Card #' + code);
@@ -2711,26 +3045,43 @@ async function openCardInfo(code, name) {
     const addTarget = (c.section === 'Extra') ? 'Extra' : 'Main';
     const syns = c.synergies || [];
     const synHtml = syns.length > 0
-      ? `<div style="margin-top:10px;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase">Top Offline Synergy Cards</div>
-         <div class="chips" style="margin-top:5px">${syns.map(s =>
-           `<span class="chip" data-name="${escHtml(s.name)}" onclick="openCardInfo(${s.code}, this.dataset.name)">${escHtml(s.name)}${s.japanese_name ? ` <small>${escHtml(s.japanese_name)}</small>` : ''}</span>`
-         ).join('')}</div>`
+      ? `<div style="margin-top:12px">
+           <div class="lore-pane-title">Synergies</div>
+           <div class="chips" style="margin-top:4px">${syns.map(s =>
+             `<span class="chip" data-name="${escHtml(s.name)}" onclick="openCardInfo(${s.code}, this.dataset.name)">${escHtml(s.name)}${s.japanese_name ? ` <small>${escHtml(s.japanese_name)}</small>` : ''}</span>`
+           ).join('')}</div>
+         </div>`
+      : '';
+    const hasBothDesc = Boolean(c.desc && c.japanese_desc);
+    const hasAnyDesc = Boolean(c.desc || c.japanese_desc);
+    const legendHtml = hasAnyDesc && !isPureNormalMonster(c)
+      ? `<div class="lore-legend" style="margin-top:8px">
+           <span><span class="ct-cond">Condition</span></span>
+           <span><span class="ct-cost">Cost</span></span>
+           <span><span class="ct-timing">Timing / OPT</span></span>
+           <span><span class="ct-adv">Summon / Search</span></span>
+           <span><span class="ct-disrupt">Disrupt</span></span>
+           <span><span class="ct-lock">Restriction</span></span>
+         </div>`
       : '';
 
     $('modalBody').innerHTML = `
       <div class="modal-grid">
         <div>
           ${artHtml}
-          <div style="display:flex;gap:6px;margin-top:8px">
+          <div style="display:flex;gap:8px;margin-top:8px">
             <button class="mini-btn" style="flex:1" onclick="adjustCardInDeck(${c.code}, '${addTarget}', 1)">+ ${addTarget}</button>
             <button class="mini-btn secondary" style="flex:1" onclick="adjustCardInDeck(${c.code}, 'Side', 1)">+ Side</button>
           </div>
+          ${(c.roles || []).length > 0 ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:8px">${c.roles.map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</div>` : ''}
         </div>
         <div>
-          <div style="font-size:12.5px;display:flex;flex-direction:column;gap:4px">${metaLines.map(x => `<div>${x}</div>`).join('')}</div>
-          ${(c.roles || []).length > 0 ? `<div style="margin-top:6px">${c.roles.map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</div>` : ''}
-          ${c.desc ? `<div style="margin-top:10px;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase">English Card Text</div><div class="lore-box">${escHtml(c.desc)}</div>` : ''}
-          ${c.japanese_desc ? `<div style="margin-top:10px;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase">Japanese Card Text (日本語テキスト)</div><div class="lore-box">${escHtml(c.japanese_desc)}</div>` : ''}
+          <div class="modal-meta-grid">${metaLines.map(x => `<div>${x}</div>`).join('')}</div>
+          ${legendHtml}
+          ${hasAnyDesc ? `<div class="lore-split${hasBothDesc ? '' : ' single'}">
+            ${c.desc ? `<div class="lore-pane"><div class="lore-pane-title">English</div><div class="lore-box">${formatCardTextHTML(c.desc, c)}</div></div>` : ''}
+            ${c.japanese_desc ? `<div class="lore-pane"><div class="lore-pane-title">日本語</div><div class="lore-box">${formatJapaneseCardTextHTML(c.japanese_desc, c)}</div></div>` : ''}
+          </div>` : ''}
           ${synHtml}
         </div>
       </div>`;
@@ -3677,9 +4028,9 @@ function setThemePreference(theme) {
 }
 
 function setFontPreference(font) {
-  const value = ['jakarta', 'inter', 'system'].includes(font) ? font : 'jakarta';
+  const value = ['katagami', 'jakarta', 'inter', 'system'].includes(font) ? font : 'katagami';
   document.body.dataset.font = value;
-  try { localStorage.setItem('mygo-font', value); } catch (_) {}
+  try { localStorage.setItem('mygo-font-v2', value); } catch (_) {}
 }
 
 function setTextSizePreference(size) {
@@ -3690,15 +4041,15 @@ function setTextSizePreference(size) {
 
 function initAppearanceSettings() {
   let theme = 'nordic';
-  let font = 'jakarta';
+  let font = 'katagami';
   let textSize = 'normal';
   try {
     theme = localStorage.getItem('mygo-theme') || theme;
-    font = localStorage.getItem('mygo-font') || font;
+    font = localStorage.getItem('mygo-font-v2') || font;
     textSize = localStorage.getItem('mygo-text-size') || textSize;
   } catch (_) {}
   $('themePreference').value = theme === 'light' ? 'light' : 'nordic';
-  $('fontPreference').value = ['jakarta', 'inter', 'system'].includes(font) ? font : 'jakarta';
+  $('fontPreference').value = ['katagami', 'jakarta', 'inter', 'system'].includes(font) ? font : 'katagami';
   $('textSizePreference').value = textSize === 'large' ? 'large' : 'normal';
   setThemePreference($('themePreference').value);
   setFontPreference($('fontPreference').value);

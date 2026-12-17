@@ -68,6 +68,8 @@ func TestOfflineDeckOptUIHandler(t *testing.T) {
 	}
 
 	for _, fontPath := range []string{
+		"/fonts/KatagamiSans.woff2",
+		"/fonts/KatagamiMono.woff2",
 		"/fonts/PlusJakartaSans-Regular.woff2",
 		"/fonts/JetBrainsMono-Regular.woff2",
 	} {

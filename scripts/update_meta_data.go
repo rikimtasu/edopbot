@@ -52,4 +52,10 @@ func main() {
 	fmt.Printf("  MD Banlist  : %s (%dF / %dL / %dS, %d released cards)\n",
 		res.MDBanlist, res.MDForbidden, res.MDLimited, res.MDSemiLimited, res.MDReleased)
 	fmt.Printf("  Deck-Types  : %d unified TCG/OCG/MD archetypes\n", res.DeckTypesCount)
+	if res.YGOPRODeckTCGDecks > 0 || res.YGOPRODeckOCGDecks > 0 {
+		fmt.Printf("  YGOPRODeck  : %d TCG + %d OCG tournament decks merged\n", res.YGOPRODeckTCGDecks, res.YGOPRODeckOCGDecks)
+	}
+	if res.MyCardCards > 0 || res.MyCardArchetypes > 0 {
+		fmt.Printf("  MyCard OCG  : %d ranked card stats, %d archetypes\n", res.MyCardCards, res.MyCardArchetypes)
+	}
 }

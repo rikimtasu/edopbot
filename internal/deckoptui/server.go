@@ -633,6 +633,199 @@ func NewHandler(cfg Config) http.Handler {
 		})
 	})
 
+	mux.HandleFunc("/api/batch-build", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		curCat, curBL, _, _ := getData()
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
+		var req struct {
+			DeckTypes       []string `json:"deck_types"`
+			TopMeta         int      `json:"top_meta"`
+			Format          string   `json:"format"`
+			OutDir          string   `json:"out_dir"`
+			TargetMainSize  int      `json:"target_main_size"`
+			TargetSideSize  int      `json:"target_side_size"`
+			Optimize        bool     `json:"optimize"`
+			Generations     int      `json:"generations"`
+			SimHands        int      `json:"sim_hands"`
+			OppHandTrapRate float64  `json:"opp_ht_rate"`
+			Seed            uint64   `json:"seed"`
+			SkipExisting    bool     `json:"skip_existing"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		jobCtx, finishJob, ok := beginHeavyJob(r.Context())
+		if !ok {
+			writeJSONErr(w, http.StatusConflict, fmt.Errorf("another build or optimization job is already running"))
+			return
+		}
+		defer finishJob()
+
+		if req.Format == "" {
+			req.Format = defaultFormat
+		}
+		if req.TopMeta > 40 {
+			req.TopMeta = 40
+		}
+		if len(req.DeckTypes) > 40 {
+			req.DeckTypes = req.DeckTypes[:40]
+		}
+		if strings.TrimSpace(req.OutDir) == "" {
+			req.OutDir = "./decks/batch"
+		}
+		req.Generations = clampAPIGenerations(req.Generations)
+		if req.SimHands > 64 {
+			req.SimHands = 64
+		}
+		if deckbuilder.NormalizeFormat(req.Format) == deckbuilder.FormatMD {
+			req.TargetSideSize = 0
+		} else if req.TargetSideSize <= 0 {
+			req.TargetSideSize = 15
+		}
+		res, err := deckbuilder.BatchBuildDecks(jobCtx, cfg.Lookup, curCat, curBL, cfg.Pool, deckbuilder.BatchBuildConfig{
+			DeckTypes:       req.DeckTypes,
+			TopMeta:         req.TopMeta,
+			Format:          req.Format,
+			OutDir:          req.OutDir,
+			TargetMainSize:  req.TargetMainSize,
+			TargetSideSize:  req.TargetSideSize,
+			Optimize:        req.Optimize,
+			Generations:     req.Generations,
+			SimHands:        req.SimHands,
+			OppHandTrapRate: req.OppHandTrapRate,
+			Seed:            req.Seed,
+			SkipExisting:    req.SkipExisting,
+		})
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, res)
+	})
+
+	mux.HandleFunc("/api/batch-load", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		_, curBL, curLoc, _ := getData()
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
+		var req struct {
+			Path   string `json:"path"`
+			Format string `json:"format"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		p := strings.TrimSpace(req.Path)
+		if p == "" || !strings.HasSuffix(strings.ToLower(p), ".ydk") {
+			writeJSONErr(w, http.StatusBadRequest, fmt.Errorf("expected a .ydk file path"))
+			return
+		}
+		d, err := deckbuilder.LoadYDK(p)
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		fmtName := req.Format
+		if fmtName == "" {
+			fmtName = defaultFormat
+		}
+		bl := curBL.Get(fmtName)
+		rep := deckbuilder.AnalyzeDeck(d, cfg.Lookup)
+		issues := deckbuilder.ValidateWithBanlist(d, cfg.Lookup, bl)
+		writeJSON(w, map[string]any{
+			"ydk":               deckbuilder.FormatYDK(d),
+			"deck_name":         d.Name,
+			"report":            rep,
+			"banlist":           bl.Summary(),
+			"validation_issues": issues,
+			"jp_names":          collectJPNames(rep, curLoc),
+		})
+	})
+
+	mux.HandleFunc("/api/brew", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		curCat, curBL, _, _ := getData()
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
+		var req struct {
+			SeedCard        string  `json:"seed_card"`
+			Count           int     `json:"count"`
+			Format          string  `json:"format"`
+			OutDir          string  `json:"out_dir"`
+			TargetMainSize  int     `json:"target_main_size"`
+			TargetSideSize  int     `json:"target_side_size"`
+			ExcludeMeta     bool    `json:"exclude_meta"`
+			Optimize        bool    `json:"optimize"`
+			Generations     int     `json:"generations"`
+			SimHands        int     `json:"sim_hands"`
+			OppHandTrapRate float64 `json:"opp_ht_rate"`
+			Seed            uint64  `json:"seed"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		jobCtx, finishJob, ok := beginHeavyJob(r.Context())
+		if !ok {
+			writeJSONErr(w, http.StatusConflict, fmt.Errorf("another build or optimization job is already running"))
+			return
+		}
+		defer finishJob()
+
+		if req.Format == "" {
+			req.Format = defaultFormat
+		}
+		if req.Count <= 0 {
+			req.Count = 5
+		}
+		if req.Count > 15 {
+			req.Count = 15
+		}
+		if strings.TrimSpace(req.OutDir) == "" {
+			req.OutDir = "./decks/brewed"
+		}
+		req.Generations = clampAPIGenerations(req.Generations)
+		if req.SimHands < 0 {
+			req.SimHands = 0
+		}
+		if req.SimHands > 48 {
+			req.SimHands = 48
+		}
+		if deckbuilder.NormalizeFormat(req.Format) == deckbuilder.FormatMD {
+			req.TargetSideSize = 0
+		} else if req.TargetSideSize <= 0 {
+			req.TargetSideSize = 15
+		}
+		res, err := deckbuilder.BrewDecks(jobCtx, cfg.Lookup, curCat, curBL, cfg.Pool, deckbuilder.BrewConfig{
+			SeedCard:        strings.TrimSpace(req.SeedCard),
+			Count:           req.Count,
+			Format:          req.Format,
+			OutDir:          req.OutDir,
+			TargetMainSize:  req.TargetMainSize,
+			TargetSideSize:  req.TargetSideSize,
+			ExcludeMeta:     req.ExcludeMeta,
+			Optimize:        req.Optimize,
+			Generations:     req.Generations,
+			SimHands:        req.SimHands,
+			OppHandTrapRate: req.OppHandTrapRate,
+			Seed:            req.Seed,
+		})
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, res)
+	})
+
 	mux.HandleFunc("/api/freeform-build", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))

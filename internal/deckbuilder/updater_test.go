@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"edopbot/internal/carddb"
+	"edopbot/internal/protocol"
 	"edopbot/internal/search"
 )
 
@@ -141,5 +142,185 @@ func TestUpdateMetaDataOfflineMock(t *testing.T) {
 	dt := dtCat.Find("MockArchetype")
 	if dt == nil || dt.TCGTops != 42 || dt.OCGTops != 30 || dt.MDTops != 55 || dt.MDPower != 8.5 {
 		t.Fatalf("unexpected reloaded deck type: %+v", dt)
+	}
+}
+
+func TestUpdateMetaDataYGOPRODeckAndMyCardMock(t *testing.T) {
+	lookup := &search.CardLookup{
+		Cards: map[uint32]*carddb.CardRecord{
+			14558127: {ID: 14558127, OT: 3, Type: protocol.TypeMonster | protocol.TypeEffect, Name: "Ash Blossom & Joyous Spring"},
+			42141493: {ID: 42141493, OT: 3, Type: protocol.TypeMonster | protocol.TypeEffect, Name: "Mulcharmy Fuwalos"},
+			23434538: {ID: 23434538, OT: 3, Type: protocol.TypeMonster | protocol.TypeEffect, Name: `Maxx "C"`},
+			24224830: {ID: 24224830, OT: 3, Type: protocol.TypeSpell, Name: "Called by the Grave"},
+			10045474: {ID: 10045474, OT: 3, Type: protocol.TypeTrap, Name: "Infinite Impermanence"},
+			2729965:  {ID: 2729965, OT: 3, Type: protocol.TypeSpell, Name: "Cosmic Cyclone"},
+			29301450: {ID: 29301450, OT: 3, Type: protocol.TypeMonster | protocol.TypeLink, Name: "S:P Little Knight"},
+			45536531: {ID: 45536531, OT: 3, Type: protocol.TypeMonster | protocol.TypeEffect, Name: "Tri-Brigade Fraktall"},
+			72921536: {ID: 72921536, OT: 3, Type: protocol.TypeSpell, Name: "Toon Kingdom"},
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/0TCG.lflist.conf":
+			_, _ = w.Write([]byte("#[2099.01 TCG]\n!2099.01 TCG\n23434538 0 --Maxx C\n"))
+		case r.URL.Path == "/OCG.lflist.conf":
+			_, _ = w.Write([]byte("#[2099.01 OCG]\n!2099.01 OCG\n23434538 2 --Maxx C\n"))
+		case r.URL.Path == "/md/api/v1/cards":
+			if r.URL.Query().Get("page") == "1" {
+				_, _ = w.Write([]byte(`[
+					{"_id":"c1","konamiID":"14558127","name":"Ash Blossom & Joyous Spring","release":"2022-01-19T06:00:00.000Z","banStatus":null},
+					{"_id":"c2","konamiID":"24224830","name":"Called by the Grave","release":"2022-01-19T06:00:00.000Z","banStatus":null},
+					{"_id":"c3","konamiID":"10045474","name":"Infinite Impermanence","release":"2022-01-19T06:00:00.000Z","banStatus":null},
+					{"_id":"c4","konamiID":"45536531","name":"Tri-Brigade Fraktall","release":"2022-01-19T06:00:00.000Z","banStatus":null},
+					{"_id":"c5","konamiID":"72921536","name":"Toon Kingdom","release":"2022-01-19T06:00:00.000Z","banStatus":null}
+				]`))
+			} else {
+				_, _ = w.Write([]byte(`[]`))
+			}
+		case r.URL.Path == "/ym/api/v1/deck-types":
+			if r.URL.Query().Get("page") == "1" {
+				_, _ = w.Write([]byte(`[{
+					"name":"MockArchetype",
+					"deckBreakdownTCG":{"total":10,"avgMainSize":40,"cards":[
+						{"card":"c1","at":3,"totalPer":100},
+						{"card":"c2","at":1,"totalPer":80},
+						{"card":"c3","at":3,"totalPer":70},
+						{"card":"c4","at":3,"totalPer":60},
+						{"card":"c5","at":1,"totalPer":50}
+					]}
+				}]`))
+			} else {
+				_, _ = w.Write([]byte(`[]`))
+			}
+		case r.URL.Path == "/md/api/v1/deck-types":
+			_, _ = w.Write([]byte(`[]`))
+		case r.URL.Path == "/ygp/api/decks/getDecks.php":
+			if r.URL.Query().Get("offset") != "0" {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			if r.URL.Query().Get("format") == "Tournament Meta Decks" {
+				_, _ = w.Write([]byte(`[
+					{
+						"deck_name":"Tri-Brigade Toon",
+						"format":"Tournament Meta Decks",
+						"tournamentPlacement":"Winner",
+						"main_deck":"[\"45536531\",\"45536531\",\"45536531\",\"72921536\",\"72921536\",\"14558127\",\"14558127\",\"14558127\",\"10045474\",\"24224830\"]",
+						"extra_deck":"[\"29301450\"]",
+						"side_deck":"[\"2729965\",\"2729965\"]"
+					},
+					{
+						"deck_name":"MockArchetype",
+						"format":"Tournament Meta Decks",
+						"tournamentPlacement":"Top 4",
+						"main_deck":"[\"42141493\",\"42141493\",\"42141493\",\"14558127\",\"14558127\",\"10045474\",\"24224830\"]",
+						"extra_deck":"[\"29301450\"]",
+						"side_deck":"[\"2729965\"]"
+					}
+				]`))
+			} else {
+				_, _ = w.Write([]byte(`[
+					{
+						"deck_name":"MockArchetype",
+						"format":"Tournament Meta Decks OCG",
+						"tournamentPlacement":"Winner",
+						"main_deck":"[\"42141493\",\"42141493\",\"14558127\",\"14558127\",\"23434538\",\"23434538\",\"10045474\"]",
+						"extra_deck":"[\"29301450\"]",
+						"side_deck":"[\"2729965\"]"
+					}
+				]`))
+			}
+		case r.URL.Path == "/mc/ygopro/analytics/single/type":
+			_, _ = w.Write([]byte(`{
+				"monster":[
+					{"id":42141493,"category":"monster","frequency":"415615","numbers":"153494","putone":"8334","puttwo":"28199","putthree":"116961"},
+					{"id":14558127,"category":"monster","frequency":"369197","numbers":"185745","putone":"2293","puttwo":"183452","putthree":"0"}
+				],
+				"spell":[{"id":24224830,"category":"spell","frequency":"90000","numbers":"90000","putone":"90000","puttwo":"0","putthree":"0"}],
+				"trap":[{"id":10045474,"category":"trap","frequency":"240524","numbers":"91938","putone":"7925","puttwo":"19440","putthree":"64573"}],
+				"side":[{"id":2729965,"category":"side","frequency":"587621","numbers":"297112","putone":"55368","puttwo":"192979","putthree":"48765"}],
+				"ex":[{"id":29301450,"category":"ex","frequency":"95678","numbers":"95678","putone":"95678","puttwo":"0","putthree":"0"}]
+			}`))
+		case r.URL.Path == "/mc/ygopro/analytics/deck/type":
+			_, _ = w.Write([]byte(`[
+				{"name":"MockOCG","count":"33451","matchup":{"first":{"win":"600","draw":"0","lose":"400"},"second":{"win":"450","draw":"0","lose":"550"}}}
+			]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	dtPath := filepath.Join(tmp, "deck_types.json")
+	res, err := UpdateMetaData(context.Background(), UpdateMetaConfig{
+		Lookup:              lookup,
+		LFListsDir:          filepath.Join(tmp, "lflists"),
+		DeckTypesPath:       dtPath,
+		MDReleasedPath:      filepath.Join(tmp, "md_released.json"),
+		HTTPClient:          srv.Client(),
+		TCGListURL:          srv.URL + "/0TCG.lflist.conf",
+		OCGListURL:          srv.URL + "/OCG.lflist.conf",
+		YugiohMetaBase:      srv.URL + "/ym",
+		MasterDuelBase:      srv.URL + "/md",
+		YGOPRODeckBase:      srv.URL + "/ygp",
+		YGOPRODeckPages:     1,
+		MyCardAnalyticsBase: srv.URL + "/mc",
+	})
+	if err != nil {
+		t.Fatalf("UpdateMetaData: %v", err)
+	}
+	if res.YGOPRODeckTCGDecks != 2 || res.YGOPRODeckOCGDecks != 1 {
+		t.Fatalf("expected 2 TCG + 1 OCG YGOPRODeck decks, got %+v", res)
+	}
+	if res.MyCardCards != 6 || res.MyCardArchetypes != 1 {
+		t.Fatalf("expected 6 MyCard cards and 1 archetype, got %+v", res)
+	}
+
+	cat, err := LoadDeckTypeCatalog(dtPath)
+	if err != nil {
+		t.Fatalf("LoadDeckTypeCatalog: %v", err)
+	}
+	// Brand-new tournament-only archetype added
+	tbt := cat.Find("Tri-Brigade Toon")
+	if tbt == nil || tbt.TCGTops != 1 || len(tbt.TCGCards) < 5 {
+		t.Fatalf("expected new Tri-Brigade Toon tournament archetype, got %+v", tbt)
+	}
+	// Existing archetype merged with YGOPRODeck TCG + OCG counts
+	ma := cat.Find("MockArchetype")
+	if ma == nil || ma.TCGTops != 11 || ma.OCGTops != 1 {
+		t.Fatalf("expected MockArchetype merged tops (11 TCG, 1 OCG), got %+v", ma)
+	}
+	// MyCard OCG modal copy counts & Going-1st/2nd win rates
+	if cat.MetaStaples == nil || len(cat.MetaStaples.OCGMain) == 0 {
+		t.Fatalf("expected MyCard OCGMain staples in catalog")
+	}
+	foundAsh2x := false
+	for _, cw := range cat.MetaStaples.OCGMain {
+		if cw.Code == 14558127 && cw.Copies == 2 {
+			foundAsh2x = true
+		}
+	}
+	if !foundAsh2x {
+		t.Fatalf("expected Ash Blossom modal copy count 2 from MyCard puttwo, got %+v", cat.MetaStaples.OCGMain)
+	}
+	if len(cat.MyCardArchetypes) != 1 || cat.MyCardArchetypes[0].FirstWR != 60.0 || cat.MyCardArchetypes[0].SecondWR != 45.0 {
+		t.Fatalf("unexpected MyCardArchetypes stats: %+v", cat.MyCardArchetypes)
+	}
+	// Sparse tournament profile backfilled with format staples (e.g. Mulcharmy Fuwalos 42141493)
+	profs := cat.BuildOppDeckProfiles(lookup, FormatOCG)
+	if len(profs["Tri-Brigade Toon"]) == 0 {
+		t.Fatalf("expected OppDeckProfile for Tri-Brigade Toon")
+	}
+	hasFuwalos := false
+	for _, c := range profs["Tri-Brigade Toon"] {
+		if c == 42141493 {
+			hasFuwalos = true
+			break
+		}
+	}
+	if !hasFuwalos {
+		t.Fatalf("expected sparse Tri-Brigade Toon profile to backfill Mulcharmy Fuwalos from OCG MetaStaples, got %v", profs["Tri-Brigade Toon"])
 	}
 }

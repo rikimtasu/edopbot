@@ -38,9 +38,12 @@ type UpdateMetaConfig struct {
 	HTTPClient       *http.Client       // Optional custom HTTP client
 	TCGListURL       string             // Optional override (default ProjectIgnis/LFLists 0TCG)
 	OCGListURL       string             // Optional override (default ProjectIgnis/LFLists OCG)
-	YugiohMetaBase   string             // Optional override (default "https://www.yugiohmeta.com")
-	MasterDuelBase   string             // Optional override (default "https://www.masterduelmeta.com")
-	JACDBPath        string             // Optional output path for offline Japanese cards.cdb (default "<dir of DeckTypesPath>/cards_ja.cdb")
+	YugiohMetaBase      string          // Optional override (default "https://www.yugiohmeta.com")
+	MasterDuelBase      string          // Optional override (default "https://www.masterduelmeta.com")
+	YGOPRODeckBase      string          // Optional override (default "https://ygoprodeck.com" when live)
+	YGOPRODeckPages     int             // Pages of 20 tournament decks per format (default 5 = up to 100 TCG + 100 OCG)
+	MyCardAnalyticsBase string          // Optional override (default "https://sapi.moecube.com:444" when live)
+	JACDBPath           string          // Optional output path for offline Japanese cards.cdb (default "<dir of DeckTypesPath>/cards_ja.cdb")
 	JACDBURL         string             // Optional override for Japanese cards.cdb
 	StringsENURL     string             // Optional override for English strings.conf
 	StringsJAURL     string             // Optional override for Japanese strings.conf
@@ -55,9 +58,13 @@ type UpdateMetaResult struct {
 	MDForbidden    int    `json:"md_forbidden"`
 	MDLimited      int    `json:"md_limited"`
 	MDSemiLimited  int    `json:"md_semi_limited"`
-	MDReleased     int    `json:"md_released"`
-	DeckTypesCount int    `json:"deck_types_count"`
-	Elapsed        string `json:"elapsed"`
+	MDReleased         int    `json:"md_released"`
+	DeckTypesCount     int    `json:"deck_types_count"`
+	YGOPRODeckTCGDecks int    `json:"ygoprodeck_tcg_decks,omitempty"`
+	YGOPRODeckOCGDecks int    `json:"ygoprodeck_ocg_decks,omitempty"`
+	MyCardCards        int    `json:"mycard_cards,omitempty"`
+	MyCardArchetypes   int    `json:"mycard_archetypes,omitempty"`
+	Elapsed            string `json:"elapsed"`
 }
 
 type updCardEntry struct {
@@ -528,14 +535,97 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 		}
 	}
 
+	// 5b. Best-effort ingestion of YGOPRODeck Tournament Meta Decks (TCG & OCG)
+	// and MyCard Arena OCG ranked ladder analytics.
+	isDefaultLive := cfg.YugiohMetaBase == "https://www.yugiohmeta.com"
+	ygpBase := cfg.YGOPRODeckBase
+	if ygpBase == "" && isDefaultLive {
+		ygpBase = "https://ygoprodeck.com"
+	}
+	myCardBase := cfg.MyCardAnalyticsBase
+	if myCardBase == "" && isDefaultLive {
+		myCardBase = "https://sapi.moecube.com:444"
+	}
+
+	var (
+		ygpTCGDecks int
+		ygpOCGDecks int
+		metaStaples *MetaStaples
+		myCardArchs []MyCardDeckStat
+		myCardCards int
+		sources     = []string{"yugiohmeta.com", "masterduelmeta.com"}
+	)
+
+	if ygpBase != "" {
+		ygpPages := cfg.YGOPRODeckPages
+		if ygpPages <= 0 {
+			ygpPages = 5
+		}
+		tcgAggs, tcgStapleMain, tcgStapleSide, tcgN, tcgErr := fetchYGOPRODeckTournaments(
+			ctx, client, ygpBase, "Tournament Meta Decks", ygpPages, cfg.MinPlayRate, byID,
+		)
+		if tcgErr == nil && tcgN > 0 {
+			mergeYGOPRODeckIntoCatalog(bySlug, &order, tcgAggs, false, cfg.MinPlayRate)
+			ygpTCGDecks = tcgN
+			if metaStaples == nil {
+				metaStaples = &MetaStaples{}
+			}
+			metaStaples.TCGMain = tcgStapleMain
+			metaStaples.TCGSide = tcgStapleSide
+		}
+		ocgAggs, ocgStapleMain, ocgStapleSide, ocgN, ocgErr := fetchYGOPRODeckTournaments(
+			ctx, client, ygpBase, "Tournament Meta Decks OCG", ygpPages, cfg.MinPlayRate, byID,
+		)
+		if ocgErr == nil && ocgN > 0 {
+			mergeYGOPRODeckIntoCatalog(bySlug, &order, ocgAggs, true, cfg.MinPlayRate)
+			ygpOCGDecks = ocgN
+			if metaStaples == nil {
+				metaStaples = &MetaStaples{}
+			}
+			if len(metaStaples.OCGMain) == 0 {
+				metaStaples.OCGMain = ocgStapleMain
+			}
+			if len(metaStaples.OCGSide) == 0 {
+				metaStaples.OCGSide = ocgStapleSide
+			}
+		}
+		if ygpTCGDecks > 0 || ygpOCGDecks > 0 {
+			sources = append(sources, "ygoprodeck.com")
+		}
+	}
+
+	if myCardBase != "" {
+		if mc, mcErr := fetchMyCardAnalytics(ctx, client, myCardBase, byID); mcErr == nil && mc != nil {
+			if metaStaples == nil {
+				metaStaples = &MetaStaples{}
+			}
+			if len(mc.OCGMain) > 0 {
+				metaStaples.OCGMain = mc.OCGMain
+			}
+			if len(mc.OCGExtra) > 0 {
+				metaStaples.OCGExtra = mc.OCGExtra
+			}
+			if len(mc.OCGSide) > 0 {
+				metaStaples.OCGSide = mc.OCGSide
+			}
+			myCardArchs = mc.Archetypes
+			myCardCards = mc.CardCount
+			sources = append(sources, "mycard.world")
+		}
+	}
+
 	catOut := struct {
-		GeneratedAt string          `json:"generated_at"`
-		Source      string          `json:"source"`
-		DeckTypes   []DeckTypeEntry `json:"deck_types"`
+		GeneratedAt      string           `json:"generated_at"`
+		Source           string           `json:"source"`
+		DeckTypes        []DeckTypeEntry  `json:"deck_types"`
+		MetaStaples      *MetaStaples     `json:"meta_staples,omitempty"`
+		MyCardArchetypes []MyCardDeckStat `json:"mycard_archetypes,omitempty"`
 	}{
-		GeneratedAt: today.Format("2006-01-02"),
-		Source:      "yugiohmeta.com & masterduelmeta.com",
-		DeckTypes:   make([]DeckTypeEntry, 0, len(order)),
+		GeneratedAt:      today.Format("2006-01-02"),
+		Source:           strings.Join(sources, ", "),
+		DeckTypes:        make([]DeckTypeEntry, 0, len(order)),
+		MetaStaples:      metaStaples,
+		MyCardArchetypes: myCardArchs,
 	}
 	for _, slug := range order {
 		catOut.DeckTypes = append(catOut.DeckTypes, *bySlug[slug])
@@ -555,7 +645,6 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 	// when running against live defaults (or explicit overrides). Best-effort so banlist/meta
 	// updates still succeed even if the mirror is unreachable.
 	dataDir := filepath.Dir(cfg.DeckTypesPath)
-	isDefaultLive := cfg.YugiohMetaBase == "https://www.yugiohmeta.com"
 	jaCDBURL := cfg.JACDBURL
 	if jaCDBURL == "" && isDefaultLive {
 		jaCDBURL = "https://raw.githubusercontent.com/mycard/ygopro-database/master/locales/ja-JP/cards.cdb"
@@ -602,9 +691,13 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 		MDForbidden:    len(mdForb),
 		MDLimited:      len(mdLim1),
 		MDSemiLimited:  len(mdLim2),
-		MDReleased:     len(mdReleasedList),
-		DeckTypesCount: len(catOut.DeckTypes),
-		Elapsed:        time.Since(start).Round(time.Millisecond).String(),
+		MDReleased:         len(mdReleasedList),
+		DeckTypesCount:     len(catOut.DeckTypes),
+		YGOPRODeckTCGDecks: ygpTCGDecks,
+		YGOPRODeckOCGDecks: ygpOCGDecks,
+		MyCardCards:        myCardCards,
+		MyCardArchetypes:   len(myCardArchs),
+		Elapsed:            time.Since(start).Round(time.Millisecond).String(),
 	}, nil
 }
 

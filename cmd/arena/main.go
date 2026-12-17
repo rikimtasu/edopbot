@@ -1,0 +1,762 @@
+package main
+
+import (
+	"context"
+	"encoding/binary"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"edopbot/internal/botrunner"
+	"edopbot/internal/deckbuilder"
+	"edopbot/internal/ocgcore"
+	"edopbot/internal/protocol"
+	"edopbot/internal/replay"
+	"edopbot/internal/search"
+	"edopbot/internal/state"
+)
+
+type arenaBot struct {
+	name   string
+	deck   *deckbuilder.Deck
+	engine *search.Engine
+}
+
+type arenaStats struct {
+	name       string
+	wins       int
+	losses     int
+	draws      int
+	games      int
+	totalTurns int
+}
+
+type matchConfig struct {
+	games       int
+	swapFirst   bool
+	maxSteps    int
+	gameTimeout time.Duration
+	baseSeed    uint64
+	replayDir   string
+	verbose     bool
+}
+
+type stepOutcome struct {
+	res ocgcore.StepResult
+	err error
+}
+
+func stepDuelWithContext(ctx context.Context, duel *ocgcore.Duel) (ocgcore.StepResult, error, bool) {
+	ch := make(chan stepOutcome, 1)
+	go func() {
+		r, e := duel.Step()
+		ch <- stepOutcome{res: r, err: e}
+	}()
+	select {
+	case out := <-ch:
+		return out.res, out.err, false
+	case <-ctx.Done():
+		return ocgcore.StepResult{}, ctx.Err(), true
+	}
+}
+
+type matchResult struct {
+	winsA        int
+	winsB        int
+	draws        int
+	firstWins    int
+	secondWins   int
+	totalTurns   int
+	savedReplays int
+}
+
+func loadOrBuildDeck(
+	ctx context.Context,
+	label string,
+	deckPath string,
+	autoBuild string,
+	format string,
+	lookup *search.CardLookup,
+	catalog *deckbuilder.DeckTypeCatalog,
+	banlists *deckbuilder.BanlistCatalog,
+	seed uint64,
+) (string, *deckbuilder.Deck, error) {
+	if strings.TrimSpace(autoBuild) != "" {
+		if catalog == nil {
+			return "", nil, fmt.Errorf("%s: deck_types.json catalog required for -autobuild", label)
+		}
+		if banlists == nil {
+			return "", nil, fmt.Errorf("%s: banlists required for -autobuild", label)
+		}
+		fmtChoice := format
+		if fmtChoice == "" {
+			fmtChoice = deckbuilder.FormatTCG
+		}
+		res, err := deckbuilder.AutoBuildDeck(ctx, lookup, catalog, banlists, nil, deckbuilder.AutoBuildConfig{
+			DeckType:       autoBuild,
+			Format:         fmtChoice,
+			TargetMainSize: 40,
+			TargetSideSize: 15,
+			Optimize:       true,
+			Generations:    20,
+			Seed:           seed,
+		})
+		if err != nil {
+			return "", nil, fmt.Errorf("%s: AutoBuildDeck(%q): %w", label, autoBuild, err)
+		}
+		return res.DeckTypeName, res.Deck, nil
+	}
+	deck, err := deckbuilder.LoadYDK(deckPath)
+	if err != nil {
+		return "", nil, fmt.Errorf("%s: LoadYDK(%q): %w", label, deckPath, err)
+	}
+	if strings.TrimSpace(format) != "" && banlists != nil {
+		bl := banlists.Get(format)
+		if issues := deckbuilder.ValidateWithBanlist(deck, lookup, bl); len(issues) > 0 {
+			deck, _ = deckbuilder.RepairDeckForBanlist(deck, lookup, bl)
+		}
+	}
+	base := strings.TrimSuffix(filepath.Base(deckPath), filepath.Ext(deckPath))
+	return base, deck, nil
+}
+
+func resolveRosterEntries(
+	ctx context.Context,
+	rosterCSV string,
+	topMeta int,
+	format string,
+	lookup *search.CardLookup,
+	catalog *deckbuilder.DeckTypeCatalog,
+	banlists *deckbuilder.BanlistCatalog,
+	pool *ocgcore.WorkerPool,
+	think time.Duration,
+	baseSeed uint64,
+) ([]arenaBot, error) {
+	var specs []string
+	if strings.TrimSpace(rosterCSV) != "" {
+		for _, part := range strings.Split(rosterCSV, ",") {
+			s := strings.TrimSpace(part)
+			if s == "" {
+				continue
+			}
+			if st, serr := os.Stat(s); serr == nil && st.IsDir() {
+				entries, rerr := os.ReadDir(s)
+				if rerr != nil {
+					return nil, fmt.Errorf("read roster dir %q: %w", s, rerr)
+				}
+				for _, ent := range entries {
+					if !ent.IsDir() && strings.HasSuffix(strings.ToLower(ent.Name()), ".ydk") {
+						specs = append(specs, filepath.Join(s, ent.Name()))
+					}
+				}
+				continue
+			}
+			specs = append(specs, s)
+		}
+	} else if topMeta > 0 {
+		if catalog == nil {
+			return nil, fmt.Errorf("-top-meta requires a valid deck_types.json catalog")
+		}
+		summaries := catalog.Summaries(format)
+		for _, sm := range summaries {
+			if len(specs) >= topMeta {
+				break
+			}
+			specs = append(specs, sm.Name)
+		}
+	}
+	if len(specs) < 2 {
+		return nil, fmt.Errorf("round-robin requires at least 2 decks (got %d)", len(specs))
+	}
+
+	bots := make([]arenaBot, 0, len(specs))
+	seenNames := make(map[string]int, len(specs))
+	for i, spec := range specs {
+		var (
+			name string
+			deck *deckbuilder.Deck
+			err  error
+		)
+		isYDK := strings.HasSuffix(strings.ToLower(spec), ".ydk")
+		if !isYDK {
+			if st, serr := os.Stat(spec); serr == nil && !st.IsDir() {
+				isYDK = true
+			}
+		}
+		if isYDK {
+			name, deck, err = loadOrBuildDeck(ctx, fmt.Sprintf("Roster[%d]", i+1), spec, "", format, lookup, catalog, banlists, baseSeed+uint64(i)*997)
+		} else {
+			name, deck, err = loadOrBuildDeck(ctx, fmt.Sprintf("Roster[%d]", i+1), "", spec, format, lookup, catalog, banlists, baseSeed+uint64(i)*997)
+		}
+		if err != nil {
+			log.Printf("Skipping roster entry %q: %v", spec, err)
+			continue
+		}
+		seenNames[name]++
+		if seenNames[name] > 1 {
+			name = fmt.Sprintf("%s #%d", name, seenNames[name])
+		}
+		bots = append(bots, arenaBot{
+			name:   name,
+			deck:   deck,
+			engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: think}),
+		})
+	}
+	if len(bots) < 2 {
+		return nil, fmt.Errorf("fewer than 2 roster decks built successfully")
+	}
+	return bots, nil
+}
+
+func playMatch(
+	ctx context.Context,
+	env *ocgcore.Env,
+	lookup *search.CardLookup,
+	oppProfiles map[string][]uint32,
+	botA arenaBot,
+	botB arenaBot,
+	cfg matchConfig,
+	replayPrefix string,
+) matchResult {
+	var out matchResult
+	for g := 1; g <= cfg.games; g++ {
+		start := time.Now()
+		seatBots := [2]arenaBot{botA, botB}
+		aSeat := 0
+		if cfg.swapFirst && g%2 == 0 {
+			seatBots = [2]arenaBot{botB, botA}
+			aSeat = 1
+		}
+
+		gameSeed := [4]uint64{
+			cfg.baseSeed + uint64(g)*1009,
+			cfg.baseSeed + uint64(g)*2017 + 17,
+			cfg.baseSeed + uint64(g)*3023 + 31,
+			cfg.baseSeed + uint64(g)*4049 + 73,
+		}
+		duelCfg := ocgcore.DuelConfig{
+			Seed:      gameSeed,
+			Flags:     protocol.DuelModeMR5,
+			LP:        [2]uint32{8000, 8000},
+			StartHand: [2]uint32{5, 5},
+			DrawCount: [2]uint32{1, 1},
+			MainDeck:  [2][]uint32{seatBots[0].deck.Main, seatBots[1].deck.Main},
+			ExtraDeck: [2][]uint32{seatBots[0].deck.Extra, seatBots[1].deck.Extra},
+		}
+
+		duel, err := env.NewDuel(duelCfg)
+		if err != nil {
+			log.Printf("game %d NewDuel error: %v", g, err)
+			out.draws++
+			continue
+		}
+
+		var boards [2]*state.BoardState
+		var liveCtxs [2]*search.LiveContext
+		var guards [2]*botrunner.IdleCycleDetector
+		for p := 0; p < 2; p++ {
+			boards[p] = state.NewBoardState()
+			boards[p].SelfPlayer = uint8(p)
+			boards[p].Players[0].LP = 8000
+			boards[p].Players[1].LP = 8000
+			boards[p].Players[0].DeckCount = len(seatBots[0].deck.Main)
+			boards[p].Players[1].DeckCount = len(seatBots[1].deck.Main)
+			liveCtxs[p] = &search.LiveContext{
+				SelfMainDeck:    append([]uint32(nil), seatBots[p].deck.Main...),
+				SelfExtraDeck:   append([]uint32(nil), seatBots[p].deck.Extra...),
+				OppDeckProfiles: oppProfiles,
+			}
+			guards[p] = botrunner.NewIdleCycleDetector()
+		}
+
+		startBody := make([]byte, 17)
+		startBody[0] = 0
+		binary.LittleEndian.PutUint32(startBody[1:5], 8000)
+		binary.LittleEndian.PutUint32(startBody[5:9], 8000)
+		binary.LittleEndian.PutUint16(startBody[9:11], uint16(len(seatBots[0].deck.Main)))
+		binary.LittleEndian.PutUint16(startBody[11:13], uint16(len(seatBots[0].deck.Extra)))
+		binary.LittleEndian.PutUint16(startBody[13:15], uint16(len(seatBots[1].deck.Main)))
+		binary.LittleEndian.PutUint16(startBody[15:17], uint16(len(seatBots[1].deck.Extra)))
+		recorded := []replay.Packet{{Message: protocol.MsgStart, Body: startBody}}
+
+		gameCtx := ctx
+		var cancelGame context.CancelFunc
+		if cfg.gameTimeout > 0 {
+			gameCtx, cancelGame = context.WithTimeout(ctx, cfg.gameTimeout)
+		}
+
+		winner := -1
+		timedOutInStep := false
+		res, err, steppedOut := stepDuelWithContext(gameCtx, duel)
+		if err != nil {
+			if !steppedOut {
+				duel.Close()
+			}
+			if cancelGame != nil {
+				cancelGame()
+			}
+			out.draws++
+			fmt.Printf("[%s G%02d/%02d] Winner: %-26s | init err: %v\n", replayPrefix, g, cfg.games, "DRAW (timeout/err)", err)
+			continue
+		}
+
+		var lastSig uint64
+		repeatCount := 0
+		for step := 0; step < cfg.maxSteps; step++ {
+			if gameCtx.Err() != nil {
+				break
+			}
+			if res.Status == ocgcore.StatusError {
+				if cfg.verbose {
+					fmt.Printf("  [%s G%02d] ocgcore StatusError on step %d\n", replayPrefix, g, step)
+				}
+				break
+			}
+			frames, ferr := protocol.SplitCoreBatch(res.Messages)
+			if ferr != nil {
+				break
+			}
+			var pendingPrompt protocol.Prompt
+			sawRetry := false
+			for _, f := range frames {
+				if f.Type == protocol.MsgRetry {
+					sawRetry = true
+				}
+				if f.Type == protocol.MsgWin && len(f.Body) >= 1 && (f.Body[0] == 0 || f.Body[0] == 1) {
+					winner = int(f.Body[0])
+				}
+				if !protocol.IsPromptMsgType(f.Type) {
+					bodyCopy := append([]byte(nil), f.Body...)
+					recorded = append(recorded, replay.Packet{Message: f.Type, Body: bodyCopy})
+					boards[0].ApplyMsg(f)
+					boards[1].ApplyMsg(f)
+				} else {
+					if pr, perr := protocol.ParsePrompt(f); perr == nil {
+						pendingPrompt = pr
+					}
+				}
+			}
+			if res.Status == ocgcore.StatusEnd || pendingPrompt == nil {
+				break
+			}
+			ap := pendingPrompt.Player() & 0x1
+			sig := (uint64(boards[ap].Turn) << 24) ^ (uint64(boards[ap].Phase) << 16) ^ (uint64(ap) << 8) ^ uint64(pendingPrompt.MsgType())
+			if sig == lastSig {
+				repeatCount++
+			} else {
+				lastSig = sig
+				repeatCount = 0
+			}
+			if repeatCount >= 20 {
+				break
+			}
+			var (
+				sres search.SearchResult
+				serr error
+				resp []byte
+			)
+			if sawRetry || repeatCount >= 12 {
+				resp = fallbackPromptResponse(pendingPrompt, lookup.Declarable)
+			} else {
+				sres, serr = seatBots[ap].engine.ChooseAction(gameCtx, boards[ap], pendingPrompt, nil, nil, liveCtxs[ap])
+				resp = sres.Response
+				if serr != nil || len(resp) == 0 {
+					resp = fallbackPromptResponse(pendingPrompt, lookup.Declarable)
+				}
+			}
+			if idle, ok := pendingPrompt.(*protocol.SelectIdleCmdPrompt); ok {
+				if override, tripped := guards[ap].Check(boards[ap], idle, resp); tripped {
+					resp = override
+				}
+			}
+			if cfg.verbose {
+				alts := sres.FormatCandidates(2)
+				if alts != "" {
+					alts = " | " + alts
+				}
+				fmt.Printf("  [%s G%02d T%d P%d:%s] %s (%s)%s\n",
+					replayPrefix, g, boards[ap].Turn, ap, seatBots[ap].name, chosenActionLabel(sres, pendingPrompt), sres.String(), alts)
+			}
+			if err := duel.Respond(resp); err != nil {
+				if err2 := duel.Respond(fallbackPromptResponse(pendingPrompt, lookup.Declarable)); err2 != nil {
+					break
+				}
+			}
+			res, err, steppedOut = stepDuelWithContext(gameCtx, duel)
+			if steppedOut {
+				timedOutInStep = true
+				break
+			}
+			if err != nil {
+				break
+			}
+		}
+		if cancelGame != nil {
+			cancelGame()
+		}
+
+		turns := boards[0].Turn
+		lp0 := boards[0].Players[0].LP
+		lp1 := boards[0].Players[1].LP
+		if !timedOutInStep {
+			duel.Close()
+		}
+
+		out.totalTurns += turns
+		outcome := "Draw"
+		if winner == 0 || winner == 1 {
+			if winner == 0 {
+				out.firstWins++
+			} else {
+				out.secondWins++
+			}
+			if winner == aSeat {
+				out.winsA++
+			} else {
+				out.winsB++
+			}
+			orderTag := "1st"
+			if winner == 1 {
+				orderTag = "2nd"
+			}
+			outcome = fmt.Sprintf("%s (P%d/%s)", seatBots[winner].name, winner, orderTag)
+		} else {
+			out.draws++
+		}
+
+		replayNote := ""
+		if strings.TrimSpace(cfg.replayDir) != "" && len(recorded) > 1 {
+			fname := fmt.Sprintf("%s_g%03d.yrpX", replayPrefix, g)
+			rpath := filepath.Join(cfg.replayDir, fname)
+			if werr := replay.WriteYRPXWithMeta(rpath, replay.YRPXMeta{
+				Player0:   seatBots[0].name,
+				Player1:   seatBots[1].name,
+				DuelFlags: duelCfg.Flags,
+				Seed:      gameSeed,
+				Timestamp: uint32(time.Now().Unix()),
+			}, recorded); werr == nil {
+				out.savedReplays++
+				replayNote = " | " + fname
+			}
+		}
+
+		fmt.Printf("[%s G%02d/%02d] Winner: %-26s | T%-2d | LP %d-%d | %s%s\n",
+			replayPrefix, g, cfg.games, outcome, turns, lp0, lp1, time.Since(start).Round(time.Millisecond), replayNote)
+	}
+	return out
+}
+
+func main() {
+	deckAPath := flag.String("deck-a", "./decks/starter_warrior.ydk", "Path to Bot A .ydk deck file")
+	deckBPath := flag.String("deck-b", "./decks/starter_warrior.ydk", "Path to Bot B .ydk deck file")
+	autoA := flag.String("autobuild-a", "", "Auto-build Bot A deck-type instead of -deck-a (e.g. 'Sky Striker')")
+	autoB := flag.String("autobuild-b", "", "Auto-build Bot B deck-type instead of -deck-b (e.g. 'Blue-Eyes')")
+	rosterCSV := flag.String("roster", "", "Round-robin mode: comma-separated archetype names, .ydk paths, and/or folders of .ydk files (e.g. './decks/meta_tcg')")
+	topMeta := flag.Int("top-meta", 0, "Round-robin mode: automatically select top N meta archetypes for -format from deck_types.json")
+	format := flag.String("format", "tcg", "Banlist/meta format: tcg, ocg, md, or empty")
+	games := flag.Int("games", 4, "Number of games (1v1 total, or games per pair in round-robin mode)")
+	swapFirst := flag.Bool("swap-first", true, "Alternate which bot goes first each game")
+	think := flag.Duration("think", 250*time.Millisecond, "Max ISMCTS think budget per decision")
+	maxSteps := flag.Int("max-steps", 600, "Max engine prompt steps per duel before declaring a draw")
+	gameTimeout := flag.Duration("game-timeout", 30*time.Second, "Max wall-clock duration per duel before declaring a draw (0 = unlimited)")
+	seed := flag.Uint64("seed", 1001, "Base deterministic RNG seed")
+	workers := flag.Int("workers", 0, "ocgcore worker threads per pool (0 = auto)")
+	parallel := flag.Int("parallel", 0, "Concurrent matchups in round-robin mode (0 = auto, up to 4)")
+	replayDir := flag.String("replay-dir", "./replay/arena", "Directory to save .yrpX replays (empty to disable)")
+	mineOut := flag.String("mine-out", "", "Optional output path (e.g. ./data/replay_priors.json) to auto-mine saved replays after the match")
+	mineMerge := flag.Bool("mine-merge", true, "Merge into existing -mine-out replay_priors.json when mining")
+	indexPath := flag.String("index", "./data/card_index.db", "Path to card_index.db")
+	cdbPath := flag.String("cdb", "./data/cards.cdb", "Path to cards.cdb")
+	scriptsDir := flag.String("scripts", "./third_party/scripts", "Path to CardScripts directory")
+	lflistsDir := flag.String("lflists", "./data/lflists", "Path to .lflist.conf directory")
+	deckTypesPath := flag.String("deck-types", "./data/deck_types.json", "Path to offline deck_types.json")
+	verbose := flag.Bool("verbose", false, "Print per-decision [eval] lines during each duel")
+	flag.Parse()
+
+	if *games <= 0 {
+		log.Fatalf("-games must be >= 1")
+	}
+
+	ctx := context.Background()
+	lookup, err := search.LoadCardLookup(*indexPath)
+	if err != nil {
+		log.Fatalf("LoadCardLookup(%q): %v", *indexPath, err)
+	}
+	catalog, _ := deckbuilder.LoadDeckTypeCatalog(*deckTypesPath)
+	banlists, _ := deckbuilder.LoadBanlistCatalog(*lflistsDir)
+
+	env, err := ocgcore.NewEnv(*cdbPath, *scriptsDir)
+	if err != nil {
+		log.Fatalf("ocgcore.NewEnv: %v", err)
+	}
+	defer env.Close()
+
+	numWorkers := *workers
+	if numWorkers <= 0 {
+		numWorkers = runtime.NumCPU() / 2
+		if numWorkers < 2 {
+			numWorkers = 2
+		}
+		if numWorkers > 8 {
+			numWorkers = 8
+		}
+	}
+	var pool *ocgcore.WorkerPool
+	if *think > 0 {
+		pool, err = ocgcore.NewWorkerPool(env, numWorkers)
+		if err != nil {
+			log.Fatalf("ocgcore.NewWorkerPool: %v", err)
+		}
+		defer pool.Close()
+	}
+
+	var oppProfiles map[string][]uint32
+	if catalog != nil {
+		oppProfiles = catalog.BuildOppDeckProfiles(lookup, *format)
+	}
+
+	isRoundRobin := strings.TrimSpace(*rosterCSV) != "" || *topMeta > 0
+	totalSaved := 0
+
+	if isRoundRobin {
+		bots, rerr := resolveRosterEntries(ctx, *rosterCSV, *topMeta, *format, lookup, catalog, banlists, pool, *think, *seed)
+		if rerr != nil {
+			log.Fatalf("%v", rerr)
+		}
+		pairs := len(bots) * (len(bots) - 1) / 2
+		totalGames := pairs * (*games)
+		fmt.Printf("EDOPBot Round-Robin Arena: %d decks | %d matchups x %d games = %d total games (think=%s, workers=%d)\n",
+			len(bots), pairs, *games, totalGames, *think, numWorkers)
+		if lookup.ReplayPriors != nil {
+			fmt.Printf("  Loaded replay priors: %d replays (%d choke points, %d openers)\n",
+				lookup.ReplayPriors.ReplaysCount, len(lookup.ReplayPriors.ChokePoints), len(lookup.ReplayPriors.Openers))
+		}
+
+		standings := make([]arenaStats, len(bots))
+		for i, b := range bots {
+			standings[i].name = b.name
+		}
+		par := *parallel
+		if par <= 0 {
+			par = runtime.NumCPU() / 2
+			if par < 1 {
+				par = 1
+			}
+			if par > 4 {
+				par = 4
+			}
+		}
+		if par > pairs {
+			par = pairs
+		}
+		fmt.Printf("  Running %d matchups with parallel=%d (game-timeout=%s)\n", pairs, par, *gameTimeout)
+
+		type rrJob struct {
+			matchNum int
+			i, j     int
+		}
+		jobs := make(chan rrJob, pairs)
+		mn := 0
+		for i := 0; i < len(bots); i++ {
+			for j := i + 1; j < len(bots); j++ {
+				mn++
+				jobs <- rrJob{matchNum: mn, i: i, j: j}
+			}
+		}
+		close(jobs)
+
+		firstWins, secondWins, totalTurns, totalDraws := 0, 0, 0, 0
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for w := 0; w < par; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for job := range jobs {
+					botA := arenaBot{
+						name:   bots[job.i].name,
+						deck:   bots[job.i].deck,
+						engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: *think}),
+					}
+					botB := arenaBot{
+						name:   bots[job.j].name,
+						deck:   bots[job.j].deck,
+						engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: *think}),
+					}
+					mres := playMatch(ctx, env, lookup, oppProfiles, botA, botB, matchConfig{
+						games:       *games,
+						swapFirst:   *swapFirst,
+						maxSteps:    *maxSteps,
+						gameTimeout: *gameTimeout,
+						baseSeed:    *seed + uint64(job.matchNum)*100003,
+						replayDir:   *replayDir,
+						verbose:     *verbose,
+					}, fmt.Sprintf("rr_m%02d", job.matchNum))
+
+					mu.Lock()
+					standings[job.i].wins += mres.winsA
+					standings[job.i].losses += mres.winsB
+					standings[job.i].draws += mres.draws
+					standings[job.i].games += *games
+					standings[job.i].totalTurns += mres.totalTurns
+
+					standings[job.j].wins += mres.winsB
+					standings[job.j].losses += mres.winsA
+					standings[job.j].draws += mres.draws
+					standings[job.j].games += *games
+					standings[job.j].totalTurns += mres.totalTurns
+
+					firstWins += mres.firstWins
+					secondWins += mres.secondWins
+					totalTurns += mres.totalTurns
+					totalDraws += mres.draws
+					totalSaved += mres.savedReplays
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+
+		sort.SliceStable(standings, func(i, j int) bool {
+			wi := pct(standings[i].wins, standings[i].games)
+			wj := pct(standings[j].wins, standings[j].games)
+			if wi != wj {
+				return wi > wj
+			}
+			if standings[i].wins != standings[j].wins {
+				return standings[i].wins > standings[j].wins
+			}
+			return standings[i].name < standings[j].name
+		})
+
+		fmt.Printf("\nRound-Robin Standings (%d games, avg %.1f turns):\n", totalGames, float64(totalTurns)/float64(totalGames))
+		for rank, st := range standings {
+			avgT := 0.0
+			if st.games > 0 {
+				avgT = float64(st.totalTurns) / float64(st.games)
+			}
+			fmt.Printf("  #%d  %-24s  %2dW-%2dL-%2dD  (%5.1f%%)  avg %.1fT\n",
+				rank+1, st.name, st.wins, st.losses, st.draws, pct(st.wins, st.games), avgT)
+		}
+		if totalDraws > 0 {
+			fmt.Printf("  Draws / step-limit       : %d\n", totalDraws)
+		}
+		if decisive := firstWins + secondWins; decisive > 0 {
+			fmt.Printf("  Going 1st vs Going 2nd   : %d (%.1f%%) vs %d (%.1f%%)\n",
+				firstWins, pct(firstWins, decisive), secondWins, pct(secondWins, decisive))
+		}
+		if totalSaved > 0 {
+			fmt.Printf("  Saved .yrpX replays      : %d in %s\n", totalSaved, *replayDir)
+		}
+	} else {
+		nameA, deckA, err := loadOrBuildDeck(ctx, "Bot A", *deckAPath, *autoA, *format, lookup, catalog, banlists, *seed)
+		if err != nil {
+			log.Fatalf("%v", err)
+		}
+		nameB, deckB, err := loadOrBuildDeck(ctx, "Bot B", *deckBPath, *autoB, *format, lookup, catalog, banlists, *seed+997)
+		if err != nil {
+			log.Fatalf("%v", err)
+		}
+		if nameA == nameB {
+			nameA += " (A)"
+			nameB += " (B)"
+		}
+		botA := arenaBot{
+			name:   nameA,
+			deck:   deckA,
+			engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: *think}),
+		}
+		botB := arenaBot{
+			name:   nameB,
+			deck:   deckB,
+			engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: *think}),
+		}
+
+		fmt.Printf("EDOPBot Headless Arena: %s vs %s (%d games, think=%s, workers=%d)\n",
+			botA.name, botB.name, *games, *think, numWorkers)
+		if lookup.ReplayPriors != nil {
+			fmt.Printf("  Loaded replay priors: %d replays (%d choke points, %d openers)\n",
+				lookup.ReplayPriors.ReplaysCount, len(lookup.ReplayPriors.ChokePoints), len(lookup.ReplayPriors.Openers))
+		}
+
+		mres := playMatch(ctx, env, lookup, oppProfiles, botA, botB, matchConfig{
+			games:     *games,
+			swapFirst: *swapFirst,
+			maxSteps:    *maxSteps,
+			gameTimeout: *gameTimeout,
+			baseSeed:  *seed,
+			replayDir: *replayDir,
+			verbose:   *verbose,
+		}, "arena")
+		totalSaved = mres.savedReplays
+
+		decisive := mres.winsA + mres.winsB
+		fmt.Printf("\nArena Summary (%d games, avg %.1f turns):\n", *games, float64(mres.totalTurns)/float64(*games))
+		fmt.Printf("  %-24s : %d wins (%.1f%%)\n", botA.name, mres.winsA, pct(mres.winsA, *games))
+		fmt.Printf("  %-24s : %d wins (%.1f%%)\n", botB.name, mres.winsB, pct(mres.winsB, *games))
+		if mres.draws > 0 {
+			fmt.Printf("  Draws / step-limit       : %d\n", mres.draws)
+		}
+		if decisive > 0 {
+			fmt.Printf("  Going 1st vs Going 2nd   : %d (%.1f%%) vs %d (%.1f%%)\n",
+				mres.firstWins, pct(mres.firstWins, decisive), mres.secondWins, pct(mres.secondWins, decisive))
+		}
+		if totalSaved > 0 {
+			fmt.Printf("  Saved .yrpX replays      : %d in %s\n", totalSaved, *replayDir)
+		}
+	}
+
+	if strings.TrimSpace(*mineOut) != "" && strings.TrimSpace(*replayDir) != "" && totalSaved > 0 {
+		var base *search.ReplayPriors
+		if *mineMerge {
+			base = search.LoadReplayPriorsIfExists(*mineOut)
+		}
+		priors, sum, merr := replay.MineDirectory(*replayDir, base, 2)
+		if merr != nil {
+			fmt.Fprintf(os.Stderr, "Auto-mine warning: %v\n", merr)
+			return
+		}
+		if serr := replay.SaveReplayPriors(*mineOut, priors); serr != nil {
+			fmt.Fprintf(os.Stderr, "SaveReplayPriors warning: %v\n", serr)
+			return
+		}
+		fmt.Printf("  Auto-mined replay priors : %s (%d replays, %d choke points, %d openers)\n",
+			*mineOut, priors.ReplaysCount, sum.ChokePoints, sum.Openers)
+	}
+}
+
+func pct(n, total int) float64 {
+	if total <= 0 {
+		return 0
+	}
+	return float64(n) * 100.0 / float64(total)
+}
+
+func chosenActionLabel(sres search.SearchResult, p protocol.Prompt) string {
+	for _, c := range sres.Candidates {
+		if c.Chosen && c.Key != "" {
+			return c.Key
+		}
+	}
+	if p != nil {
+		return fmt.Sprintf("msg=%d", p.MsgType())
+	}
+	return "action"
+}
+
+func fallbackPromptResponse(p protocol.Prompt, declarable []protocol.DeclarableCard) []byte {
+	cands, err := protocol.LegalResponses(p, declarable)
+	if err == nil && len(cands) > 0 && len(cands[0]) > 0 {
+		return cands[0]
+	}
+	b := make([]byte, 4)
+	binary.LittleEndian.PutUint32(b, 0)
+	return b
+}

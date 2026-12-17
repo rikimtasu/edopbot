@@ -31,6 +31,16 @@ func main() {
 	format := flag.String("format", "tcg", "Banlist format: tcg, ocg, md (Master Duel), or none")
 	autoBuild := flag.String("autobuild", "", "Auto-build a banlist-legal deck for the given archetype or 'A + B' combo")
 	autoBuildFromDeck := flag.Bool("autobuild-from-deck", false, "Auto-build a full legal deck around the manually added seed cards in -deck")
+	batchDecks := flag.String("batch", "", "Batch auto-build comma-separated archetypes/hybrids (e.g. 'Sky Striker,Blue-Eyes,Maliss')")
+	batchTop := flag.Int("batch-top", 0, "Batch auto-build the top N meta archetypes for -format from deck_types.json")
+	batchOut := flag.String("batch-out", "./decks/batch", "Output directory for batch-built .ydk files and batch_manifest.json")
+	batchWorkers := flag.Int("batch-workers", 0, "Parallel workers for batch deck building (0 = auto)")
+	batchSkipExisting := flag.Bool("batch-skip-existing", false, "Skip archetypes whose .ydk already exists in -batch-out")
+	brewMode := flag.Bool("brew", false, "Discover novel off-meta hybrid decks (or build around -brew-seed-card) via CardInteractionGraph")
+	brewSeedCard := flag.String("brew-seed-card", "", "Optional card name or ID for -brew build-around-one-card mode")
+	brewCount := flag.Int("brew-count", 5, "Number of off-meta decks to brew in -brew mode")
+	brewOut := flag.String("brew-out", "./decks/brewed", "Output directory for brewed .ydk files and brew_manifest.json")
+	brewExcludeMeta := flag.Bool("brew-exclude-meta", true, "Exclude top catalog meta archetypes in -brew novel hybrid mode")
 	listDeckTypes := flag.Bool("list-deck-types", false, "List offline Yu-Gi-Oh Meta deck-types for the selected -format and exit")
 	updateMeta := flag.Bool("update-meta", false, "Download latest TCG/OCG/Master Duel banlists, meta deck-types, and offline Japanese DB into ./data")
 	guiMode := flag.Bool("gui", false, "Launch native desktop GUI window (powered by github.com/egoist/mygo)")
@@ -65,7 +75,13 @@ func main() {
 		fmt.Printf("  MD Banlist  : %s (%dF / %dL / %dS, %d released cards)\n",
 			res.MDBanlist, res.MDForbidden, res.MDLimited, res.MDSemiLimited, res.MDReleased)
 		fmt.Printf("  Deck-Types  : %d unified TCG/OCG/MD archetypes\n", res.DeckTypesCount)
-		if !*listDeckTypes && !*guiMode && *serveAddr == "" && strings.TrimSpace(*autoBuild) == "" && !*autoBuildFromDeck && !*optimize {
+	if res.YGOPRODeckTCGDecks > 0 || res.YGOPRODeckOCGDecks > 0 {
+		fmt.Printf("  YGOPRODeck  : %d TCG + %d OCG tournament decks merged\n", res.YGOPRODeckTCGDecks, res.YGOPRODeckOCGDecks)
+	}
+	if res.MyCardCards > 0 || res.MyCardArchetypes > 0 {
+		fmt.Printf("  MyCard OCG  : %d ranked card stats, %d archetypes\n", res.MyCardCards, res.MyCardArchetypes)
+	}
+		if !*listDeckTypes && !*guiMode && *serveAddr == "" && strings.TrimSpace(*autoBuild) == "" && !*autoBuildFromDeck && strings.TrimSpace(*batchDecks) == "" && *batchTop <= 0 && !*brewMode && strings.TrimSpace(*brewSeedCard) == "" && !*optimize {
 			return
 		}
 	}
@@ -168,10 +184,107 @@ func main() {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	timeout := 2 * time.Minute
+	if strings.TrimSpace(*batchDecks) != "" || *batchTop > 0 || *brewMode || strings.TrimSpace(*brewSeedCard) != "" {
+		timeout = 15 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	bl := banlists.Get(*format)
+
+	if *brewMode || strings.TrimSpace(*brewSeedCard) != "" {
+		fmt.Printf("Brewing off-meta decks (format=%s, seed=%q, count=%d, out=%s, sim-hands=%d, optimize=%v)...\n",
+			*format, *brewSeedCard, *brewCount, *brewOut, *simHands, *optimize)
+		bres, berr := deckbuilder.BrewDecks(ctx, lookup, catalog, banlists, pool, deckbuilder.BrewConfig{
+			SeedCard:        *brewSeedCard,
+			Count:           *brewCount,
+			Format:          *format,
+			OutDir:          *brewOut,
+			TargetMainSize:  *targetSize,
+			TargetSideSize:  *sideSize,
+			ExcludeMeta:     *brewExcludeMeta,
+			Optimize:        *optimize,
+			Generations:     *gens,
+			SimHands:        *simHands,
+			OppHandTrapRate: *oppHTRate,
+			Seed:            *seed,
+		})
+		if berr != nil {
+			log.Fatalf("BrewDecks: %v", berr)
+		}
+		fmt.Printf("\nBrewed %d deck(s) (%s) into %s in %s:\n", len(bres.Decks), bres.Mode, bres.OutDir, bres.Elapsed)
+		for i, d := range bres.Decks {
+			simNote := ""
+			if d.Turn1Playable > 0 || d.Turn1Score > 0 {
+				simNote = fmt.Sprintf(" | T1 %.0f%% (score %.1f, %.1f disrupt)", d.Turn1Playable, d.Turn1Score, d.Turn1Disrupts)
+			}
+			fmt.Printf("  #%d  %-34s | %2d/%2d/%2d | Fit %5.1f | Starter %5.1f%% | Brick %4.1f%%%s\n",
+				i+1, d.Name, d.MainCount, d.ExtraCount, d.SideCount, d.Fitness, d.StarterPct, d.BrickPct, simNote)
+			if len(d.BridgeReasons) > 0 {
+				fmt.Printf("      Bridges : %s\n", strings.Join(d.BridgeReasons, " | "))
+			}
+			if len(d.SurgerySwaps) > 0 {
+				fmt.Printf("      Surgery : %s\n", strings.Join(d.SurgerySwaps, " ; "))
+			}
+			if d.OutPath != "" {
+				fmt.Printf("      Saved   : %s\n", d.OutPath)
+			}
+		}
+		return
+	}
+
+	if strings.TrimSpace(*batchDecks) != "" || *batchTop > 0 {
+		var specs []string
+		if strings.TrimSpace(*batchDecks) != "" {
+			for _, part := range strings.Split(*batchDecks, ",") {
+				if s := strings.TrimSpace(part); s != "" {
+					specs = append(specs, s)
+				}
+			}
+		}
+		fmt.Printf("Batch-building decks (format=%s, out=%s, optimize=%v, sim-hands=%d)...\n",
+			*format, *batchOut, *optimize, *simHands)
+		bres, berr := deckbuilder.BatchBuildDecks(ctx, lookup, catalog, banlists, pool, deckbuilder.BatchBuildConfig{
+			DeckTypes:       specs,
+			TopMeta:         *batchTop,
+			Format:          *format,
+			Banlist:         bl,
+			OutDir:          *batchOut,
+			TargetMainSize:  *targetSize,
+			TargetSideSize:  *sideSize,
+			Optimize:        *optimize,
+			Generations:     *gens,
+			SimHands:        *simHands,
+			OppHandTrapRate: *oppHTRate,
+			Seed:            *seed,
+			Concurrency:     *batchWorkers,
+			SkipExisting:    *batchSkipExisting,
+			OnProgress: func(done, total int, it deckbuilder.BatchBuildItem) {
+				switch {
+				case it.Error != "":
+					fmt.Printf("  [%02d/%02d] FAIL  %-26s | %s\n", done, total, it.Query, it.Error)
+				case it.Skipped:
+					fmt.Printf("  [%02d/%02d] SKIP  %-26s | %s\n", done, total, it.Query, filepath.Base(it.OutPath))
+				default:
+					simNote := ""
+					if it.SimPlayablePct > 0 || it.SimBoardScore > 0 {
+						simNote = fmt.Sprintf(" | Sim %.0f%% (%.1f)", it.SimPlayablePct, it.SimBoardScore)
+					}
+					fmt.Printf("  [%02d/%02d] OK    %-26s | %2d/%2d/%2d | Starter %5.1f%% | Brick %4.1f%% | HT %5.1f%%%s | %s\n",
+						done, total, it.DeckTypeName, it.MainCount, it.ExtraCount, it.SideCount,
+						it.StarterPct, it.BrickPct, it.HandTrapPct, simNote, it.Elapsed)
+				}
+			},
+		})
+		if berr != nil {
+			log.Fatalf("BatchBuildDecks: %v", berr)
+		}
+		fmt.Printf("\nBatch Build Summary (%s | %s in %s): %d built, %d skipped, %d failed\n",
+			bres.BanlistName, bres.OutDir, bres.Elapsed, bres.Succeeded, bres.Skipped, bres.Failed)
+		fmt.Printf("  Manifest: %s\n", filepath.Join(bres.OutDir, "batch_manifest.json"))
+		return
+	}
 
 	if *autoBuildFromDeck {
 		seedDeck, err := deckbuilder.LoadYDK(*deckPath)

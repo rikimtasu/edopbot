@@ -66,10 +66,27 @@ func EvaluateDeckFitness(rep DeckReport) float64 {
 	score += g2.AtLeast1Starter * 12.0
 	score += rep.SynergyDensity * 15.0
 
-	// Penalize bricks, HOPT duplicate hands, extra Garnet copies, and bloated decks (>40 cards)
-	score -= g1.BrickHand * 45.0
-	score -= g1.AtLeast2HandTraps * 6.0 // slight penalty for flooding too many handtraps at expense of engine
-	score -= g1.DuplicateHOPTRate * 10.0
+	// Penalize bricks, HOPT duplicate hands, excessive hand-trap flooding (>55% P(2+ HT)),
+	// Normal Summon clogs (>10 NS monsters), unsummonable Extra Deck slots, extra Garnet copies,
+	// and bloated decks (>40 cards).
+	score -= g1.BrickHand * 48.0
+	if g1.AtLeast2HandTraps > 0.55 {
+		// Allow modern 12-15 hand-trap competitive builds; penalize only over-flooding engine slots.
+		score -= (g1.AtLeast2HandTraps - 0.55) * 14.0
+	}
+	score -= g1.DuplicateHOPTRate * 11.5
+	if rep.NormalSummonCount > 10 {
+		score -= math.Min(12.0, float64(rep.NormalSummonCount-10)*1.1)
+	}
+	unsummonable := 0
+	for _, ex := range rep.ExtraAudit.Entries {
+		if !ex.Summonable {
+			unsummonable++
+		}
+	}
+	if unsummonable > 0 {
+		score -= math.Min(10.0, float64(unsummonable)*2.0)
+	}
 	for _, g := range rep.Garnets {
 		if g.Copies > 1 {
 			score -= float64(g.Copies-1) * 4.5

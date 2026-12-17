@@ -3,6 +3,7 @@ package search
 import (
 	"encoding/binary"
 	"math"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -62,10 +63,11 @@ func CardProtections(cd *carddb.CardRecord) ProtectionMask {
 
 // CardLookup provides lock-free in-memory lookup of card metadata, RoleMask/Scores, and synergy weights.
 type CardLookup struct {
-	Cards       map[uint32]*carddb.CardRecord
-	SynergyAdj  map[uint32]map[uint32]float64
-	Protections map[uint32]ProtectionMask
-	Declarable  []protocol.DeclarableCard
+	Cards        map[uint32]*carddb.CardRecord
+	SynergyAdj   map[uint32]map[uint32]float64
+	Protections  map[uint32]ProtectionMask
+	Declarable   []protocol.DeclarableCard
+	ReplayPriors *ReplayPriors
 }
 
 func (l *CardLookup) Protection(code uint32) ProtectionMask {
@@ -108,11 +110,13 @@ func LoadCardLookup(indexDBPath string) (*CardLookup, error) {
 			prots[code] = m
 		}
 	}
+	priorsPath := filepath.Join(filepath.Dir(indexDBPath), "replay_priors.json")
 	return &CardLookup{
-		Cards:       cards,
-		SynergyAdj:  adj,
-		Protections: prots,
-		Declarable:  decl,
+		Cards:        cards,
+		SynergyAdj:   adj,
+		Protections:  prots,
+		Declarable:   decl,
+		ReplayPriors: LoadReplayPriorsIfExists(priorsPath),
 	}, nil
 }
 
@@ -489,6 +493,13 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 						sc -= 1.5
 					}
 				}
+				if lookup != nil && lookup.ReplayPriors != nil {
+					turn := 1
+					if st != nil && st.Turn > 0 {
+						turn = st.Turn
+					}
+					sc += lookup.ReplayPriors.OpenerPriorBonus(pr.Summonable[idx].Code, turn)
+				}
 				return sc
 			}
 		case 1: // Special Summon (Extra Deck / inherent SS)
@@ -501,6 +512,13 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 						sc += 6.0
 					}
 					sc -= selfHarmActivationPenalty(cd, st, me, lookup)
+				}
+				if lookup != nil && lookup.ReplayPriors != nil {
+					turn := 1
+					if st != nil && st.Turn > 0 {
+						turn = st.Turn
+					}
+					sc += lookup.ReplayPriors.OpenerPriorBonus(pr.SpSummonable[idx].Code, turn)
 				}
 				return sc
 			}
@@ -541,6 +559,13 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			if idx < len(pr.Activatables) {
 				cd := lookup.Get(pr.Activatables[idx].Code)
 				sc := 6.5
+				if lookup != nil && lookup.ReplayPriors != nil {
+					turn := 1
+					if st != nil && st.Turn > 0 {
+						turn = st.Turn
+					}
+					sc += lookup.ReplayPriors.OpenerPriorBonus(pr.Activatables[idx].Code, turn)
+				}
 				if cd != nil {
 					sc += cd.Scores[carddb.IdxDrawPower]*5.0 +
 						cd.Scores[carddb.IdxStarter]*4.8 +
@@ -704,6 +729,9 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				if topIsOpponent {
 					topCard := lookup.Get(topLink.Code)
 					threat := chokePointThreat(topCard, st)
+					if lookup != nil && lookup.ReplayPriors != nil {
+						threat = math.Max(0, math.Min(2.8, threat+lookup.ReplayPriors.ChokePointThreatBonus(topLink.Code)))
+					}
 					isLimitedNegate := cd.RoleMask.Has(carddb.RoleHandTrap) || cd.RoleMask.Has(carddb.RoleOmniNegate) ||
 						cd.Scores[carddb.IdxHandTrap] >= 0.5 || cd.Scores[carddb.IdxOmniNegate] >= 0.5
 					if isLimitedNegate && threat < 0.35 {

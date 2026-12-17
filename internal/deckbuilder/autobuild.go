@@ -440,7 +440,7 @@ func AutoBuildDeck(
 		)
 	} else if dt != nil {
 		deckTypeName = dt.Name
-		deck, adjustments = buildFromCatalogEntry(dt, bl, lookup, targetMain, cfg.TargetExtraSize, cfg.TargetSideSize)
+		deck, adjustments = buildFromCatalogEntry(dt, catalog, bl, lookup, targetMain, cfg.TargetExtraSize, cfg.TargetSideSize)
 	} else {
 		sourceMode = "dynamic_archetype"
 		if deckTypeName == "" {
@@ -512,8 +512,74 @@ func AutoBuildDeck(
 	}, nil
 }
 
+// catalogMainStaples prepends live format-appropriate YGOPRODeck/MyCard meta staples
+// ahead of the static fallback list (deduplicated).
+func catalogMainStaples(catalog *DeckTypeCatalog, bl *Banlist) []uint32 {
+	base := formatMainStaples(bl)
+	if catalog == nil || catalog.MetaStaples == nil {
+		return base
+	}
+	fmtName := FormatTCG
+	if bl != nil && bl.Format != "" {
+		fmtName = bl.Format
+	}
+	dyn := catalog.MetaStaplePool(fmtName)
+	if len(dyn) == 0 {
+		return base
+	}
+	seen := make(map[uint32]bool, len(dyn)+len(base))
+	out := make([]uint32, 0, len(dyn)+len(base))
+	for _, cw := range dyn {
+		if cw.Code != 0 && !seen[cw.Code] {
+			seen[cw.Code] = true
+			out = append(out, cw.Code)
+		}
+	}
+	for _, code := range base {
+		if code != 0 && !seen[code] {
+			seen[code] = true
+			out = append(out, code)
+		}
+	}
+	return out
+}
+
+// catalogSideStaples prepends live format-appropriate YGOPRODeck/MyCard side staples
+// ahead of the static fallback list (deduplicated).
+func catalogSideStaples(catalog *DeckTypeCatalog, bl *Banlist) []uint32 {
+	base := formatSideStaples(bl)
+	if catalog == nil || catalog.MetaStaples == nil {
+		return base
+	}
+	var dyn []CardWeight
+	if bl != nil && bl.Format == FormatOCG {
+		dyn = catalog.MetaStaples.OCGSide
+	} else {
+		dyn = catalog.MetaStaples.TCGSide
+	}
+	if len(dyn) == 0 {
+		return base
+	}
+	seen := make(map[uint32]bool, len(dyn)+len(base))
+	out := make([]uint32, 0, len(dyn)+len(base))
+	for _, cw := range dyn {
+		if cw.Code != 0 && !seen[cw.Code] {
+			seen[cw.Code] = true
+			out = append(out, cw.Code)
+		}
+	}
+	for _, code := range base {
+		if code != 0 && !seen[code] {
+			seen[code] = true
+			out = append(out, code)
+		}
+	}
+	return out
+}
+
 func buildFromCatalogEntry(
 	dt *DeckTypeEntry,
+	catalog *DeckTypeCatalog,
 	bl *Banlist,
 	lookup *search.CardLookup,
 	targetMain, targetExtra, targetSide int,
@@ -650,7 +716,7 @@ func buildFromCatalogEntry(
 			plannedExtra = append(plannedExtra, cw.Code)
 		}
 		compatDeck := &Deck{Main: deck.Main, Extra: plannedExtra, Side: deck.Side}
-		for _, code := range FilterCompatibleStaples(formatMainStaples(bl), compatDeck, lookup) {
+		for _, code := range FilterCompatibleStaples(catalogMainStaples(catalog, bl), compatDeck, lookup) {
 			if len(deck.Main) >= targetMain {
 				break
 			}
@@ -707,7 +773,7 @@ func buildFromCatalogEntry(
 			}
 			addCard(&deck.Side, targetSide, cw.Code, cw.Copies, false)
 		}
-		for _, code := range formatSideStaples(bl) {
+		for _, code := range catalogSideStaples(catalog, bl) {
 			if len(deck.Side) >= targetSide {
 				break
 			}

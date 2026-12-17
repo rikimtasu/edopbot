@@ -1457,6 +1457,67 @@
       <span id="legalityBadge" class="badge">Loading...</span>
       <span id="status"></span>
     </div>
+
+    <details id="batchBuilder" style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px">
+      <summary style="cursor:pointer;font-size:13px;font-weight:700;color:var(--text);user-select:none">Batch Deck Builder (Top-N Meta or Custom List → .ydk)</summary>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin-top:8px">
+        <label style="font-size:12px;color:var(--muted)">Mode
+          <select id="batchMode" onchange="toggleBatchMode()" style="display:block;margin-top:3px">
+            <option value="top">Top N Meta</option>
+            <option value="list">Custom List</option>
+          </select>
+        </label>
+        <label id="batchTopWrap" style="font-size:12px;color:var(--muted)">Top N
+          <input id="batchTopN" type="number" min="2" max="40" value="8" style="display:block;width:72px;margin-top:3px">
+        </label>
+        <label id="batchListWrap" class="hidden" style="font-size:12px;color:var(--muted);flex:1;min-width:220px">Archetypes / Hybrids (comma-separated)
+          <input id="batchCustomList" type="text" placeholder="Sky Striker, Blue-Eyes, Elfnote, Maliss" style="display:block;width:100%;margin-top:3px">
+        </label>
+        <label style="font-size:12px;color:var(--muted);min-width:160px">Output Folder
+          <input id="batchOutDir" type="text" value="./decks/batch" style="display:block;width:100%;margin-top:3px">
+        </label>
+        <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px;padding-bottom:6px">
+          <input id="batchOptimize" type="checkbox" checked> GA Optimize
+        </label>
+        <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px;padding-bottom:6px">
+          <input id="batchSkipExisting" type="checkbox"> Skip existing
+        </label>
+        <button id="btnBatchBuild" class="primary2" onclick="runBatchBuild()">Run Batch Build</button>
+      </div>
+      <div id="batchResults" style="margin-top:8px;font-size:12px"></div>
+    </details>
+
+    <details id="offMetaBrewer" style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px">
+      <summary style="cursor:pointer;font-size:13px;font-weight:700;color:var(--text);user-select:none">Off-Meta &amp; Seed-Card Brewer (Card Graph + Turn-1 Surgery → .ydk)</summary>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin-top:8px">
+        <label style="font-size:12px;color:var(--muted)">Mode
+          <select id="brewMode" onchange="toggleBrewMode()" style="display:block;margin-top:3px">
+            <option value="hybrid">Novel Off-Meta Hybrids</option>
+            <option value="seed">Build Around Card</option>
+          </select>
+        </label>
+        <label id="brewSeedWrap" class="hidden" style="font-size:12px;color:var(--muted);flex:1;min-width:200px">Seed Card (name or ID)
+          <input id="brewSeedCard" type="text" placeholder="King of the Feral Imps" style="display:block;width:100%;margin-top:3px">
+        </label>
+        <label style="font-size:12px;color:var(--muted)">Decks
+          <input id="brewCount" type="number" min="1" max="15" value="5" style="display:block;width:64px;margin-top:3px">
+        </label>
+        <label style="font-size:12px;color:var(--muted)">T1 Sim Hands
+          <input id="brewSimHands" type="number" min="0" max="48" value="24" style="display:block;width:78px;margin-top:3px">
+        </label>
+        <label style="font-size:12px;color:var(--muted);min-width:150px">Output Folder
+          <input id="brewOutDir" type="text" value="./decks/brewed" style="display:block;width:100%;margin-top:3px">
+        </label>
+        <label id="brewExcludeWrap" style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px;padding-bottom:6px">
+          <input id="brewExcludeMeta" type="checkbox" checked> Exclude Top Meta
+        </label>
+        <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px;padding-bottom:6px">
+          <input id="brewOptimize" type="checkbox" checked> GA Optimize
+        </label>
+        <button id="btnBrew" class="primary2" onclick="runBrew()">Brew Decks</button>
+      </div>
+      <div id="brewResults" style="margin-top:8px;font-size:12px"></div>
+    </details>
   </section>
 
   <section id="freeformBuilder" class="card" style="padding:12px 16px">
@@ -2333,7 +2394,7 @@ async function loadDefault() {
 }
 
 function setBusy(busy, msg) {
-  ['btnAnalyze', 'btnOpt', 'btnAutoBuild', 'btnRandomizeDeck', 'btnFreeformBuild', 'btnSmartSuggest', 'btnAutoBuildSeed', 'btnRepair', 'btnUpdateMeta', 'btnOpenYDK', 'btnSaveYDK'].forEach(id => {
+  ['btnAnalyze', 'btnOpt', 'btnAutoBuild', 'btnBatchBuild', 'btnBrew', 'btnRandomizeDeck', 'btnFreeformBuild', 'btnSmartSuggest', 'btnAutoBuildSeed', 'btnRepair', 'btnUpdateMeta', 'btnOpenYDK', 'btnSaveYDK'].forEach(id => {
     if ($(id)) $(id).disabled = busy;
   });
   $('status').textContent = msg || '';
@@ -3526,6 +3587,194 @@ async function runAutoBuild() {
   } catch (e) {
     setBusy(false, 'Error: ' + e.message);
   }
+}
+
+function toggleBatchMode() {
+  const isList = $('batchMode').value === 'list';
+  $('batchTopWrap').classList.toggle('hidden', isList);
+  $('batchListWrap').classList.toggle('hidden', !isList);
+}
+
+async function runBatchBuild() {
+  const fmt = $('format').value;
+  const mode = $('batchMode').value;
+  const payload = {
+    format: fmt,
+    out_dir: ($('batchOutDir').value || './decks/batch').trim(),
+    target_main_size: parseInt($('targetSize').value || '40', 10),
+    target_side_size: fmt === 'md' ? 0 : 15,
+    optimize: $('batchOptimize').checked,
+    generations: parseInt($('gens').value || '35', 10),
+    sim_hands: 0,
+    seed: parseInt($('seed').value || '42', 10),
+    skip_existing: $('batchSkipExisting').checked
+  };
+  if (mode === 'list') {
+    payload.deck_types = ($('batchCustomList').value || '').split(',').map(s => s.trim()).filter(Boolean);
+    if (!payload.deck_types.length) {
+      setBusy(false, 'Enter at least one archetype name in the Batch Custom List.');
+      return;
+    }
+  } else {
+    payload.top_meta = Math.max(2, Math.min(40, parseInt($('batchTopN').value || '8', 10)));
+  }
+
+  const label = mode === 'list' ? `${payload.deck_types.length} decks` : `top ${payload.top_meta} ${fmt.toUpperCase()} decks`;
+  setBusy(true, `Batch-building ${label} into ${payload.out_dir}...`);
+  try {
+    const res = await fetch('/api/batch-build', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    renderBatchResults(data);
+    setBusy(false, `Batch built ${data.succeeded}/${data.total} decks (${data.skipped} skipped, ${data.failed} failed) in ${data.elapsed}.`);
+  } catch (e) {
+    setBusy(false, 'Batch build error: ' + e.message);
+  }
+}
+
+function renderBatchResults(data) {
+  const box = $('batchResults');
+  if (!box) return;
+  const items = data.items || [];
+  if (!items.length) {
+    box.innerHTML = '<div style="color:var(--muted)">No decks built.</div>';
+    return;
+  }
+  const rows = items.map(it => {
+    const name = escHtml(it.deck_type_name || it.query);
+    if (it.error) {
+      return `<tr><td>${name}</td><td colspan="4" style="color:var(--danger)">${escHtml(it.error)}</td><td></td></tr>`;
+    }
+    const counts = it.skipped ? 'skipped' : `${it.main_count}/${it.extra_count}/${it.side_count}`;
+    const starter = it.skipped ? '—' : `${it.starter_pct.toFixed(1)}%`;
+    const brick = it.skipped ? '—' : `${it.brick_pct.toFixed(1)}%`;
+    const ht = it.skipped ? '—' : `${it.handtrap_pct.toFixed(1)}%`;
+    const encPath = encodeURIComponent(it.out_path || '');
+    return `<tr>
+      <td><strong>${name}</strong></td>
+      <td>${counts}</td>
+      <td>${starter}</td>
+      <td>${brick}</td>
+      <td>${ht}</td>
+      <td><button class="secondary" style="padding:2px 8px;font-size:11px" onclick="loadBatchDeck(decodeURIComponent('${encPath}'))">Load</button></td>
+    </tr>`;
+  }).join('');
+  box.innerHTML = `<div style="margin-bottom:4px;color:var(--muted)">Saved to <code>${escHtml(data.out_dir)}</code> (${data.succeeded} built, ${data.skipped} skipped, ${data.failed} failed · ${escHtml(data.elapsed)})</div>
+    <table class="tbl" style="width:100%">
+      <thead><tr><th>Deck</th><th>M/E/S</th><th>Starter</th><th>Brick</th><th>HandTrap</th><th></th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+}
+
+async function loadBatchDeck(path) {
+  if (!path) return;
+  const fmt = $('format').value;
+  setBusy(true, `Loading ${path}...`);
+  try {
+    const res = await fetch('/api/batch-load', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ path, format: fmt })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    if (data.jp_names) Object.assign(currentJPNames, data.jp_names);
+    $('ydk').value = data.ydk;
+    currentDeckName = data.deck_name || 'batch_deck';
+    renderReport(data.report, null);
+    renderBanlistStatus(data.banlist, data.validation_issues, null);
+    setBusy(false, `Loaded ${currentDeckName} from ${path}.`);
+  } catch (e) {
+    setBusy(false, 'Load error: ' + e.message);
+  }
+}
+
+function toggleBrewMode() {
+  const isSeed = $('brewMode').value === 'seed';
+  $('brewSeedWrap').classList.toggle('hidden', !isSeed);
+  $('brewExcludeWrap').classList.toggle('hidden', isSeed);
+}
+
+async function runBrew() {
+  const fmt = $('format').value;
+  const isSeed = $('brewMode').value === 'seed';
+  const seedCard = isSeed ? ($('brewSeedCard').value || '').trim() : '';
+  if (isSeed && !seedCard) {
+    setBusy(false, 'Enter a Seed Card name or ID to build around.');
+    return;
+  }
+  const payload = {
+    seed_card: seedCard,
+    count: Math.max(1, Math.min(15, parseInt($('brewCount').value || '5', 10))),
+    format: fmt,
+    out_dir: ($('brewOutDir').value || './decks/brewed').trim(),
+    target_main_size: parseInt($('targetSize').value || '40', 10),
+    target_side_size: fmt === 'md' ? 0 : 15,
+    exclude_meta: $('brewExcludeMeta').checked,
+    optimize: $('brewOptimize').checked,
+    generations: parseInt($('gens').value || '25', 10),
+    sim_hands: Math.max(0, Math.min(48, parseInt($('brewSimHands').value || '24', 10))),
+    seed: parseInt($('seed').value || '42', 10)
+  };
+  const label = isSeed ? `shells around "${seedCard}"` : `${payload.count} off-meta hybrids`;
+  setBusy(true, `Brewing ${label} (graph + Turn-1 surgery)...`);
+  try {
+    const res = await fetch('/api/brew', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    renderBrewResults(data);
+    setBusy(false, `Brewed ${(data.decks || []).length} deck(s) into ${data.out_dir} in ${data.elapsed}.`);
+  } catch (e) {
+    setBusy(false, 'Brew error: ' + e.message);
+  }
+}
+
+function renderBrewResults(data) {
+  const box = $('brewResults');
+  if (!box) return;
+  const decks = data.decks || [];
+  if (!decks.length) {
+    box.innerHTML = '<div style="color:var(--muted)">No decks brewed.</div>';
+    return;
+  }
+  const rows = decks.map(d => {
+    const name = escHtml(d.name || 'Brewed Deck');
+    const counts = `${d.main_count}/${d.extra_count}/${d.side_count}`;
+    const t1 = (d.turn1_playable_pct || d.turn1_score)
+      ? `${d.turn1_playable_pct.toFixed(0)}% (${d.turn1_score.toFixed(1)})`
+      : '—';
+    const notes = [];
+    if (d.bridge_reasons && d.bridge_reasons.length) {
+      notes.push(`Bridges: ${d.bridge_reasons.join(' · ')}`);
+    }
+    if (d.surgery_swaps && d.surgery_swaps.length) {
+      notes.push(`Surgery: ${d.surgery_swaps.join(' ; ')}`);
+    }
+    const noteHtml = notes.length ? `<div style="font-size:11px;color:var(--muted);margin-top:2px">${escHtml(notes.join(' | '))}</div>` : '';
+    const encPath = encodeURIComponent(d.out_path || '');
+    return `<tr>
+      <td><strong>${name}</strong>${noteHtml}</td>
+      <td>${counts}</td>
+      <td>${d.fitness.toFixed(1)}</td>
+      <td>${d.starter_pct.toFixed(1)}%</td>
+      <td>${d.brick_pct.toFixed(1)}%</td>
+      <td>${t1}</td>
+      <td><button class="secondary" style="padding:2px 8px;font-size:11px" onclick="loadBatchDeck(decodeURIComponent('${encPath}'))">Load</button></td>
+    </tr>`;
+  }).join('');
+  box.innerHTML = `<div style="margin-bottom:4px;color:var(--muted)">Saved to <code>${escHtml(data.out_dir)}</code> (${escHtml(data.mode)} · ${escHtml(data.elapsed)})</div>
+    <table class="tbl" style="width:100%">
+      <thead><tr><th>Brewed Deck</th><th>M/E/S</th><th>Fitness</th><th>Starter</th><th>Brick</th><th>Turn-1</th><th></th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
 }
 
 function dismissRandomizerBanner() {

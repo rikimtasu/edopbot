@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"edopbot/internal/protocol"
 	"edopbot/internal/search"
 )
 
@@ -55,11 +56,32 @@ type DeckTypeSummary struct {
 	Formats    []string `json:"formats"`
 }
 
+// MetaStaples stores format-wide high-frequency non-engine/tech staples aggregated
+// from YGOPRODeck tournament top cuts and MyCard Arena OCG ranked ladder analytics.
+type MetaStaples struct {
+	TCGMain  []CardWeight `json:"tcg_main,omitempty"`
+	TCGSide  []CardWeight `json:"tcg_side,omitempty"`
+	OCGMain  []CardWeight `json:"ocg_main,omitempty"`
+	OCGExtra []CardWeight `json:"ocg_extra,omitempty"`
+	OCGSide  []CardWeight `json:"ocg_side,omitempty"`
+}
+
+// MyCardDeckStat records OCG ranked ladder volume and Going-1st / Going-2nd win rates
+// from MyCard Arena analytics.
+type MyCardDeckStat struct {
+	Name     string  `json:"name"`
+	Count    int     `json:"count"`
+	FirstWR  float64 `json:"first_wr"`
+	SecondWR float64 `json:"second_wr"`
+}
+
 // DeckTypeCatalog holds all offline deck-type entries.
 type DeckTypeCatalog struct {
-	GeneratedAt string          `json:"generated_at"`
-	Source      string          `json:"source"`
-	DeckTypes   []DeckTypeEntry `json:"deck_types"`
+	GeneratedAt      string           `json:"generated_at"`
+	Source           string           `json:"source"`
+	DeckTypes        []DeckTypeEntry  `json:"deck_types"`
+	MetaStaples      *MetaStaples     `json:"meta_staples,omitempty"`
+	MyCardArchetypes []MyCardDeckStat `json:"mycard_archetypes,omitempty"`
 
 	byID   map[string]*DeckTypeEntry
 	byName map[string]*DeckTypeEntry
@@ -207,13 +229,35 @@ func (c *DeckTypeCatalog) Summaries(format string) []DeckTypeSummary {
 	return out
 }
 
+// MetaStaplePool returns the format-appropriate Main Deck meta staple weights
+// (MyCard Arena OCG ladder or YGOPRODeck TCG tournament staples).
+func (c *DeckTypeCatalog) MetaStaplePool(format string) []CardWeight {
+	if c == nil || c.MetaStaples == nil {
+		return nil
+	}
+	switch NormalizeFormat(format) {
+	case FormatOCG:
+		if len(c.MetaStaples.OCGMain) > 0 {
+			return c.MetaStaples.OCGMain
+		}
+		return c.MetaStaples.TCGMain
+	default:
+		if len(c.MetaStaples.TCGMain) > 0 {
+			return c.MetaStaples.TCGMain
+		}
+		return c.MetaStaples.OCGMain
+	}
+}
+
 // BuildOppDeckProfiles materializes archetype -> Main Deck card-list profiles from the offline
 // catalog for live shadow-state ISMCTS opponent deck inference.
 func (c *DeckTypeCatalog) BuildOppDeckProfiles(lookup *search.CardLookup, format string) map[string][]uint32 {
 	if c == nil || len(c.DeckTypes) == 0 {
 		return nil
 	}
+	const extraMask = protocol.TypeFusion | protocol.TypeSynchro | protocol.TypeXyz | protocol.TypeLink
 	fmtNorm := NormalizeFormat(format)
+	staples := c.MetaStaplePool(fmtNorm)
 	profiles := make(map[string][]uint32, len(c.DeckTypes))
 	for i := range c.DeckTypes {
 		dt := &c.DeckTypes[i]
@@ -239,12 +283,19 @@ func (c *DeckTypeCatalog) BuildOppDeckProfiles(lookup *search.CardLookup, format
 			continue
 		}
 		cards := make([]uint32, 0, 50)
+		seen := make(map[uint32]bool, len(weights))
+		mainCount := 0
 		for _, cw := range weights {
 			if cw.Code == 0 {
 				continue
 			}
-			if lookup != nil && lookup.Get(cw.Code) == nil {
-				continue
+			isExtra := false
+			if lookup != nil {
+				cd := lookup.Get(cw.Code)
+				if cd == nil {
+					continue
+				}
+				isExtra = (cd.Type & extraMask) != 0
 			}
 			copies := cw.Copies
 			if copies <= 0 {
@@ -253,8 +304,43 @@ func (c *DeckTypeCatalog) BuildOppDeckProfiles(lookup *search.CardLookup, format
 			if copies > 3 {
 				copies = 3
 			}
+			seen[cw.Code] = true
 			for k := 0; k < copies; k++ {
 				cards = append(cards, cw.Code)
+				if !isExtra {
+					mainCount++
+				}
+			}
+		}
+		// Backfill sparse tournament profiles with format-wide non-engine staples (hand traps /
+		// board breakers from MyCard Arena OCG or YGOPRODeck TCG) so shadow-state sampling
+		// reflects realistic competitive disruption density.
+		if mainCount < 35 && len(staples) > 0 {
+			for _, st := range staples {
+				if mainCount >= 40 {
+					break
+				}
+				if st.Code == 0 || seen[st.Code] {
+					continue
+				}
+				if lookup != nil {
+					cd := lookup.Get(st.Code)
+					if cd == nil || (cd.Type&extraMask) != 0 {
+						continue
+					}
+				}
+				copies := st.Copies
+				if copies <= 0 {
+					copies = 1
+				}
+				if copies > 3 {
+					copies = 3
+				}
+				seen[st.Code] = true
+				for k := 0; k < copies && mainCount < 40; k++ {
+					cards = append(cards, st.Code)
+					mainCount++
+				}
 			}
 		}
 		if len(cards) > 0 {

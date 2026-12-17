@@ -9,3 +9,9 @@
 /pics/
 /.freebuff/
 *.exe
+*.patch
+/replay/
+/decks/batch/
+/decks/meta_tcg/
+/decks/brewed/
+/release/

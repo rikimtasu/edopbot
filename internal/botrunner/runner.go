@@ -2,12 +2,14 @@ package botrunner
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 
+	"edopbot/internal/carddb"
 	"edopbot/internal/deckbuilder"
 	"edopbot/internal/ocgcore"
 	"edopbot/internal/protocol"
@@ -45,6 +47,49 @@ func idleStateActionHash(stateHash uint64, actionKey string) uint64 {
 		h *= fnvPrime64
 	}
 	return h
+}
+
+func promptActionCardCode(prompt protocol.Prompt, response []byte) uint32 {
+	if len(response) < 4 {
+		return 0
+	}
+	value := binary.LittleEndian.Uint32(response[:4])
+	switch p := prompt.(type) {
+	case *protocol.SelectIdleCmdPrompt:
+		cmdType := value & 0xffff
+		idx := int(value >> 16)
+		switch cmdType {
+		case 0:
+			if idx < len(p.Summonable) {
+				return p.Summonable[idx].Code
+			}
+		case 1:
+			if idx < len(p.SpSummonable) {
+				return p.SpSummonable[idx].Code
+			}
+		case 5:
+			if idx < len(p.Activatables) {
+				return p.Activatables[idx].Code
+			}
+		}
+	case *protocol.SelectBattleCmdPrompt:
+		if value&0xffff == 0 {
+			idx := int(value >> 16)
+			if idx < len(p.Activatables) {
+				return p.Activatables[idx].Code
+			}
+		}
+	case *protocol.SelectChainPrompt:
+		choice := int32(value)
+		if choice >= 0 && int(choice) < len(p.Chains) {
+			return p.Chains[choice].Code
+		}
+	case *protocol.SelectEffectYNPrompt:
+		if int32(value) == 1 {
+			return p.Code
+		}
+	}
+	return 0
 }
 
 // Check records (board.StateHash(), canonicalIdleKey) for the current turn.
@@ -347,6 +392,7 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 		OnDuelStart: func() {
 			board.Reset()
 			cycleGuard.Reset()
+			engine.ResetSearchMemory()
 			if r != nil {
 				r.mu.Lock()
 				r.connected = true
@@ -360,6 +406,7 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 		},
 		OnDuelEnd: func() {
 			updateFromBoard()
+			engine.ResetSearchMemory()
 		},
 		OnChangeSide: func(lastWon bool, oppSeenCards []uint32, main, extra, side []uint32) ([]uint32, []uint32, []uint32) {
 			if cfg.Lookup == nil || len(side) == 0 {
@@ -438,6 +485,13 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 				}
 			}
 			board.RecordAction(resp)
+			if cfg.Lookup != nil {
+				if code := promptActionCardCode(prompt, resp); code != 0 {
+					if card := cfg.Lookup.Get(code); card != nil && (card.RoleMask.Has(carddb.RoleBoardBreaker) || card.Scores[carddb.IdxBoardBreaker] >= 0.5) {
+						board.SelfBoardBreakersUsed++
+					}
+				}
+			}
 			actDesc := search.CanonicalActionKey(prompt, resp)
 			if r != nil {
 				r.mu.Lock()

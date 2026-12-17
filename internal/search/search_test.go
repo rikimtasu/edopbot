@@ -271,7 +271,7 @@ func TestSelectCardCostVsBenefitInversion(t *testing.T) {
 	syn := makeSyntheticLookup()
 	realLookup := loadTestLookup(t)
 
-	// 1. HINTMSG_DISCARD from own hand: prefer GY floater > vanilla brick > Starter > Ash > Boss
+	// 1. HINTMSG_DISCARD from own hand: prefer vanilla brick > GY floater > Starter > Ash > Boss
 	st := state.NewBoardState()
 	st.LastSelectHint[0] = protocol.HintMsgDiscard
 	discardPrompt := &protocol.SelectCardPrompt{
@@ -291,7 +291,7 @@ func TestSelectCardCostVsBenefitInversion(t *testing.T) {
 	sStarter := ScorePromptAction(discardPrompt, protocol.EncodeCardListResponse([]uint32{2}), st, syn)
 	sVanilla := ScorePromptAction(discardPrompt, protocol.EncodeCardListResponse([]uint32{3}), st, syn)
 	sFloater := ScorePromptAction(discardPrompt, protocol.EncodeCardListResponse([]uint32{4}), st, syn)
-	if !(sFloater > sVanilla && sVanilla > sStarter && sStarter > sAsh && sAsh > sBoss) {
+	if !(sVanilla > sFloater && sFloater > sStarter && sStarter > sAsh && sAsh > sBoss) {
 		t.Fatalf("HINTMSG_DISCARD order wrong: floater=%.2f vanilla=%.2f starter=%.2f ash=%.2f boss=%.2f",
 			sFloater, sVanilla, sStarter, sAsh, sBoss)
 	}
@@ -378,12 +378,12 @@ func TestThreatWeightedChainNegation(t *testing.T) {
 
 	// Test both HandTrap (Ash-like) and OmniNegate (Baronne-like)
 	for _, tc := range []struct {
-		name      string
-		negCode   uint32
-		lookup    *CardLookup
-		starter   uint32
-		breaker   uint32
-		bait      uint32
+		name    string
+		negCode uint32
+		lookup  *CardLookup
+		starter uint32
+		breaker uint32
+		bait    uint32
 	}{
 		{name: "synthetic-handtrap", negCode: 3001, lookup: syn, starter: 2001, breaker: 2002, bait: 2003},
 		{name: "synthetic-omninegate", negCode: 4001, lookup: syn, starter: 2001, breaker: 2002, bait: 2003},
@@ -437,7 +437,7 @@ func TestSelectTributeSumAndUnselectCardScoring(t *testing.T) {
 	syn := makeSyntheticLookup()
 	st := state.NewBoardState()
 
-	// 1. SelectTributePrompt: opponent monster > own GY floater / Token > own vanilla > own Boss/OmniNegate
+	// 1. SelectTributePrompt: opponent monster > own vanilla > own GY floater > own Boss/OmniNegate
 	tribPrompt := &protocol.SelectTributePrompt{
 		PlayerID: 0,
 		Min:      1,
@@ -455,7 +455,7 @@ func TestSelectTributeSumAndUnselectCardScoring(t *testing.T) {
 	tOwnFloater := ScorePromptAction(tribPrompt, protocol.EncodeCardListResponse([]uint32{2}), st, syn)
 	tOppVanilla := ScorePromptAction(tribPrompt, protocol.EncodeCardListResponse([]uint32{3}), st, syn)
 	tOppBoss := ScorePromptAction(tribPrompt, protocol.EncodeCardListResponse([]uint32{4}), st, syn)
-	if !(tOppBoss > tOppVanilla && tOppVanilla > tOwnFloater && tOwnFloater > tOwnVanilla && tOwnVanilla > tOwnBoss) {
+	if !(tOppBoss > tOppVanilla && tOppVanilla > tOwnVanilla && tOwnVanilla > tOwnFloater && tOwnFloater > tOwnBoss) {
 		t.Fatalf("SelectTribute order wrong: oppBoss=%.2f oppVan=%.2f ownFloat=%.2f ownVan=%.2f ownBoss=%.2f",
 			tOppBoss, tOppVanilla, tOwnFloater, tOwnVanilla, tOwnBoss)
 	}
@@ -1367,5 +1367,252 @@ func TestFilterBlockedBattleResponses(t *testing.T) {
 		if binary.LittleEndian.Uint32(r) == binary.LittleEndian.Uint32(protocol.EncodeCmdResponse(1, 0)) {
 			t.Fatalf("blocked attacker (1362589@0) should have been filtered out")
 		}
+	}
+}
+
+func TestEffectiveThinkBudgetScaling(t *testing.T) {
+	base := 400 * time.Millisecond
+	stateNow := state.NewBoardState()
+	stateNow.Turn = 4
+	stateNow.TurnPlayer = 0
+	prompt := &protocol.SelectIdleCmdPrompt{PlayerID: 0}
+
+	if got := effectiveThinkBudget(base, stateNow, prompt, []legalEdge{{rawPrior: 1}}); got != 0 {
+		t.Fatalf("one legal edge budget = %s, want instant", got)
+	}
+
+	stateNow.Turn = 1
+	stateNow.Phase = protocol.PhaseMain1
+	stateNow.SelfActionsThisTurn = 0
+	edges := []legalEdge{{rawPrior: 4}, {rawPrior: 3}, {rawPrior: 2}, {rawPrior: 1}}
+	if got, want := effectiveThinkBudget(base, stateNow, prompt, edges), base*5/2; got != want {
+		t.Fatalf("opening budget = %s, want 2.5x base (%s)", got, want)
+	}
+	stateNow.Turn = 2
+	stateNow.TurnPlayer = 1
+	promptTurn2 := &protocol.SelectIdleCmdPrompt{PlayerID: 1}
+	if got, want := effectiveThinkBudget(base, stateNow, promptTurn2, edges), base*5/2; got != want {
+		t.Fatalf("Turn 2 opening budget = %s, want 2.5x base (%s)", got, want)
+	}
+
+	stateNow.Turn = 4
+	fiveEdges := append(append([]legalEdge(nil), edges...), legalEdge{rawPrior: 0})
+	if got := effectiveThinkBudget(base, stateNow, prompt, fiveEdges); got != base {
+		t.Fatalf("five-branch late-turn budget = %s, want normal budget %s", got, base)
+	}
+	if got, want := effectiveThinkBudget(base, stateNow, prompt, edges[:3]), base*35/100; got != want {
+		t.Fatalf("low-branching budget = %s, want 0.35x base (%s)", got, want)
+	}
+	if got, want := effectiveThinkBudget(100*time.Millisecond, stateNow, prompt, edges[:3]), 40*time.Millisecond; got != want {
+		t.Fatalf("fast budget floor = %s, want %s", got, want)
+	}
+}
+
+func TestProgressiveHistoryWarmStartAndPlanInvalidation(t *testing.T) {
+	engine := NewEngine(nil, nil, Config{})
+	engine.ensureTurnMemory(1)
+	engine.recordProgressiveHistoryForTurn(1, []string{"a", "a"}, 30)
+	engine.recordProgressiveHistoryForTurn(1, []string{"b"}, -30)
+	if engine.histStats["a"].visits != 2 || engine.histStats["b"].visits != 1 || engine.historyMean("a") <= engine.historyMean("b") {
+		t.Fatalf("unexpected progressive history: %+v", engine.histStats)
+	}
+
+	root := &mctsNode{
+		player: 0,
+		children: map[string]*mctsNode{
+			"a": {key: "a", player: 0, visits: 10, availVisits: 10},
+			"b": {key: "b", player: 0, visits: 10, availVisits: 10},
+		},
+	}
+	treeMu := &sync.Mutex{}
+	edges := []legalEdge{{key: "a", prob: 0.5}, {key: "b", prob: 0.5}}
+	_, chosen, _, ok := selectOrExpandChild(treeMu, root, 0, edges, 0, 0,
+		childSelectionContext{promptType: protocol.MsgSelectIdleCmd, stateHash: 1, historyMean: engine.historyMean})
+	if !ok || chosen.key != "a" {
+		t.Fatalf("progressive history did not favor action a: chosen=%q ok=%v", chosen.key, ok)
+	}
+
+	deep := &mctsNode{key: "next", player: 0, visits: 50, availVisits: 40, sumVal: 100,
+		children: map[string]*mctsNode{"deep": {key: "deep", player: 0, visits: 8, availVisits: 8}}}
+	chosenNode := &mctsNode{key: "first", visits: 30, children: map[string]*mctsNode{"next": deep}}
+	previousRoot := &mctsNode{children: map[string]*mctsNode{"first": chosenNode}}
+	engine.rememberChosen(previousRoot, "first", 1)
+	warmRoot := &mctsNode{children: make(map[string]*mctsNode)}
+	engine.warmStartRoot(warmRoot, []legalEdge{{key: "next", rootResp: []byte{1}}}, engine.previousContinuation(1))
+	if warm := warmRoot.children["next"]; warm == nil || warm.visits != 20 || warm.parent != warmRoot || warm.children["deep"].visits != 4 {
+		t.Fatalf("subtree was not warm-started with capped decay: %+v", warm)
+	}
+
+	stateNow := state.NewBoardState()
+	stateNow.Turn = 1
+	prompt := &protocol.SelectIdleCmdPrompt{PlayerID: 0, Activatables: []protocol.ActivatableCard{{Code: 2001}}}
+	response := protocol.EncodeCmdResponse(5, 0)
+	key := canonicalActionKey(prompt, response)
+	stepNode := &mctsNode{key: key, parent: root}
+	planned := pvStep{actionKey: key, expectedStateHash: stateNow.StateHash(), node: stepNode}
+	engine.setActivePlan([]pvStep{planned}, 1, stateNow.OpponentInterruptionCount)
+	if edge, _, valid := engine.plannedAction(stateNow, prompt, []legalEdge{{key: key, rootResp: response, rawPrior: 1}}); !valid || string(edge.rootResp) != string(response) {
+		t.Fatalf("expected legal plan step to execute, got valid=%v edge=%+v", valid, edge)
+	}
+
+	engine.setActivePlan([]pvStep{planned}, 1, stateNow.OpponentInterruptionCount)
+	stateNow.OpponentInterruptionCount++
+	if _, _, valid := engine.plannedAction(stateNow, prompt, []legalEdge{{key: key, rootResp: response, rawPrior: 1}}); valid || len(engine.activePlan) != 0 {
+		t.Fatalf("opponent interruption should invalidate plan immediately")
+	}
+
+	engine.setActivePlan([]pvStep{planned}, 1, stateNow.OpponentInterruptionCount)
+	engine.ensureTurnMemory(2)
+	if len(engine.activePlan) != 0 || engine.prevRoot != nil || len(engine.histStats) != 0 {
+		t.Fatalf("turn change should clear plan, subtree, and history")
+	}
+	engine.setActivePlan([]pvStep{planned}, 2, 0)
+	engine.rememberChosen(previousRoot, "first", 2)
+	engine.ResetSearchMemory()
+	if len(engine.activePlan) != 0 || engine.prevRoot != nil || len(engine.histStats) != 0 || engine.histTurn != -1 {
+		t.Fatalf("ResetSearchMemory did not clear turn memory")
+	}
+
+	pvRoot := &mctsNode{player: 0, visits: 8, children: map[string]*mctsNode{}}
+	pvSecond := &mctsNode{key: "idle:next", player: 0, visits: 5, promptType: protocol.MsgSelectIdleCmd, expectedStateHash: 22, children: map[string]*mctsNode{}}
+	pvFirst := &mctsNode{key: "idle:first", player: 0, visits: 8, promptType: protocol.MsgSelectIdleCmd, expectedStateHash: 11, children: map[string]*mctsNode{"idle:next": pvSecond}}
+	pvRoot.children["idle:first"] = pvFirst
+	pv := extractPrincipalVariation(pvRoot, 0, 6)
+	if len(pv) != 2 || pv[0].actionKey != "idle:first" || pv[0].expectedStateHash != 11 || pv[1].actionKey != "idle:next" {
+		t.Fatalf("unexpected principal variation: %+v", pv)
+	}
+}
+
+func TestRolloutPolicyExcludesCatastrophicActions(t *testing.T) {
+	lookup := makeSyntheticLookup()
+	prompt := &protocol.SelectIdleCmdPrompt{
+		PlayerID:     0,
+		Activatables: []protocol.ActivatableCard{{Code: 2001}},
+		CanShuffle:   true,
+	}
+	responses := [][]byte{
+		protocol.EncodeCmdResponse(8, 0),
+		protocol.EncodeCmdResponse(5, 0),
+	}
+	for seed := int64(0); seed < 100; seed++ {
+		got := sampleTopKRolloutResponse(prompt, responses, state.NewBoardState(), lookup, rand.New(rand.NewSource(seed)))
+		if binary.LittleEndian.Uint32(got)&0xffff != 5 {
+			t.Fatalf("rollout selected catastrophic shuffle action for seed %d: %x", seed, got)
+		}
+	}
+}
+
+func TestSacrificeScoringProtectsBoardAndSoleStarter(t *testing.T) {
+	lookup := makeSyntheticLookup()
+	st := state.NewBoardState()
+	st.LastSelectHint[0] = protocol.HintMsgDiscard
+	st.Players[0].Hand = []state.CardInstance{{Code: 1002}, {Code: 2001}, {Code: 1004}}
+	st.Players[0].MZone[0] = &state.CardInstance{Code: 4001, Position: protocol.PosFaceUpAttack}
+	st.Players[0].MZone[1] = &state.CardInstance{Code: 1003, Type: protocol.TypeMonster | protocol.TypeToken, Position: protocol.PosFaceUpAttack}
+	st.Players[0].MZone[2] = &state.CardInstance{Code: 1002, Position: protocol.PosFaceUpAttack}
+	st.ActivatedThisTurn[1004] = 1
+	pr := &protocol.SelectCardPrompt{
+		PlayerID: 0,
+		Min:      1,
+		Max:      1,
+		Cards: []protocol.SelectCardItem{
+			{Code: 1003, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 1}},
+			{Code: 1002, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 0}},
+			{Code: 2001, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 1}},
+			{Code: 4001, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0}},
+			{Code: 1004, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 2}},
+		},
+	}
+	token := ScorePromptAction(pr, protocol.EncodeCardListResponse([]uint32{0}), st, lookup)
+	floater := ScorePromptAction(pr, protocol.EncodeCardListResponse([]uint32{1}), st, lookup)
+	starter := ScorePromptAction(pr, protocol.EncodeCardListResponse([]uint32{2}), st, lookup)
+	activeBoss := ScorePromptAction(pr, protocol.EncodeCardListResponse([]uint32{3}), st, lookup)
+	duplicateHOPT := ScorePromptAction(pr, protocol.EncodeCardListResponse([]uint32{4}), st, lookup)
+	if !(token > floater && floater > duplicateHOPT && duplicateHOPT > starter && token > activeBoss && floater > activeBoss) {
+		t.Fatalf("sacrifice order should protect active boss and sole starter: token=%.2f floater=%.2f duplicate=%.2f starter=%.2f boss=%.2f", token, floater, duplicateHOPT, starter, activeBoss)
+	}
+
+	tribute := &protocol.SelectTributePrompt{PlayerID: 0, Min: 1, Max: 1, Cards: []protocol.TributeCardItem{
+		{Code: 4001, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0},
+		{Code: 1003, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 1},
+		{Code: 1002, Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 2},
+	}}
+	tributeBoss := ScorePromptAction(tribute, protocol.EncodeCardListResponse([]uint32{0}), st, lookup)
+	tributeToken := ScorePromptAction(tribute, protocol.EncodeCardListResponse([]uint32{1}), st, lookup)
+	tributeFloater := ScorePromptAction(tribute, protocol.EncodeCardListResponse([]uint32{2}), st, lookup)
+	if !(tributeToken > tributeFloater && tributeFloater > tributeBoss) {
+		t.Fatalf("tribute scoring should prefer Token, then floater, over active boss: token=%.2f floater=%.2f boss=%.2f", tributeToken, tributeFloater, tributeBoss)
+	}
+
+	st.LastSelectHint[0] = protocol.HintMsgLMaterial
+	unselect := &protocol.SelectUnselectCardPrompt{PlayerID: 0, Min: 1, Max: 1, SelectCards: []protocol.SelectCardItem{
+		{Code: 4001, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0}},
+		{Code: 1003, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 1}},
+		{Code: 1002, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 2}},
+	}}
+	unselectBoss := ScorePromptAction(unselect, protocol.EncodeUnselectCardResponse(0), st, lookup)
+	unselectToken := ScorePromptAction(unselect, protocol.EncodeUnselectCardResponse(1), st, lookup)
+	unselectFloater := ScorePromptAction(unselect, protocol.EncodeUnselectCardResponse(2), st, lookup)
+	if !(unselectToken > unselectFloater && unselectFloater > unselectBoss) {
+		t.Fatalf("material scoring should prefer Token, then floater, over active boss: token=%.2f floater=%.2f boss=%.2f", unselectToken, unselectFloater, unselectBoss)
+	}
+}
+
+func TestGoingSecondTimingChokePointsAndSelfHarmGuards(t *testing.T) {
+	lookup := makeSyntheticLookup()
+	lookup.Cards[5001] = &carddb.CardRecord{ID: 5001, Name: "Draw One", Type: protocol.TypeSpell, Scores: [carddb.NumRoles]float64{carddb.IdxDrawPower: 0.9}}
+	lookup.Cards[5002] = &carddb.CardRecord{ID: 5002, Name: "Deck Searcher", Type: protocol.TypeMonster | protocol.TypeEffect,
+		RoleMask: carddb.RoleStarter, Scores: [carddb.NumRoles]float64{carddb.IdxStarter: 0.9}}
+	lookup.Cards[6001] = &carddb.CardRecord{ID: 6001, Name: "Monster Wipe", Desc: "Destroy all monsters", Type: protocol.TypeSpell,
+		RoleMask: carddb.RoleBoardBreaker, Scores: [carddb.NumRoles]float64{carddb.IdxBoardBreaker: 0.95}}
+
+	st := state.NewBoardState()
+	st.Players[1].MZone[0] = &state.CardInstance{Code: 4001, Position: protocol.PosFaceUpAttack}
+	idle := &protocol.SelectIdleCmdPrompt{
+		PlayerID:   0,
+		Summonable: []protocol.IdleCard{{Code: 2001}},
+		Activatables: []protocol.ActivatableCard{
+			{Code: 2002},
+			{Code: 1004},
+			{Code: 2001},
+		},
+	}
+	scBreaker := ScorePromptAction(idle, protocol.EncodeCmdResponse(5, 0), st, lookup)
+	scExtender := ScorePromptAction(idle, protocol.EncodeCmdResponse(5, 1), st, lookup)
+	scStarter := ScorePromptAction(idle, protocol.EncodeCmdResponse(5, 2), st, lookup)
+	scNormal := ScorePromptAction(idle, protocol.EncodeCmdResponse(0, 0), st, lookup)
+	if !(scBreaker > scExtender && scExtender > scStarter && scExtender > scNormal) {
+		t.Fatalf("going-second ordering should lead with breaker and bait with extender: breaker=%.2f extender=%.2f starter=%.2f normal=%.2f", scBreaker, scExtender, scStarter, scNormal)
+	}
+
+	chain := &protocol.SelectChainPrompt{PlayerID: 0, Chains: []protocol.ChainItem{{Code: 3001}}}
+	pass := ScorePromptAction(chain, protocol.EncodeI32Response(-1), st, lookup)
+	st.CurrentChain = []state.ChainLink{{Code: 5001, Controller: 1}}
+	lowImpact := ScorePromptAction(chain, protocol.EncodeI32Response(0), st, lookup)
+	if lowImpact >= pass {
+		t.Fatalf("hand trap should be held against draw-one bait: fire=%.2f pass=%.2f", lowImpact, pass)
+	}
+	st.CurrentChain = []state.ChainLink{{Code: 5002, Controller: 1}}
+	holdBeforeNormal := ScorePromptAction(chain, protocol.EncodeI32Response(0), st, lookup)
+	st.OppNormalSummoned = true
+	chokePoint := ScorePromptAction(chain, protocol.EncodeI32Response(0), st, lookup)
+	if chokePoint <= holdBeforeNormal || chokePoint <= pass {
+		t.Fatalf("hand trap should favor a post-Normal-Summon search choke point: before=%.2f fire=%.2f pass=%.2f", holdBeforeNormal, chokePoint, pass)
+	}
+	st.CurrentChain = []state.ChainLink{{Code: 5002, Controller: 0}}
+	ownChainNegate := ScorePromptAction(chain, protocol.EncodeI32Response(0), st, lookup)
+	ownChainPass := ScorePromptAction(chain, protocol.EncodeI32Response(-1), st, lookup)
+	if ownChainNegate >= ownChainPass {
+		t.Fatalf("must never negate our own chain link: negate=%.2f pass=%.2f", ownChainNegate, ownChainPass)
+	}
+
+	st.CurrentChain = nil
+	st.Players[0].MZone[0] = &state.CardInstance{Code: 4001, Position: protocol.PosFaceUpAttack}
+	st.Players[1].MZone = [7]*state.CardInstance{}
+	wipePrompt := &protocol.SelectIdleCmdPrompt{PlayerID: 0, Activatables: []protocol.ActivatableCard{{Code: 6001}}, CanEP: true}
+	wipe := ScorePromptAction(wipePrompt, protocol.EncodeCmdResponse(5, 0), st, lookup)
+	endPhase := ScorePromptAction(wipePrompt, protocol.EncodeCmdResponse(7, 0), st, lookup)
+	if wipe >= endPhase {
+		t.Fatalf("must guard destructive activation with no opponent targets while ahead: wipe=%.2f end=%.2f", wipe, endPhase)
 	}
 }

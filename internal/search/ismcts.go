@@ -56,6 +56,33 @@ type Engine struct {
 	oppSTPool       []uint32
 	lastTreeMu      sync.Mutex
 	lastRoot        *mctsNode
+	memoryMu        sync.Mutex
+	activePlan      []pvStep
+	planTurn        int
+	planOppActivity int
+	prevRoot        *mctsNode
+	prevTurn        int
+	prevChosenKey   string
+	histMu          sync.Mutex
+	histTurn        int
+	histStats       map[string]histEntry
+}
+
+type pvStep struct {
+	actionKey         string
+	expectedStateHash uint64
+	node              *mctsNode
+}
+
+type histEntry struct {
+	visits   int
+	sumNormQ float64
+}
+
+type childSelectionContext struct {
+	promptType  uint8
+	stateHash   uint64
+	historyMean func(string) float64
 }
 
 func NewEngine(pool *ocgcore.WorkerPool, lookup *CardLookup, cfg Config) *Engine {
@@ -88,7 +115,279 @@ func NewEngine(pool *ocgcore.WorkerPool, lookup *CardLookup, cfg Config) *Engine
 		oppFallbackPool: allPool,
 		oppMonsterPool:  monPool,
 		oppSTPool:       stPool,
+		planTurn:        -1,
+		prevTurn:        -1,
+		histTurn:        -1,
+		histStats:       make(map[string]histEntry),
 	}
+}
+
+// ResetSearchMemory drops all turn-scoped plans, history, and tree references.
+func (e *Engine) ResetSearchMemory() {
+	if e == nil {
+		return
+	}
+	e.memoryMu.Lock()
+	e.activePlan = nil
+	e.planTurn = -1
+	e.planOppActivity = 0
+	e.prevRoot = nil
+	e.prevTurn = -1
+	e.prevChosenKey = ""
+	e.memoryMu.Unlock()
+
+	e.histMu.Lock()
+	e.histTurn = -1
+	e.histStats = make(map[string]histEntry)
+	e.histMu.Unlock()
+
+	e.lastTreeMu.Lock()
+	e.lastRoot = nil
+	e.lastTreeMu.Unlock()
+}
+
+func (e *Engine) ensureTurnMemory(turn int) {
+	e.memoryMu.Lock()
+	if e.prevTurn != -1 && e.prevTurn != turn {
+		e.prevRoot = nil
+		e.prevTurn = -1
+		e.prevChosenKey = ""
+	}
+	if e.planTurn != -1 && e.planTurn != turn {
+		e.activePlan = nil
+		e.planTurn = -1
+		e.planOppActivity = 0
+	}
+	e.memoryMu.Unlock()
+
+	e.histMu.Lock()
+	if e.histTurn != turn {
+		e.histTurn = turn
+		e.histStats = make(map[string]histEntry)
+	}
+	e.histMu.Unlock()
+}
+
+func (e *Engine) historyMean(key string) float64 {
+	e.histMu.Lock()
+	defer e.histMu.Unlock()
+	entry := e.histStats[key]
+	if entry.visits == 0 {
+		return 0
+	}
+	return entry.sumNormQ / float64(entry.visits)
+}
+
+func (e *Engine) recordProgressiveHistoryForTurn(turn int, keys []string, value float64) {
+	norm := normalizeQ(value)
+	e.histMu.Lock()
+	defer e.histMu.Unlock()
+	if e.histTurn != turn {
+		return
+	}
+	if e.histStats == nil {
+		e.histStats = make(map[string]histEntry)
+	}
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+		entry := e.histStats[key]
+		entry.visits++
+		entry.sumNormQ += norm
+		e.histStats[key] = entry
+	}
+}
+
+func (e *Engine) previousContinuation(turn int) *mctsNode {
+	e.memoryMu.Lock()
+	defer e.memoryMu.Unlock()
+	if e.prevTurn != turn || e.prevRoot == nil || e.prevChosenKey == "" {
+		return nil
+	}
+	return e.prevRoot.children[e.prevChosenKey]
+}
+
+func (e *Engine) rememberChosen(parent *mctsNode, key string, turn int) {
+	e.memoryMu.Lock()
+	e.prevRoot = parent
+	e.prevTurn = turn
+	e.prevChosenKey = key
+	e.memoryMu.Unlock()
+}
+
+func (e *Engine) rememberPlanAction(step pvStep, turn int) {
+	if step.node == nil || step.node.parent == nil {
+		e.rememberChosen(nil, "", turn)
+		return
+	}
+	e.rememberChosen(step.node.parent, step.actionKey, turn)
+}
+
+func effectiveThinkBudget(base time.Duration, st *state.BoardState, prompt protocol.Prompt, rootEdges []legalEdge) time.Duration {
+	if len(rootEdges) <= 1 {
+		return 0
+	}
+	if st != nil && isClearLethalPrompt(prompt, st) && hasDominantPrior(rootEdges, 3.0) {
+		return 0
+	}
+
+	if idle, ok := prompt.(*protocol.SelectIdleCmdPrompt); ok && st != nil && st.Phase == protocol.PhaseMain1 && len(st.CurrentChain) == 0 &&
+		(st.Turn == 1 || st.Turn == 2) && st.SelfActionsThisTurn == 0 && len(rootEdges) >= 4 &&
+		st.TurnPlayer == (idle.PlayerID&0x1) {
+		deep := base * 5 / 2
+		capBudget := base * 3
+		if capBudget > 1800*time.Millisecond {
+			capBudget = 1800 * time.Millisecond
+		}
+		if deep > capBudget {
+			deep = capBudget
+		}
+		return deep
+	}
+
+	if len(rootEdges) <= 3 || (st != nil && st.Turn >= 3 && len(rootEdges) <= 4) {
+		fast := base * 35 / 100
+		if fast < 40*time.Millisecond {
+			fast = 40 * time.Millisecond
+		}
+		return fast
+	}
+	return base
+}
+
+func isClearLethalPrompt(prompt protocol.Prompt, st *state.BoardState) bool {
+	switch prompt.(type) {
+	case *protocol.SelectIdleCmdPrompt, *protocol.SelectBattleCmdPrompt:
+		return hasClearBoardLethal(st, prompt.Player()&0x1, nil)
+	default:
+		return false
+	}
+}
+
+func hasDominantPrior(edges []legalEdge, margin float64) bool {
+	best, second := math.Inf(-1), math.Inf(-1)
+	for _, edge := range edges {
+		if edge.rawPrior > best {
+			second = best
+			best = edge.rawPrior
+		} else if edge.rawPrior > second {
+			second = edge.rawPrior
+		}
+	}
+	return best > math.Inf(-1) && (second == math.Inf(-1) || best-second >= margin)
+}
+
+func (e *Engine) setActivePlan(plan []pvStep, turn int, opponentActivity int) {
+	e.memoryMu.Lock()
+	if len(plan) == 0 {
+		e.activePlan = nil
+		e.planTurn = -1
+		e.planOppActivity = 0
+	} else {
+		e.activePlan = append(e.activePlan[:0], plan...)
+		e.planTurn = turn
+		e.planOppActivity = opponentActivity
+	}
+	e.memoryMu.Unlock()
+}
+
+func (e *Engine) plannedAction(st *state.BoardState, prompt protocol.Prompt, edges []legalEdge) (legalEdge, pvStep, bool) {
+	var zeroEdge legalEdge
+	var zeroStep pvStep
+	e.memoryMu.Lock()
+	defer e.memoryMu.Unlock()
+	if len(e.activePlan) == 0 {
+		return zeroEdge, zeroStep, false
+	}
+	clearPlan := func() {
+		e.activePlan = nil
+		e.planTurn = -1
+		e.planOppActivity = 0
+	}
+	if st == nil || st.Turn != e.planTurn || st.OpponentInterruptionCount != e.planOppActivity {
+		clearPlan()
+		return zeroEdge, zeroStep, false
+	}
+	for _, link := range st.CurrentChain {
+		if link.Controller&0x1 != st.SelfPlayer&0x1 {
+			clearPlan()
+			return zeroEdge, zeroStep, false
+		}
+	}
+	_, isIdle := prompt.(*protocol.SelectIdleCmdPrompt)
+	if !isIdle {
+		return zeroEdge, zeroStep, false
+	}
+	if len(st.CurrentChain) != 0 {
+		clearPlan()
+		return zeroEdge, zeroStep, false
+	}
+	step := e.activePlan[0]
+	for _, edge := range edges {
+		if edge.key != step.actionKey {
+			continue
+		}
+		if st.StateHash() != step.expectedStateHash && edge.rawPrior < 0 {
+			clearPlan()
+			return zeroEdge, zeroStep, false
+		}
+		e.activePlan = e.activePlan[1:]
+		if len(e.activePlan) == 0 {
+			e.planTurn = -1
+			e.planOppActivity = 0
+		}
+		return edge, step, true
+	}
+	clearPlan()
+	return zeroEdge, zeroStep, false
+}
+
+func (e *Engine) warmStartRoot(root *mctsNode, edges []legalEdge, previous *mctsNode) {
+	if root == nil || previous == nil {
+		return
+	}
+	for _, edge := range edges {
+		old := previous.children[edge.key]
+		if old == nil {
+			continue
+		}
+		seed := cloneWarmNode(old, root)
+		seed.sampleResp = append(seed.sampleResp[:0], edge.rootResp...)
+		root.children[edge.key] = seed
+		root.visits += seed.visits
+		root.sumVal += seed.sumVal
+	}
+}
+
+func cloneWarmNode(source, parent *mctsNode) *mctsNode {
+	visits := source.visits / 2
+	if visits > 20 {
+		visits = 20
+	}
+	seed := &mctsNode{
+		parent:            parent,
+		key:               source.key,
+		player:            source.player,
+		visits:            visits,
+		availVisits:       max(1, source.availVisits/2),
+		failures:          source.failures,
+		prior:             source.prior,
+		rawPrior:          source.rawPrior,
+		expectedStateHash: source.expectedStateHash,
+		promptType:        source.promptType,
+		sampleResp:        append([]byte(nil), source.sampleResp...),
+	}
+	if source.visits > 0 {
+		seed.sumVal = source.sumVal * float64(visits) / float64(source.visits)
+	}
+	if len(source.children) > 0 {
+		seed.children = make(map[string]*mctsNode, len(source.children))
+		for key, child := range source.children {
+			seed.children[key] = cloneWarmNode(child, seed)
+		}
+	}
+	return seed
 }
 
 type scoredAction struct {
@@ -105,18 +404,20 @@ type legalEdge struct {
 }
 
 type mctsNode struct {
-	parent      *mctsNode
-	key         string
-	children    map[string]*mctsNode
-	player      uint8
-	visits      int
-	inFlight    int
-	availVisits int
-	failures    int
-	sumVal      float64
-	prior       float64
-	rawPrior    float64
-	sampleResp  []byte
+	parent            *mctsNode
+	key               string
+	children          map[string]*mctsNode
+	player            uint8
+	visits            int
+	inFlight          int
+	availVisits       int
+	failures          int
+	sumVal            float64
+	prior             float64
+	rawPrior          float64
+	sampleResp        []byte
+	expectedStateHash uint64
+	promptType        uint8
 }
 
 // ChooseAction picks the highest-value legal response for prompt within ThinkBudget.
@@ -134,6 +435,14 @@ func (e *Engine) ChooseAction(
 	liveCtx *LiveContext,
 ) (SearchResult, error) {
 	start := time.Now()
+	turn := -1
+	opponentActivity := 0
+	if st != nil {
+		turn = st.Turn
+		opponentActivity = st.OpponentInterruptionCount
+	}
+	e.ensureTurnMemory(turn)
+
 	var decl []protocol.DeclarableCard
 	if e.lookup != nil {
 		decl = e.lookup.Declarable
@@ -142,32 +451,29 @@ func (e *Engine) ChooseAction(
 	if err != nil {
 		return SearchResult{}, err
 	}
-	if len(resps) == 1 {
-		return SearchResult{
-			Response: resps[0],
-			Elapsed:  time.Since(start),
-		}, nil
-	}
 
 	// Score and deduplicate root legal actions by canonical semantic key.
 	rootEdges := e.buildPromptEdgesFromResps(prompt, resps, st, e.cfg.MaxCandidates)
+	for i := range rootEdges {
+		rootEdges[i].rootResp = rootEdges[i].execResp
+	}
+	if plannedEdge, plannedStep, ok := e.plannedAction(st, prompt, rootEdges); ok {
+		e.rememberPlanAction(plannedStep, turn)
+		return SearchResult{
+			Response: plannedEdge.rootResp,
+			Score:    plannedEdge.rawPrior,
+			Elapsed:  time.Since(start),
+		}, nil
+	}
 	if len(rootEdges) == 0 {
 		return SearchResult{
 			Response: resps[0],
 			Elapsed:  time.Since(start),
 		}, nil
 	}
-	for i := range rootEdges {
-		rootEdges[i].rootResp = rootEdges[i].execResp
-	}
-
-	idlePrompt, isIdlePrompt := prompt.(*protocol.SelectIdleCmdPrompt)
-	battlePrompt, isBattlePrompt := prompt.(*protocol.SelectBattleCmdPrompt)
-	useReplay := replayCfg != nil
-	useShadow := !useReplay && liveCtx != nil && (isIdlePrompt || isBattlePrompt) && st != nil && len(st.CurrentChain) == 0
-
-	// If no local simulation path is available or budget is tiny, return best heuristic action immediately.
-	if e.pool == nil || (!useReplay && !useShadow) || e.cfg.ThinkBudget < 5*time.Millisecond {
+	previous := e.previousContinuation(turn)
+	if len(resps) == 1 {
+		e.rememberChosen(previous, rootEdges[0].key, turn)
 		return SearchResult{
 			Response: rootEdges[0].rootResp,
 			Score:    rootEdges[0].rawPrior,
@@ -175,7 +481,23 @@ func (e *Engine) ChooseAction(
 		}, nil
 	}
 
-	searchCtx, cancel := context.WithTimeout(ctx, e.cfg.ThinkBudget)
+	idlePrompt, isIdlePrompt := prompt.(*protocol.SelectIdleCmdPrompt)
+	battlePrompt, isBattlePrompt := prompt.(*protocol.SelectBattleCmdPrompt)
+	useReplay := replayCfg != nil
+	useShadow := !useReplay && liveCtx != nil && (isIdlePrompt || isBattlePrompt) && st != nil && len(st.CurrentChain) == 0
+	thinkBudget := effectiveThinkBudget(e.cfg.ThinkBudget, st, prompt, rootEdges)
+
+	// If no local simulation path is available or budget is tiny, return best heuristic action immediately.
+	if e.pool == nil || (!useReplay && !useShadow) || thinkBudget < 5*time.Millisecond {
+		e.rememberChosen(previous, rootEdges[0].key, turn)
+		return SearchResult{
+			Response: rootEdges[0].rootResp,
+			Score:    rootEdges[0].rawPrior,
+			Elapsed:  time.Since(start),
+		}, nil
+	}
+
+	searchCtx, cancel := context.WithTimeout(ctx, thinkBudget)
 	defer cancel()
 
 	var (
@@ -197,8 +519,9 @@ func (e *Engine) ChooseAction(
 		children: make(map[string]*mctsNode, len(rootEdges)),
 		player:   rootPerspective,
 	}
+	e.warmStartRoot(root, rootEdges, previous)
 
-	workers := chooseWorkerCount(e.pool.Size(), e.cfg.ThinkBudget)
+	workers := chooseWorkerCount(e.pool.Size(), thinkBudget)
 
 	oppPool := e.oppFallbackPool
 	if useShadow && len(liveCtx.OppFallbackPool) > 0 {
@@ -259,6 +582,7 @@ func (e *Engine) ChooseAction(
 
 	if totalSim == 0 {
 		treeMu.Unlock()
+		e.rememberChosen(root, rootEdges[0].key, turn)
 		return SearchResult{
 			Response: rootEdges[0].rootResp,
 			Score:    rootEdges[0].rawPrior,
@@ -270,6 +594,7 @@ func (e *Engine) ChooseAction(
 	bestVisits := -1
 	bestTieScore := math.Inf(-1)
 	bestResp := rootEdges[0].rootResp
+	bestKey := rootEdges[0].key
 	for _, re := range rootEdges {
 		ch := root.children[re.key]
 		if ch == nil || ch.visits == 0 {
@@ -280,13 +605,21 @@ func (e *Engine) ChooseAction(
 		if ch.visits > bestVisits || (ch.visits == bestVisits && tieScore > bestTieScore) {
 			bestVisits = ch.visits
 			bestTieScore = tieScore
-			bestResp = ch.sampleResp
+			bestResp = re.rootResp
+			bestKey = re.key
 		}
 	}
 
 	maxDepth, _, _ := treeStats(root)
 	sims := totalSim
+	futurePlan := extractPrincipalVariation(root, rootPerspective, 6)
 	treeMu.Unlock()
+	if isIdlePrompt && st != nil && len(st.CurrentChain) == 0 && len(futurePlan) > 0 && futurePlan[0].actionKey == bestKey {
+		e.setActivePlan(futurePlan[1:], turn, opponentActivity)
+	} else {
+		e.setActivePlan(nil, turn, opponentActivity)
+	}
+	e.rememberChosen(root, bestKey, turn)
 	return SearchResult{
 		Response:    bestResp,
 		Score:       bestTieScore,
@@ -606,11 +939,16 @@ func (e *Engine) runTreeEpisode(
 	completed := false
 	recordFailure := false
 	episodeVal := 0.0
+	rootTurn := -1
+	if st != nil {
+		rootTurn = st.Turn
+	}
 
 	defer func() {
 		if len(visited) == 0 {
 			return
 		}
+		var historyMoves []string
 		treeMu.Lock()
 		if completed {
 			root.visits++
@@ -619,6 +957,9 @@ func (e *Engine) runTreeEpisode(
 				n.inFlight--
 				n.visits++
 				n.sumVal += episodeVal
+				if n.player == rootPerspective {
+					historyMoves = append(historyMoves, n.key)
+				}
 			}
 			*totalSim++
 		} else {
@@ -630,17 +971,31 @@ func (e *Engine) runTreeEpisode(
 			}
 		}
 		treeMu.Unlock()
+		if completed {
+			e.recordProgressiveHistoryForTurn(rootTurn, historyMoves, episodeVal)
+		}
 	}()
 
 	curNode := root
 	for depth := 0; depth < e.cfg.MaxTreeDepth; depth++ {
 		var (
-			curPlayer uint8
-			edges     []legalEdge
+			curPlayer  uint8
+			edges      []legalEdge
+			promptType uint8
+			stateHash  uint64
 		)
 		if depth == 0 {
 			curPlayer = rootPerspective
 			edges = depth0Edges
+			if idlePrompt != nil {
+				promptType = idlePrompt.MsgType()
+			} else if battlePrompt != nil {
+				promptType = battlePrompt.MsgType()
+			}
+			stateHash = simState.StateHash()
+			if st != nil {
+				stateHash = st.StateHash()
+			}
 		} else {
 			if res.Status == ocgcore.StatusEnd {
 				simState.Winner = int8(res.Winner)
@@ -663,6 +1018,8 @@ func (e *Engine) runTreeEpisode(
 				return true
 			}
 			curPlayer = pr.Player() & 0x1
+			promptType = pr.MsgType()
+			stateHash = simState.StateHash()
 			resps, lerr := protocol.LegalResponses(pr, decl)
 			if lerr != nil || len(resps) == 0 {
 				recordFailure = true
@@ -676,7 +1033,8 @@ func (e *Engine) runTreeEpisode(
 			}
 		}
 
-		child, chosen, expanded, ok := selectOrExpandChild(treeMu, curNode, curPlayer, edges, rootPerspective, e.cfg.ExplorationC)
+		child, chosen, expanded, ok := selectOrExpandChild(treeMu, curNode, curPlayer, edges, rootPerspective, e.cfg.ExplorationC,
+			childSelectionContext{promptType: promptType, stateHash: stateHash, historyMean: e.historyMean})
 		if !ok {
 			recordFailure = true
 			return true
@@ -788,11 +1146,17 @@ func selectOrExpandChild(
 	edges []legalEdge,
 	rootPerspective uint8,
 	c float64,
+	contexts ...childSelectionContext,
 ) (*mctsNode, legalEdge, bool, bool) {
+	var selectionContext childSelectionContext
+	if len(contexts) > 0 {
+		selectionContext = contexts[0]
+	}
 	treeMu.Lock()
 	defer treeMu.Unlock()
 
 	curNode.player = curPlayer
+	curNode.promptType = selectionContext.promptType
 	if curNode.children == nil {
 		curNode.children = make(map[string]*mctsNode, len(edges))
 	}
@@ -801,6 +1165,12 @@ func selectOrExpandChild(
 	for _, e := range edges {
 		if ch, exists := curNode.children[e.key]; exists {
 			ch.availVisits++
+			if ch.expectedStateHash == 0 {
+				ch.expectedStateHash = selectionContext.stateHash
+			}
+			if ch.promptType == 0 {
+				ch.promptType = selectionContext.promptType
+			}
 		}
 	}
 
@@ -812,14 +1182,16 @@ func selectOrExpandChild(
 				sample = e.execResp
 			}
 			ch := &mctsNode{
-				parent:      curNode,
-				key:         e.key,
-				player:      curPlayer,
-				inFlight:    1,
-				availVisits: 1,
-				prior:       e.prob,
-				rawPrior:    e.rawPrior,
-				sampleResp:  sample,
+				parent:            curNode,
+				key:               e.key,
+				player:            curPlayer,
+				inFlight:          1,
+				availVisits:       1,
+				prior:             e.prob,
+				rawPrior:          e.rawPrior,
+				sampleResp:        sample,
+				expectedStateHash: selectionContext.stateHash,
+				promptType:        selectionContext.promptType,
 			}
 			curNode.children[e.key] = ch
 			return ch, e, true, true
@@ -849,7 +1221,11 @@ func selectOrExpandChild(
 			effectiveQ = (qNorm*float64(ch.visits) - 1.0*float64(ch.inFlight)) / float64(denom)
 		}
 		explore := c * ch.prior * math.Sqrt(float64(ch.availVisits+1)) / float64(1+ch.visits+ch.inFlight)
-		u := effectiveQ + explore
+		historyBias := 0.0
+		if selectionContext.historyMean != nil {
+			historyBias = 0.25 * selectionContext.historyMean(ch.key) / float64(1+ch.visits)
+		}
+		u := effectiveQ + explore + historyBias
 		if u > bestU {
 			bestU = u
 			bestChild = ch
@@ -914,20 +1290,7 @@ func (e *Engine) runRolloutWithDepth(
 		}
 		resps = filterBlockedBattleResponses(pr, resps, simState, blockedAttackers)
 
-		// Epsilon-greedy tactical rollout policy (85% greedy heuristic, 15% random exploration)
-		var choice []byte
-		if len(resps) == 1 || rng.Float64() < 0.15 {
-			choice = resps[rng.Intn(len(resps))]
-		} else {
-			best := math.Inf(-1)
-			for _, r := range resps {
-				sc := ScorePromptAction(pr, r, simState, e.lookup)
-				if sc > best {
-					best = sc
-					choice = r
-				}
-			}
-		}
+		choice := sampleTopKRolloutResponse(pr, resps, simState, e.lookup, rng)
 
 		if err := duel.Respond(choice); err != nil {
 			return 0, false, true
@@ -957,6 +1320,62 @@ func (e *Engine) runRolloutWithDepth(
 		_ = simState.SyncFromDuel(duel)
 	}
 	return ScoreBoard(simState, perspective, e.lookup), true, false
+}
+
+func sampleTopKRolloutResponse(prompt protocol.Prompt, responses [][]byte, st *state.BoardState, lookup *CardLookup, rng *rand.Rand) []byte {
+	if len(responses) == 0 {
+		return nil
+	}
+	if len(responses) == 1 {
+		return responses[0]
+	}
+	type candidate struct {
+		response []byte
+		prior    float64
+	}
+	candidates := make([]candidate, 0, len(responses))
+	best := math.Inf(-1)
+	for _, response := range responses {
+		prior := ScorePromptAction(prompt, response, st, lookup)
+		if prior > best {
+			best = prior
+		}
+		candidates = append(candidates, candidate{response: response, prior: prior})
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return candidates[i].prior > candidates[j].prior
+	})
+	eligible := candidates[:0]
+	for _, option := range candidates {
+		if option.prior < best-6.0 || (best > 0 && option.prior < 0) {
+			continue
+		}
+		eligible = append(eligible, option)
+		if len(eligible) == 3 {
+			break
+		}
+	}
+	if len(eligible) == 0 {
+		return candidates[0].response
+	}
+	if rng == nil {
+		return eligible[0].response
+	}
+	const temperature = 1.5
+	weights := make([]float64, len(eligible))
+	total := 0.0
+	for i, option := range eligible {
+		weights[i] = math.Exp((option.prior - eligible[0].prior) / temperature)
+		total += weights[i]
+	}
+	draw := rng.Float64() * total
+	for i, weight := range weights {
+		draw -= weight
+		if draw <= 0 {
+			return eligible[i].response
+		}
+	}
+	return eligible[len(eligible)-1].response
 }
 
 // CanonicalActionKey maps a prompt + response to a semantic key that stays stable across
@@ -1150,6 +1569,42 @@ func canonicalActionKey(p protocol.Prompt, resp []byte) string {
 	}
 
 	return fmt.Sprintf("raw:%d:%x", p.MsgType(), resp)
+}
+
+func extractPrincipalVariation(root *mctsNode, rootPerspective uint8, maxSteps int) []pvStep {
+	if root == nil || maxSteps <= 0 {
+		return nil
+	}
+	steps := make([]pvStep, 0, maxSteps)
+	for node := root; node != nil && node.player == rootPerspective && node.visits >= 3 && len(steps) < maxSteps; {
+		var best *mctsNode
+		for _, child := range node.children {
+			if child == nil || child.visits == 0 {
+				continue
+			}
+			childTie := child.sumVal/float64(child.visits) + 0.05*child.rawPrior
+			bestTie := math.Inf(-1)
+			if best != nil {
+				bestTie = best.sumVal/float64(best.visits) + 0.05*best.rawPrior
+			}
+			if best == nil || child.visits > best.visits ||
+				(child.visits == best.visits && (childTie > bestTie || (childTie == bestTie && child.key < best.key))) {
+				best = child
+			}
+		}
+		if best == nil {
+			break
+		}
+		if best.promptType == protocol.MsgSelectIdleCmd {
+			steps = append(steps, pvStep{
+				actionKey:         best.key,
+				expectedStateHash: best.expectedStateHash,
+				node:              best,
+			})
+		}
+		node = best
+	}
+	return steps
 }
 
 func treeStats(root *mctsNode) (maxVisitedDepth int, totalNodes int, nonZeroInFlight int) {

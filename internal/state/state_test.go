@@ -238,3 +238,42 @@ func TestBoardStateAttackedThisTurnTracking(t *testing.T) {
 		t.Fatalf("expected AttackedThisTurn cleared on Reset(), got %v", bs.AttackedThisTurn)
 	}
 }
+
+func TestTurnCommitmentTrackingAndReset(t *testing.T) {
+	bs := NewBoardState()
+	bs.SelfPlayer = 0
+	bs.OppNormalSummoned = true
+	bs.OppExtraSummons = 3
+	bs.SelfBoardBreakersUsed = 2
+	bs.OpponentInterruptionCount = 4
+	bs.SelfActionsThisTurn = 5
+	bs.ActivatedThisTurn[1234] = 1
+
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgNewTurn, Body: []byte{1}})
+	if bs.Turn != 1 || bs.OppNormalSummoned || bs.OppExtraSummons != 0 || bs.SelfBoardBreakersUsed != 0 ||
+		bs.OpponentInterruptionCount != 0 || bs.SelfActionsThisTurn != 0 || len(bs.ActivatedThisTurn) != 0 {
+		t.Fatalf("new turn did not reset commitments: %+v", bs)
+	}
+
+	// MSG_SUMMONING and MSG_SPSUMMONING carry the controller byte after the card code.
+	normalSummoning := make([]byte, 14)
+	normalSummoning[4] = 1
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgSummoning, Body: normalSummoning})
+	specialSummoning := make([]byte, 14)
+	specialSummoning[4] = 1
+	bs.ApplyMsg(protocol.RawMsg{Type: protocol.MsgSpSummoning, Body: specialSummoning})
+	if !bs.OppNormalSummoned || bs.OppExtraSummons != 1 || bs.OpponentInterruptionCount != 2 {
+		t.Fatalf("opponent summons were not tracked: normal=%v extra=%d interruptions=%d", bs.OppNormalSummoned, bs.OppExtraSummons, bs.OpponentInterruptionCount)
+	}
+
+	bs.RecordAction([]byte{1, 2, 3})
+	if bs.SelfActionsThisTurn != 1 {
+		t.Fatalf("RecordAction should count self actions this turn, got %d", bs.SelfActionsThisTurn)
+	}
+
+	bs.Reset()
+	if bs.OppNormalSummoned || bs.OppExtraSummons != 0 || bs.SelfBoardBreakersUsed != 0 || bs.OpponentInterruptionCount != 0 ||
+		bs.SelfActionsThisTurn != 0 || len(bs.ActivatedThisTurn) != 0 {
+		t.Fatalf("Reset did not clear turn commitments: %+v", bs)
+	}
+}

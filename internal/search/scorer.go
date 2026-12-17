@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 	"sort"
+	"strings"
 
 	"edopbot/internal/carddb"
 	"edopbot/internal/protocol"
@@ -232,6 +233,10 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					if cd.RoleMask.Has(carddb.RoleHandTrap) && cd.ATK <= 500 {
 						sc -= 4.5
 					}
+					if hasOpponentDisruption(st, me, lookup) && cd.Scores[carddb.IdxStarter] >= 0.55 {
+						// Preserve the Normal Summon until expendable effects have drawn negates.
+						sc -= 1.5
+					}
 				}
 				return sc
 			}
@@ -241,6 +246,10 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				sc := 8.5
 				if cd != nil {
 					sc += cd.Scores[carddb.IdxBossPayoff]*4.5 + cd.Scores[carddb.IdxOmniNegate]*4.0 + cd.Scores[carddb.IdxExtender]*2.5 + float64(cd.ATK)/900.0
+					if isBoardBreaker(cd) && hasOpponentDisruption(st, me, lookup) && (st == nil || st.SelfBoardBreakersUsed == 0) {
+						sc += 6.0
+					}
+					sc -= selfHarmActivationPenalty(cd, st, me, lookup)
 				}
 				return sc
 			}
@@ -286,12 +295,20 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 						cd.Scores[carddb.IdxStarter]*4.8 +
 						cd.Scores[carddb.IdxExtender]*3.2 +
 						cd.Scores[carddb.IdxBossPayoff]*2.0
-					if cd.RoleMask.Has(carddb.RoleBoardBreaker) {
+					if isBoardBreaker(cd) {
 						if oppMonsters > 0 || (st != nil && countSZone(st.Players[opp]) > 0) {
 							sc += 4.5
 						} else {
 							sc -= 6.0 // Do not waste Raigeki/Duster on empty board
 						}
+						if hasOpponentDisruption(st, me, lookup) && (st == nil || st.SelfBoardBreakersUsed == 0) {
+							sc += 6.0
+						}
+					}
+					if hasOpponentDisruption(st, me, lookup) &&
+						cd.Scores[carddb.IdxExtender] >= 0.5 && cd.Scores[carddb.IdxStarter] < 0.5 {
+						// Cheap extender activations are useful negate bait before a primary starter.
+						sc += 4.0
 					}
 					// Avoid activating Skill Drain / floodgates when we have strong effect bosses unless opponent has board
 					if cd.RoleMask.Has(carddb.RoleFloodgate) {
@@ -301,6 +318,7 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 							sc += 0.5
 						}
 					}
+					sc -= selfHarmActivationPenalty(cd, st, me, lookup)
 				}
 				return sc
 			}
@@ -327,6 +345,17 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 		idx := int(v >> 16)
 		switch cmdType {
 		case 0: // Activate in BP
+			if idx < len(pr.Activatables) {
+				cd := lookup.Get(pr.Activatables[idx].Code)
+				sc := 5.0
+				if cd != nil {
+					if isBoardBreaker(cd) && hasOpponentDisruption(st, me, lookup) && (st == nil || st.SelfBoardBreakersUsed == 0) {
+						sc += 6.0
+					}
+					sc -= selfHarmActivationPenalty(cd, st, me, lookup)
+				}
+				return sc
+			}
 			return 5.0
 		case 1: // Attack
 			if idx < len(pr.Attackables) {
@@ -390,16 +419,19 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			if cd == nil {
 				return 3.0
 			}
-			isDisrupt := cd.RoleMask.Has(carddb.RoleNegate) || cd.RoleMask.Has(carddb.RoleOmniNegate) || cd.RoleMask.Has(carddb.RoleHandTrap) || cd.RoleMask.Has(carddb.RoleQuickDisruption)
+			isNegate := cd.RoleMask.Has(carddb.RoleNegate) || cd.RoleMask.Has(carddb.RoleOmniNegate) || cd.RoleMask.Has(carddb.RoleHandTrap) ||
+				cd.Scores[carddb.IdxNegate] >= 0.5 || cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.Scores[carddb.IdxHandTrap] >= 0.5
+			isDisrupt := isNegate || cd.RoleMask.Has(carddb.RoleQuickDisruption) || cd.Scores[carddb.IdxQuickDisruption] >= 0.5
 			if isDisrupt {
-				if topLink != nil && !topIsOpponent {
+				if isNegate && topLink != nil && !topIsOpponent {
 					// Never negate our own effect!
 					return -8.0
 				}
 				if topIsOpponent {
 					topCard := lookup.Get(topLink.Code)
-					threat := chainLinkThreat(topCard)
-					isLimitedNegate := cd.RoleMask.Has(carddb.RoleHandTrap) || cd.RoleMask.Has(carddb.RoleOmniNegate)
+					threat := chokePointThreat(topCard, st)
+					isLimitedNegate := cd.RoleMask.Has(carddb.RoleHandTrap) || cd.RoleMask.Has(carddb.RoleOmniNegate) ||
+						cd.Scores[carddb.IdxHandTrap] >= 0.5 || cd.Scores[carddb.IdxOmniNegate] >= 0.5
 					if isLimitedNegate && threat < 0.35 {
 						// Hold limited HandTrap / OmniNegate against low-value or bait effects (below Pass = 2.0).
 						return 0.5 + threat*3.0
@@ -423,9 +455,9 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 		cd := lookup.Get(pr.Code)
 		if yes {
 			if cd != nil && (cd.RoleMask.Has(carddb.RoleStarter) || cd.RoleMask.Has(carddb.RoleExtender) || cd.RoleMask.Has(carddb.RoleDrawPower) || cd.RoleMask.Has(carddb.RoleGYResource)) {
-				return 7.0
+				return 7.0 - selfHarmActivationPenalty(cd, st, me, lookup)
 			}
-			return 4.5
+			return 4.5 - selfHarmActivationPenalty(cd, st, me, lookup)
 		}
 		return 2.5
 
@@ -668,26 +700,250 @@ func cardRetentionValue(code uint32, con, loc uint8, seq uint32, st *state.Board
 func ownSacrificeCost(code uint32, con, loc uint8, seq uint32, hint uint64, st *state.BoardState, lookup *CardLookup) float64 {
 	cd := lookup.Get(code)
 	ret := cardRetentionValue(code, con, loc, seq, st, lookup)
-	cost := 3.5 + ret
-	isToken := false
+	cost := 4.0 + ret
+	cardType := uint32(0)
 	if cd != nil {
-		if isGYBoundHint(hint) {
-			cost -= cd.Scores[carddb.IdxGYResource] * 3.0
-		} else {
-			cost -= cd.Scores[carddb.IdxGYResource] * 0.5
-		}
-		if (cd.Type & protocol.TypeToken) != 0 {
-			isToken = true
-		}
-	} else if st != nil && uint32(loc) == protocol.LocationMZone && seq < 7 {
-		if m := st.Players[con&0x1].MZone[seq]; m != nil && (m.Type&protocol.TypeToken) != 0 {
-			isToken = true
+		cardType = cd.Type
+	}
+	var fieldCard *state.CardInstance
+	if st != nil && uint32(loc) == protocol.LocationMZone && seq < 7 {
+		fieldCard = st.Players[con&0x1].MZone[seq]
+		if fieldCard != nil && fieldCard.Type != 0 {
+			cardType = fieldCard.Type
 		}
 	}
-	if isToken {
-		cost -= 1.2
+
+	switch {
+	case (cardType & protocol.TypeToken) != 0:
+		cost = 0.0
+	case fieldCard != nil && wasAttackedThisTurn(st, con, seq):
+		cost = 0.6
+	case fieldCard != nil && (cardType&protocol.TypeXyz) != 0 && fieldCard.OverlayCount == 0:
+		cost = 0.8
+	case cd != nil && (cd.Type&protocol.TypeMonster) != 0 && (cd.Type&protocol.TypeNormal) != 0 && cd.RoleMask == 0:
+		cost = 1.0
+	case cd != nil && cd.Scores[carddb.IdxGYResource] >= 0.5 && isGYBoundHint(hint):
+		cost = 2.0
+	case isDuplicateActivatedCardInHand(code, con, loc, st):
+		cost = 2.5
+	}
+
+	if hint == protocol.HintMsgDiscard && cd != nil && cd.Scores[carddb.IdxStarter] >= 0.5 && isSoleUnactivatedStarterInHand(code, con, st, lookup) {
+		cost += 12.0
+	}
+	if protection := activeMonsterSacrificePenalty(code, con, loc, seq, st, lookup); protection > 0 {
+		cost += protection
 	}
 	return cost
+}
+
+func wasAttackedThisTurn(st *state.BoardState, controller uint8, sequence uint32) bool {
+	if st == nil || st.AttackedThisTurn == nil {
+		return false
+	}
+	key := (uint32(controller&0x1) << 8) | sequence
+	return st.AttackedThisTurn[key]
+}
+
+func isDuplicateActivatedCardInHand(code uint32, controller, location uint8, st *state.BoardState) bool {
+	if st == nil || location != uint8(protocol.LocationHand) || code == 0 || st.ActivatedThisTurn[code] == 0 {
+		return false
+	}
+	for _, card := range st.Players[controller&0x1].Hand {
+		if card.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+func isSoleUnactivatedStarterInHand(code uint32, controller uint8, st *state.BoardState, lookup *CardLookup) bool {
+	if st == nil {
+		return false
+	}
+	count := 0
+	for _, card := range st.Players[controller&0x1].Hand {
+		cd := lookup.Get(card.Code)
+		if cd != nil && cd.Scores[carddb.IdxStarter] >= 0.5 && st.ActivatedThisTurn[card.Code] == 0 {
+			count++
+		}
+	}
+	cd := lookup.Get(code)
+	return count == 1 && cd != nil && cd.Scores[carddb.IdxStarter] >= 0.5 && st.ActivatedThisTurn[code] == 0
+}
+
+func activeMonsterSacrificePenalty(code uint32, controller, location uint8, sequence uint32, st *state.BoardState, lookup *CardLookup) float64 {
+	if st == nil || uint32(location) != protocol.LocationMZone || sequence >= 7 {
+		return 0
+	}
+	monster := st.Players[controller&0x1].MZone[sequence]
+	if monster == nil || (monster.Position&protocol.PosFaceUp) == 0 {
+		return 0
+	}
+	card := lookup.Get(code)
+	threat := protectedMonsterThreat(card)
+	if threat == 0 || sacrificeAdvancesThreat(st, controller&0x1, sequence, threat, lookup) {
+		return 0
+	}
+	penalty := 12.0 + 6.0*math.Min(threat, 1.0)
+	return math.Min(penalty, 18.0)
+}
+
+func protectedMonsterThreat(card *carddb.CardRecord) float64 {
+	if card == nil {
+		return 0
+	}
+	threat := math.Max(card.Scores[carddb.IdxOmniNegate], card.Scores[carddb.IdxNegate])
+	threat = math.Max(threat, card.Scores[carddb.IdxFloodgate])
+	threat = math.Max(threat, card.Scores[carddb.IdxBossPayoff])
+	if threat == 0 && (card.RoleMask.Has(carddb.RoleOmniNegate) || card.RoleMask.Has(carddb.RoleNegate) || card.RoleMask.Has(carddb.RoleFloodgate) || card.RoleMask.Has(carddb.RoleBossPayoff)) {
+		threat = 0.75
+	}
+	return threat
+}
+
+func sacrificeAdvancesThreat(st *state.BoardState, player uint8, sequence uint32, protectedThreat float64, lookup *CardLookup) bool {
+	if sequence < 7 {
+		remaining := *st
+		remaining.Players[player].MZone[sequence] = nil
+		if hasClearBoardLethal(&remaining, player, lookup) {
+			return true
+		}
+	}
+	if len(st.CurrentChain) == 0 {
+		return false
+	}
+	top := st.CurrentChain[len(st.CurrentChain)-1]
+	if top.Controller&0x1 != player {
+		return false
+	}
+	return protectedMonsterThreat(lookup.Get(top.Code)) >= protectedThreat+0.2
+}
+
+func isBoardBreaker(card *carddb.CardRecord) bool {
+	return card != nil && (card.RoleMask.Has(carddb.RoleBoardBreaker) || card.Scores[carddb.IdxBoardBreaker] >= 0.5)
+}
+
+func hasOpponentDisruption(st *state.BoardState, me uint8, lookup *CardLookup) bool {
+	if st == nil {
+		return false
+	}
+	opp := 1 - (me & 0x1)
+	for _, monster := range st.Players[opp].MZone {
+		if monster == nil || (monster.Position&protocol.PosFaceUp) == 0 {
+			continue
+		}
+		card := lookup.Get(monster.Code)
+		if card != nil && (card.RoleMask.Has(carddb.RoleOmniNegate) || card.RoleMask.Has(carddb.RoleNegate) || card.RoleMask.Has(carddb.RoleQuickDisruption) ||
+			card.Scores[carddb.IdxOmniNegate] >= 0.5 || card.Scores[carddb.IdxNegate] >= 0.5 || card.Scores[carddb.IdxQuickDisruption] >= 0.5) {
+			return true
+		}
+	}
+	setBackrow := 0
+	for _, card := range st.Players[opp].SZone {
+		if card != nil && (card.Position&protocol.PosFaceUp) == 0 {
+			setBackrow++
+		}
+	}
+	return setBackrow >= 2
+}
+
+func selfHarmActivationPenalty(card *carddb.CardRecord, st *state.BoardState, me uint8, lookup *CardLookup) float64 {
+	if card == nil || st == nil || !hasBoardAdvantage(st, me, lookup) {
+		return 0
+	}
+	text := strings.ToLower(card.Name + " " + card.Desc)
+	destructive := strings.Contains(text, "destroy") || strings.Contains(text, "banish") || strings.Contains(text, "remove from the field") ||
+		strings.Contains(text, "raigeki") || strings.Contains(text, "dark hole") || strings.Contains(text, "feather duster") ||
+		strings.Contains(text, "lightning storm") || strings.Contains(text, "evenly matched")
+	if !destructive {
+		return 0
+	}
+	opp := 1 - (me & 0x1)
+	oppMonsters := countMZone(st.Players[opp])
+	oppBackrow := countSZone(st.Players[opp])
+	needsMonsters := strings.Contains(text, "monster")
+	needsBackrow := strings.Contains(text, "spell") || strings.Contains(text, "trap")
+	switch {
+	case needsMonsters && needsBackrow:
+		if oppMonsters > 0 || oppBackrow > 0 {
+			return 0
+		}
+	case needsMonsters:
+		if oppMonsters > 0 {
+			return 0
+		}
+	case needsBackrow:
+		if oppBackrow > 0 {
+			return 0
+		}
+	default:
+		if oppMonsters > 0 || oppBackrow > 0 {
+			return 0
+		}
+	}
+	return 12.0
+}
+
+func hasBoardAdvantage(st *state.BoardState, me uint8, lookup *CardLookup) bool {
+	opp := 1 - (me & 0x1)
+	boardValue := func(player uint8) float64 {
+		value := 0.0
+		for _, monster := range st.Players[player].MZone {
+			if monster == nil {
+				continue
+			}
+			value += 1.0 + float64(effectiveATK(monster, lookup))/6000.0
+			if card := lookup.Get(monster.Code); card != nil {
+				value += protectedMonsterThreat(card)
+			}
+		}
+		for _, card := range st.Players[player].SZone {
+			if card != nil {
+				value += 0.75
+			}
+		}
+		return value
+	}
+	return boardValue(me&0x1) > boardValue(opp)
+}
+
+func countMZone(ps state.PlayerState) int {
+	n := 0
+	for _, card := range ps.MZone {
+		if card != nil {
+			n++
+		}
+	}
+	return n
+}
+
+func chokePointThreat(card *carddb.CardRecord, st *state.BoardState) float64 {
+	threat := chainLinkThreat(card)
+	if card == nil {
+		return threat
+	}
+	isExtraDeck := (card.Type & (protocol.TypeFusion | protocol.TypeSynchro | protocol.TypeXyz | protocol.TypeLink)) != 0
+	if isExtraDeck {
+		threat += 0.35
+	}
+	if card.Scores[carddb.IdxStarter] >= 0.5 {
+		threat += 0.4
+	}
+	if st != nil && st.OppNormalSummoned {
+		threat += 0.3
+	}
+	otherImpact := math.Max(card.Scores[carddb.IdxStarter], card.Scores[carddb.IdxExtender])
+	otherImpact = math.Max(otherImpact, card.Scores[carddb.IdxBoardBreaker])
+	otherImpact = math.Max(otherImpact, card.Scores[carddb.IdxBossPayoff])
+	otherImpact = math.Max(otherImpact, card.Scores[carddb.IdxNegate])
+	otherImpact = math.Max(otherImpact, card.Scores[carddb.IdxOmniNegate])
+	otherImpact = math.Max(otherImpact, card.Scores[carddb.IdxFloodgate])
+	otherImpact = math.Max(otherImpact, card.Scores[carddb.IdxQuickDisruption])
+	if card.Scores[carddb.IdxDrawPower] >= 0.5 && otherImpact < 0.3 && !isExtraDeck {
+		return math.Min(threat, 0.15)
+	}
+	return math.Min(threat, 2.5)
 }
 
 func opponentThreatValue(code uint32, con, loc uint8, seq uint32, st *state.BoardState, lookup *CardLookup) float64 {

@@ -50,24 +50,31 @@ type ChainLink struct {
 
 // BoardState tracks visible duel state from either live EDOPro TCP messages or headless ocgcore.
 type BoardState struct {
-	SelfPlayer       uint8
-	Turn             int
-	TurnPlayer       uint8
-	Phase            uint16
-	Players          [2]PlayerState
-	CurrentChain     []ChainLink
-	AttackedThisTurn map[uint32]bool // keyed by (uint32(controller)<<8) | uint32(seq)
-	LastHintType     uint8
-	LastSelectHint   [2]uint64
-	Winner           int8 // -1 ongoing, 0/1 player win, 2 draw
-	WinReason        uint8
-	ActionLog        [][]byte
+	SelfPlayer                uint8
+	Turn                      int
+	TurnPlayer                uint8
+	Phase                     uint16
+	Players                   [2]PlayerState
+	CurrentChain              []ChainLink
+	AttackedThisTurn          map[uint32]bool // keyed by (uint32(controller)<<8) | uint32(seq)
+	OppNormalSummoned         bool
+	OppExtraSummons           int
+	SelfBoardBreakersUsed     int
+	OpponentInterruptionCount int
+	SelfActionsThisTurn       int
+	ActivatedThisTurn         map[uint32]int
+	LastHintType              uint8
+	LastSelectHint            [2]uint64
+	Winner                    int8 // -1 ongoing, 0/1 player win, 2 draw
+	WinReason                 uint8
+	ActionLog                 [][]byte
 }
 
 func NewBoardState() *BoardState {
 	bs := &BoardState{
-		AttackedThisTurn: make(map[uint32]bool),
-		Winner:           -1,
+		AttackedThisTurn:  make(map[uint32]bool),
+		ActivatedThisTurn: make(map[uint32]int),
+		Winner:            -1,
 	}
 	bs.Players[0].LP = 8000
 	bs.Players[1].LP = 8000
@@ -81,6 +88,12 @@ func (bs *BoardState) Reset() {
 	bs.Phase = 0
 	bs.CurrentChain = nil
 	clear(bs.AttackedThisTurn)
+	bs.OppNormalSummoned = false
+	bs.OppExtraSummons = 0
+	bs.SelfBoardBreakersUsed = 0
+	bs.OpponentInterruptionCount = 0
+	bs.SelfActionsThisTurn = 0
+	clear(bs.ActivatedThisTurn)
 	bs.LastHintType = 0
 	bs.LastSelectHint = [2]uint64{}
 	bs.Winner = -1
@@ -96,6 +109,7 @@ func (bs *BoardState) RecordAction(resp []byte) {
 	cp := make([]byte, len(resp))
 	copy(cp, resp)
 	bs.ActionLog = append(bs.ActionLog, cp)
+	bs.SelfActionsThisTurn++
 }
 
 // StateHash computes a lightweight, allocation-free 64-bit FNV-1a hash of the visible board state
@@ -130,6 +144,9 @@ func (bs *BoardState) StateHash() uint64 {
 	h = mixU32(h, uint32(bs.Turn))
 	h = mixU8(h, bs.TurnPlayer)
 	h = mixU32(h, uint32(bs.Phase))
+	h = mixU8(h, boolByte(bs.OppNormalSummoned))
+	h = mixU32(h, uint32(bs.OppExtraSummons))
+	h = mixU32(h, uint32(bs.SelfBoardBreakersUsed))
 
 	for p := 0; p < 2; p++ {
 		ps := &bs.Players[p]
@@ -228,6 +245,12 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			bs.Turn++
 			bs.TurnPlayer = b[0] & 0x1
 			clear(bs.AttackedThisTurn)
+			bs.OppNormalSummoned = false
+			bs.OppExtraSummons = 0
+			bs.SelfBoardBreakersUsed = 0
+			bs.OpponentInterruptionCount = 0
+			bs.SelfActionsThisTurn = 0
+			clear(bs.ActivatedThisTurn)
 			bs.LastHintType = 0
 			bs.LastSelectHint = [2]uint64{}
 		}
@@ -287,6 +310,9 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 					Position: pos,
 					Public:   code != 0,
 				})
+				if p != bs.SelfPlayer && code != 0 {
+					bs.OpponentInterruptionCount++
+				}
 			}
 		}
 
@@ -297,6 +323,9 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			prev := readLocInfoBytes(b[4:14])
 			curr := readLocInfoBytes(b[14:24])
 			moved := bs.removeCard(prev.Controller, prev.Location, prev.Sequence)
+			if prev.Controller != bs.SelfPlayer && moved.Code == 0 && code != 0 {
+				bs.OpponentInterruptionCount++
+			}
 			if code != 0 {
 				moved.Code = code
 			}
@@ -339,6 +368,7 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			p := b[0] & 0x1
 			loc := uint32(b[1])
 			if cards, err := protocol.ParseLocationQuery(b[2:]); err == nil {
+				bs.noteNewOpponentReveals(p, loc, cards)
 				bs.applyLocationQuery(p, loc, cards)
 			}
 		}
@@ -354,8 +384,30 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			copy(wrapped[4:], b[3:])
 			if cards, err := protocol.ParseLocationQuery(wrapped); err == nil && len(cards) > 0 && !cards[0].Empty {
 				if dst := bs.getCard(p, loc, seq); dst != nil {
+					oldCode := dst.Code
 					mergeQueriedCard(dst, cards[0])
+					if p != bs.SelfPlayer && oldCode == 0 && dst.Code != 0 {
+						bs.OpponentInterruptionCount++
+					}
 				}
+			}
+		}
+
+	case protocol.MsgSummoning:
+		if len(b) >= 5 {
+			controller := b[4] & 0x1
+			if controller != bs.SelfPlayer {
+				bs.OppNormalSummoned = true
+				bs.OpponentInterruptionCount++
+			}
+		}
+
+	case protocol.MsgSpSummoning:
+		if len(b) >= 5 {
+			controller := b[4] & 0x1
+			if controller != bs.SelfPlayer {
+				bs.OppExtraSummons++
+				bs.OpponentInterruptionCount++
 			}
 		}
 
@@ -374,10 +426,40 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 				Sequence:   cs,
 				Desc:       desc,
 			})
+			if cc == bs.SelfPlayer {
+				if bs.ActivatedThisTurn == nil {
+					bs.ActivatedThisTurn = make(map[uint32]int)
+				}
+				bs.ActivatedThisTurn[code]++
+			} else {
+				bs.OpponentInterruptionCount++
+			}
 		}
 
 	case protocol.MsgChainEnd:
 		bs.CurrentChain = bs.CurrentChain[:0]
+	}
+}
+
+func boolByte(v bool) uint8 {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func (bs *BoardState) noteNewOpponentReveals(player uint8, location uint32, cards []protocol.QueriedCard) {
+	if player == bs.SelfPlayer {
+		return
+	}
+	for seq, card := range cards {
+		if card.Empty || card.Code == 0 {
+			continue
+		}
+		previous := bs.getCard(player, uint8(location), uint32(seq))
+		if previous == nil || previous.Code == 0 {
+			bs.OpponentInterruptionCount++
+		}
 	}
 }
 

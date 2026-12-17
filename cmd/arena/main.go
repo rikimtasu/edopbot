@@ -309,7 +309,12 @@ func playMatch(
 
 		var lastSig uint64
 		repeatCount := 0
-		for step := 0; step < cfg.maxSteps; step++ {
+		decisionSteps := 0
+		hardLimit := cfg.maxSteps * 6
+		if hardLimit < 1200 {
+			hardLimit = 1200
+		}
+		for step := 0; step < hardLimit && decisionSteps < cfg.maxSteps; step++ {
 			if gameCtx.Err() != nil {
 				break
 			}
@@ -375,6 +380,14 @@ func playMatch(
 				if override, tripped := guards[ap].Check(boards[ap], idle, resp); tripped {
 					resp = override
 				}
+			}
+			// Trivial chain-window passes (14+ per Battle Step) should not burn the decision-step budget.
+			isTrivialChainPass := false
+			if ch, ok := pendingPrompt.(*protocol.SelectChainPrompt); ok && len(ch.Chains) == 0 {
+				isTrivialChainPass = true
+			}
+			if !isTrivialChainPass {
+				decisionSteps++
 			}
 			if cfg.verbose {
 				alts := sres.FormatCandidates(2)

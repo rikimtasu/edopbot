@@ -43,6 +43,7 @@ func main() {
 	brewExcludeMeta := flag.Bool("brew-exclude-meta", true, "Exclude top catalog meta archetypes in -brew novel hybrid mode")
 	listDeckTypes := flag.Bool("list-deck-types", false, "List offline Yu-Gi-Oh Meta deck-types for the selected -format and exit")
 	updateMeta := flag.Bool("update-meta", false, "Download latest TCG/OCG/Master Duel banlists, meta deck-types, and offline Japanese DB into ./data")
+	rotkURL := flag.String("rotk-url", "", "Optional comma-separated Road of the King report URL(s) or local saved .html file(s) for -update-meta")
 	guiMode := flag.Bool("gui", false, "Launch native desktop GUI window (powered by github.com/egoist/mygo)")
 	serveAddr := flag.String("serve", "", "Serve local offline Web UI on addr (e.g. 127.0.0.1:8080)")
 	optimize := flag.Bool("optimize", false, "Run seeded GA + hill-climbing ratio optimizer in CLI mode")
@@ -60,11 +61,18 @@ func main() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		log.Printf("Updating offline TCG/OCG/Master Duel banlists, meta deck-types, and Japanese card DB...")
+		var rotkURLs []string
+		for _, part := range strings.Split(*rotkURL, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				rotkURLs = append(rotkURLs, p)
+			}
+		}
 		res, err := deckbuilder.UpdateMetaData(ctx, deckbuilder.UpdateMetaConfig{
-			CDBPath:       *cdbPath,
-			JACDBPath:     *jaCDBPath,
-			LFListsDir:    *lflistsDir,
-			DeckTypesPath: *deckTypesPath,
+			CDBPath:        *cdbPath,
+			JACDBPath:      *jaCDBPath,
+			LFListsDir:     *lflistsDir,
+			DeckTypesPath:  *deckTypesPath,
+			ROTKReportURLs: rotkURLs,
 		})
 		if err != nil {
 			log.Fatalf("UpdateMetaData: %v", err)
@@ -75,12 +83,15 @@ func main() {
 		fmt.Printf("  MD Banlist  : %s (%dF / %dL / %dS, %d released cards)\n",
 			res.MDBanlist, res.MDForbidden, res.MDLimited, res.MDSemiLimited, res.MDReleased)
 		fmt.Printf("  Deck-Types  : %d unified TCG/OCG/MD archetypes\n", res.DeckTypesCount)
-	if res.YGOPRODeckTCGDecks > 0 || res.YGOPRODeckOCGDecks > 0 {
-		fmt.Printf("  YGOPRODeck  : %d TCG + %d OCG tournament decks merged\n", res.YGOPRODeckTCGDecks, res.YGOPRODeckOCGDecks)
-	}
-	if res.MyCardCards > 0 || res.MyCardArchetypes > 0 {
-		fmt.Printf("  MyCard OCG  : %d ranked card stats, %d archetypes\n", res.MyCardCards, res.MyCardArchetypes)
-	}
+		if res.YGOPRODeckTCGDecks > 0 || res.YGOPRODeckOCGDecks > 0 {
+			fmt.Printf("  YGOPRODeck  : %d TCG + %d OCG tournament decks merged\n", res.YGOPRODeckTCGDecks, res.YGOPRODeckOCGDecks)
+		}
+		if res.MyCardCards > 0 || res.MyCardArchetypes > 0 {
+			fmt.Printf("  MyCard OCG  : %d ranked card stats, %d archetypes\n", res.MyCardCards, res.MyCardArchetypes)
+		}
+		if res.ROTKReports > 0 {
+			fmt.Printf("  RoadOfKing  : %d OCG report(s), %d decks tabulated, %d archetypes merged\n", res.ROTKReports, res.ROTKDecks, res.ROTKMatched)
+		}
 		if !*listDeckTypes && !*guiMode && *serveAddr == "" && strings.TrimSpace(*autoBuild) == "" && !*autoBuildFromDeck && strings.TrimSpace(*batchDecks) == "" && *batchTop <= 0 && !*brewMode && strings.TrimSpace(*brewSeedCard) == "" && !*optimize {
 			return
 		}
@@ -107,6 +118,9 @@ func main() {
 			if bl.Format == deckbuilder.FormatMD {
 				fmt.Printf("  %2d. %-28s  MDPwr=%4.1f  MDTops=%3d  AvgMain=%d  id=%s\n",
 					i+1, dt.Name, dt.MDPower, dt.MDTops, dt.AvgMainMD, dt.ID)
+			} else if dt.ROTKTops > 0 {
+				fmt.Printf("  %2d. %-28s  TCG=%3d  OCG=%3d (ROTK=%2d/%.1f%%)  MD=%3d  id=%s\n",
+					i+1, dt.Name, dt.TCGTops, dt.OCGTops, dt.ROTKTops, dt.ROTKShare, dt.MDTops, dt.ID)
 			} else {
 				fmt.Printf("  %2d. %-28s  TCG=%3d  OCG=%3d  MD=%3d  AvgMain(T/O/M)=%d/%d/%d  id=%s\n",
 					i+1, dt.Name, dt.TCGTops, dt.OCGTops, dt.MDTops, dt.AvgMainTCG, dt.AvgMainOCG, dt.AvgMainMD, dt.ID)

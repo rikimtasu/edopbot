@@ -13,6 +13,7 @@ import (
 
 	"edopbot/internal/carddb"
 	"edopbot/internal/ocgcore"
+	"edopbot/internal/protocol"
 	"edopbot/internal/search"
 )
 
@@ -556,6 +557,119 @@ func fillBrewStaples(d *Deck, lookup *search.CardLookup, catalog *DeckTypeCatalo
 				cur++
 			}
 		}
+	}
+	fillBrewExtra(d, lookup, bl, 15)
+}
+
+// fillBrewExtra tops up brewed Extra Decks up to maxExtra (15) with native archetype Extra Deck
+// bosses/starters matching Main Deck setcodes first, then generic Link/matching-Rank Xyz staples.
+func fillBrewExtra(d *Deck, lookup *search.CardLookup, bl *Banlist, maxExtra int) {
+	if d == nil || lookup == nil || len(d.Extra) >= maxExtra {
+		return
+	}
+	setcodeFreq := make(map[uint16]int)
+	levelFreq := make(map[uint32]int)
+	for _, code := range d.Main {
+		cd := lookup.Cards[code]
+		if cd == nil {
+			continue
+		}
+		for _, sc := range cd.Setcodes {
+			if sc != 0 {
+				setcodeFreq[sc]++
+			}
+		}
+		if (cd.Type&protocol.TypeMonster) != 0 && cd.Level > 0 && cd.Level <= 12 {
+			levelFreq[cd.Level]++
+		}
+	}
+
+	type extraCand struct {
+		cd       *carddb.CardRecord
+		score    float64
+		native   bool
+		maxCopy  int
+	}
+	var nativePool, genericPool []extraCand
+	for _, cd := range lookup.Cards {
+		if cd == nil || !isExtraCard(cd) {
+			continue
+		}
+		if bl != nil && (!bl.IsFormatLegal(cd) || bl.MaxCopies(cd) <= 0) {
+			continue
+		}
+		isNative := false
+		for _, sc := range cd.Setcodes {
+			if sc != 0 && setcodeFreq[sc] >= 2 {
+				isNative = true
+				break
+			}
+		}
+		util := cardUtilityScore(cd) +
+			cd.Scores[carddb.IdxBossPayoff]*2.0 +
+			cd.Scores[carddb.IdxOmniNegate]*2.5 +
+			cd.Scores[carddb.IdxNegate]*1.8 +
+			cd.Scores[carddb.IdxQuickDisruption]*1.5 +
+			cd.Scores[carddb.IdxStarter]*1.6
+		if isNative {
+			copies := 1
+			if util >= 2.2 {
+				copies = 2
+			}
+			nativePool = append(nativePool, extraCand{cd: cd, score: util, native: true, maxCopy: copies})
+			continue
+		}
+		// Generic Link-2/3/4 or matching-Rank Xyz toolbox
+		isLink := (cd.Type & protocol.TypeLink) != 0
+		isXyz := (cd.Type & protocol.TypeXyz) != 0
+		if isLink && cd.Level >= 1 && cd.Level <= 4 {
+			desc := strings.ToLower(cd.Desc)
+			if strings.Contains(desc, "effect monster") || strings.Contains(desc, "2+ monster") || strings.Contains(desc, "2 monster") {
+				genericPool = append(genericPool, extraCand{cd: cd, score: util, maxCopy: 1})
+			}
+		} else if isXyz && levelFreq[cd.Level] >= 4 {
+			desc := strings.ToLower(cd.Desc)
+			if strings.Contains(desc, "level "+fmt.Sprintf("%d", cd.Level)+" monster") {
+				genericPool = append(genericPool, extraCand{cd: cd, score: util + 0.5, maxCopy: 1})
+			}
+		}
+	}
+
+	sortPool := func(pool []extraCand) {
+		sort.Slice(pool, func(i, j int) bool {
+			if pool[i].score != pool[j].score {
+				return pool[i].score > pool[j].score
+			}
+			return pool[i].cd.ID < pool[j].cd.ID
+		})
+	}
+	sortPool(nativePool)
+	sortPool(genericPool)
+
+	// Add up to 12 native archetype Extra Deck slots first.
+	nativeCap := maxExtra - 3
+	if nativeCap < 10 {
+		nativeCap = maxExtra
+	}
+	for _, c := range nativePool {
+		if len(d.Extra) >= nativeCap {
+			break
+		}
+		addCardToBrewDeck(d, c.cd.ID, c.maxCopy, lookup, bl, len(d.Main), maxExtra)
+	}
+	// Top up remaining slots to 15 with generic Extra Deck staples.
+	for _, c := range genericPool {
+		if len(d.Extra) >= maxExtra {
+			break
+		}
+		addCardToBrewDeck(d, c.cd.ID, 1, lookup, bl, len(d.Main), maxExtra)
+	}
+	// If still below maxExtra, fill any remaining slots from nativePool.
+	for _, c := range nativePool {
+		if len(d.Extra) >= maxExtra {
+			break
+		}
+		addCardToBrewDeck(d, c.cd.ID, c.maxCopy, lookup, bl, len(d.Main), maxExtra)
 	}
 }
 

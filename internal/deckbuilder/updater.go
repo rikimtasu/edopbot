@@ -43,6 +43,9 @@ type UpdateMetaConfig struct {
 	YGOPRODeckBase      string          // Optional override (default "https://ygoprodeck.com" when live)
 	YGOPRODeckPages     int             // Pages of 20 tournament decks per format (default 5 = up to 100 TCG + 100 OCG)
 	MyCardAnalyticsBase string          // Optional override (default "https://sapi.moecube.com:444" when live)
+	ROTKBase            string          // Optional override (default "https://roadoftheking.com" when live)
+	ROTKReportURLs      []string        // Optional explicit Road of the King report/tag URL(s) or local saved .html path(s)
+	ROTKMaxReports      int             // Max recent OCG Metagame Weekly posts to fetch (default 1 = latest post only)
 	JACDBPath           string          // Optional output path for offline Japanese cards.cdb (default "<dir of DeckTypesPath>/cards_ja.cdb")
 	JACDBURL         string             // Optional override for Japanese cards.cdb
 	StringsENURL     string             // Optional override for English strings.conf
@@ -64,6 +67,9 @@ type UpdateMetaResult struct {
 	YGOPRODeckOCGDecks int    `json:"ygoprodeck_ocg_decks,omitempty"`
 	MyCardCards        int    `json:"mycard_cards,omitempty"`
 	MyCardArchetypes   int    `json:"mycard_archetypes,omitempty"`
+	ROTKReports        int    `json:"rotk_reports,omitempty"`
+	ROTKDecks          int    `json:"rotk_decks,omitempty"`
+	ROTKMatched        int    `json:"rotk_matched,omitempty"`
 	Elapsed            string `json:"elapsed"`
 }
 
@@ -546,6 +552,10 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 	if myCardBase == "" && isDefaultLive {
 		myCardBase = "https://sapi.moecube.com:444"
 	}
+	rotkBase := cfg.ROTKBase
+	if rotkBase == "" && isDefaultLive {
+		rotkBase = "https://roadoftheking.com"
+	}
 
 	var (
 		ygpTCGDecks int
@@ -553,6 +563,9 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 		metaStaples *MetaStaples
 		myCardArchs []MyCardDeckStat
 		myCardCards int
+		rotkReports []ROTKReportSummary
+		rotkDecks   int
+		rotkMatched int
 		sources     = []string{"yugiohmeta.com", "masterduelmeta.com"}
 	)
 
@@ -614,18 +627,28 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 		}
 	}
 
+	if rotkBase != "" || len(cfg.ROTKReportURLs) > 0 {
+		if reps, rerr := fetchROTKReports(ctx, client, rotkBase, cfg.ROTKReportURLs, cfg.ROTKMaxReports); rerr == nil && len(reps) > 0 {
+			rotkReports = reps
+			rotkMatched, rotkDecks = mergeROTKIntoCatalog(bySlug, &order, reps)
+			sources = append(sources, "roadoftheking.com")
+		}
+	}
+
 	catOut := struct {
-		GeneratedAt      string           `json:"generated_at"`
-		Source           string           `json:"source"`
-		DeckTypes        []DeckTypeEntry  `json:"deck_types"`
-		MetaStaples      *MetaStaples     `json:"meta_staples,omitempty"`
-		MyCardArchetypes []MyCardDeckStat `json:"mycard_archetypes,omitempty"`
+		GeneratedAt      string              `json:"generated_at"`
+		Source           string              `json:"source"`
+		DeckTypes        []DeckTypeEntry     `json:"deck_types"`
+		MetaStaples      *MetaStaples        `json:"meta_staples,omitempty"`
+		MyCardArchetypes []MyCardDeckStat    `json:"mycard_archetypes,omitempty"`
+		ROTKReports      []ROTKReportSummary `json:"rotk_reports,omitempty"`
 	}{
 		GeneratedAt:      today.Format("2006-01-02"),
 		Source:           strings.Join(sources, ", "),
 		DeckTypes:        make([]DeckTypeEntry, 0, len(order)),
 		MetaStaples:      metaStaples,
 		MyCardArchetypes: myCardArchs,
+		ROTKReports:      rotkReports,
 	}
 	for _, slug := range order {
 		catOut.DeckTypes = append(catOut.DeckTypes, *bySlug[slug])
@@ -697,6 +720,9 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 		YGOPRODeckOCGDecks: ygpOCGDecks,
 		MyCardCards:        myCardCards,
 		MyCardArchetypes:   len(myCardArchs),
+		ROTKReports:        len(rotkReports),
+		ROTKDecks:          rotkDecks,
+		ROTKMatched:        rotkMatched,
 		Elapsed:            time.Since(start).Round(time.Millisecond).String(),
 	}, nil
 }

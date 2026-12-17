@@ -22,12 +22,15 @@ type CardWeight struct {
 	Rate   float64 `json:"r"` // percentage (0..100)
 }
 
-// DeckTypeEntry describes a meta deck archetype from Yu-Gi-Oh Meta (TCG/OCG) and Master Duel Meta (MD).
+// DeckTypeEntry describes a meta deck archetype from Yu-Gi-Oh Meta (TCG/OCG),
+// Master Duel Meta (MD), YGOPRODeck, and Road of the King (OCG CS reports).
 type DeckTypeEntry struct {
 	ID         string       `json:"id"`
 	Name       string       `json:"name"`
 	TCGTops    int          `json:"tcg_tops"`
 	OCGTops    int          `json:"ocg_tops"`
+	ROTKTops   int          `json:"rotk_tops,omitempty"`
+	ROTKShare  float64      `json:"rotk_share,omitempty"`
 	T3Tops     int          `json:"t3_tops"`
 	MDTops     int          `json:"md_tops,omitempty"`
 	MDPower    float64      `json:"md_power,omitempty"`
@@ -47,6 +50,8 @@ type DeckTypeSummary struct {
 	Name       string   `json:"name"`
 	TCGTops    int      `json:"tcg_tops"`
 	OCGTops    int      `json:"ocg_tops"`
+	ROTKTops   int      `json:"rotk_tops,omitempty"`
+	ROTKShare  float64  `json:"rotk_share,omitempty"`
 	T3Tops     int      `json:"t3_tops"`
 	MDTops     int      `json:"md_tops"`
 	MDPower    float64  `json:"md_power"`
@@ -75,13 +80,34 @@ type MyCardDeckStat struct {
 	SecondWR float64 `json:"second_wr"`
 }
 
+// ROTKArchetypeStat records one archetype's OCG CS top-cut count and metagame share
+// parsed from a Road of the King OCG Metagame Report.
+type ROTKArchetypeStat struct {
+	Name  string  `json:"name"`
+	Slug  string  `json:"slug,omitempty"`
+	Tops  int     `json:"tops"`
+	Share float64 `json:"share"` // percentage (0..100)
+}
+
+// ROTKReportSummary stores metadata and top-cut breakdown from a Road of the King
+// OCG Metagame Report (Japan / China Mainland CS tournament aggregation).
+type ROTKReportSummary struct {
+	Title       string              `json:"title"`
+	URL         string              `json:"url,omitempty"`
+	Date        string              `json:"date,omitempty"`
+	TotalDecks  int                 `json:"total_decks"`
+	Tournaments int                 `json:"tournaments,omitempty"`
+	Breakdown   []ROTKArchetypeStat `json:"breakdown,omitempty"`
+}
+
 // DeckTypeCatalog holds all offline deck-type entries.
 type DeckTypeCatalog struct {
-	GeneratedAt      string           `json:"generated_at"`
-	Source           string           `json:"source"`
-	DeckTypes        []DeckTypeEntry  `json:"deck_types"`
-	MetaStaples      *MetaStaples     `json:"meta_staples,omitempty"`
-	MyCardArchetypes []MyCardDeckStat `json:"mycard_archetypes,omitempty"`
+	GeneratedAt      string              `json:"generated_at"`
+	Source           string              `json:"source"`
+	DeckTypes        []DeckTypeEntry     `json:"deck_types"`
+	MetaStaples      *MetaStaples        `json:"meta_staples,omitempty"`
+	MyCardArchetypes []MyCardDeckStat    `json:"mycard_archetypes,omitempty"`
+	ROTKReports      []ROTKReportSummary `json:"rotk_reports,omitempty"`
 
 	byID   map[string]*DeckTypeEntry
 	byName map[string]*DeckTypeEntry
@@ -182,6 +208,8 @@ func (c *DeckTypeCatalog) Summaries(format string) []DeckTypeSummary {
 			Name:       dt.Name,
 			TCGTops:    dt.TCGTops,
 			OCGTops:    dt.OCGTops,
+			ROTKTops:   dt.ROTKTops,
+			ROTKShare:  dt.ROTKShare,
 			T3Tops:     dt.T3Tops,
 			MDTops:     dt.MDTops,
 			MDPower:    dt.MDPower,
@@ -204,6 +232,9 @@ func (c *DeckTypeCatalog) Summaries(format string) []DeckTypeSummary {
 		case FormatOCG:
 			if out[i].OCGTops != out[j].OCGTops {
 				return out[i].OCGTops > out[j].OCGTops
+			}
+			if out[i].ROTKShare != out[j].ROTKShare {
+				return out[i].ROTKShare > out[j].ROTKShare
 			}
 			if out[i].T3Tops != out[j].T3Tops {
 				return out[i].T3Tops > out[j].T3Tops

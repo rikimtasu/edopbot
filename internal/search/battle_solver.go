@@ -2,6 +2,7 @@ package search
 
 import (
 	"sort"
+	"strings"
 
 	"edopbot/internal/carddb"
 	"edopbot/internal/protocol"
@@ -29,12 +30,20 @@ type BattlePlan struct {
 }
 
 type battleAttacker struct {
-	seq    uint8
-	code   uint32
-	atk    int32
-	direct bool
-	value  float64
-	prot   ProtectionMask
+	seq      uint8
+	code     uint32
+	atk      int32
+	direct   bool
+	piercing bool
+	value    float64
+	prot     ProtectionMask
+}
+
+func hasPiercingBattleDamage(cd *carddb.CardRecord) bool {
+	if cd == nil || cd.Desc == "" {
+		return false
+	}
+	return strings.Contains(strings.ToLower(cd.Desc), "piercing battle damage")
 }
 
 type battleDefender struct {
@@ -89,12 +98,13 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 			continue
 		}
 		attackers = append(attackers, battleAttacker{
-			seq:    ac.Sequence,
-			code:   code,
-			atk:    atk,
-			direct: ac.DirectAttackable,
-			value:  cardRetentionValue(code, me, uint8(protocol.LocationMZone), uint32(ac.Sequence), st, lookup),
-			prot:   lookup.Protection(code),
+			seq:      ac.Sequence,
+			code:     code,
+			atk:      atk,
+			direct:   ac.DirectAttackable,
+			piercing: hasPiercingBattleDamage(lookup.Get(code)),
+			value:    cardRetentionValue(code, me, uint8(protocol.LocationMZone), uint32(ac.Sequence), st, lookup),
+			prot:     lookup.Protection(code),
 		})
 	}
 	if len(attackers) == 0 {
@@ -398,14 +408,19 @@ func evaluateBattleOutcome(att battleAttacker, def battleDefender) battleOutcome
 		switch {
 		case a > d:
 			destroyDef := !def.prot.Has(ProtBattleIndestructible)
+			dmg := int32(0)
 			sc := 0.0
+			if att.piercing {
+				dmg = a - d
+				sc += float64(dmg) * 0.0025
+			}
 			if destroyDef {
 				sc += def.value
 			}
 			return battleOutcome{
-				damage:            0,
+				damage:            dmg,
 				destroyDefender:   destroyDef,
-				valid:             destroyDef, // attacking an indestructible defense monster without damage is pointless
+				valid:             destroyDef || dmg > 0,
 				scoreContribution: sc,
 			}
 		case a < d:

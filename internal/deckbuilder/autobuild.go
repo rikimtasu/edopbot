@@ -367,10 +367,18 @@ func AutoBuildDeck(
 		}
 		query := strings.TrimSpace(cfg.DeckType)
 		if len(comboList) == 0 && query != "" {
-			// If query isn't an exact single catalog deck-type and contains "+", split as combo.
-			if (catalog == nil || catalog.Find(query) == nil) && strings.Contains(query, "+") {
+			// Explicit "A + B" requests always use multi-archetype combination building.
+			if strings.Contains(query, "+") {
 				for _, part := range strings.Split(query, "+") {
 					addCombo(part)
+				}
+			} else if strings.Contains(query, "/") && catalog != nil {
+				// For ROTK-style "A/B" hybrid catalog entries with sparse format card data,
+				// fall back to multi-archetype combination building so both engines are included.
+				if dtHit := catalog.Find(query); dtHit == nil || len(dtHit.OCGCards)+len(dtHit.TCGCards)+len(dtHit.MDCards) < 16 {
+					for _, part := range strings.Split(query, "/") {
+						addCombo(part)
+					}
 				}
 			}
 		}
@@ -385,6 +393,34 @@ func AutoBuildDeck(
 	var dt *DeckTypeEntry
 	if !hasSeeds && !isCombo && catalog != nil && query != "" {
 		dt = catalog.Find(query)
+		// If a slash-hybrid catalog entry (e.g. "Harpie/Amazoness" from ROTK) has sparse
+		// archetype engine cards for the selected format, build it as a proper hybrid combo.
+		if dt != nil && strings.Contains(dt.Name, "/") {
+			var fmtCards []CardWeight
+			switch bl.Format {
+			case FormatMD:
+				fmtCards = dt.MDCards
+			case FormatOCG:
+				fmtCards = dt.OCGCards
+			default:
+				fmtCards = dt.TCGCards
+			}
+			if len(fmtCards) < 16 {
+				parts := strings.Split(dt.Name, "/")
+				if len(parts) >= 2 {
+					comboList = comboList[:0]
+					for _, p := range parts {
+						if p = strings.TrimSpace(p); p != "" {
+							comboList = append(comboList, p)
+						}
+					}
+					if len(comboList) >= 2 {
+						isCombo = true
+						dt = nil
+					}
+				}
+			}
+		}
 	}
 	// If no deck type, combo, or seed deck specified, default to the #1 deck type for the selected format.
 	if !hasSeeds && !isCombo && dt == nil && query == "" && catalog != nil {

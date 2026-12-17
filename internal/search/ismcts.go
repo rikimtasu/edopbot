@@ -248,17 +248,26 @@ func effectiveThinkBudgetWithLookup(base time.Duration, st *state.BoardState, pr
 	}
 
 	if idle, ok := prompt.(*protocol.SelectIdleCmdPrompt); ok && st != nil && st.Phase == protocol.PhaseMain1 && len(st.CurrentChain) == 0 &&
-		(st.Turn == 1 || st.Turn == 2) && st.SelfActionsThisTurn == 0 && len(rootEdges) >= 4 &&
-		st.TurnPlayer == (idle.PlayerID&0x1) {
-		deep := base * 5 / 2
-		capBudget := base * 3
-		if capBudget > 1800*time.Millisecond {
-			capBudget = 1800 * time.Millisecond
+		(st.Turn == 1 || st.Turn == 2) && st.TurnPlayer == (idle.PlayerID&0x1) {
+		if st.SelfActionsThisTurn == 0 && len(rootEdges) >= 4 {
+			deep := base * 5 / 2
+			capBudget := base * 3
+			if capBudget > 1800*time.Millisecond {
+				capBudget = 1800 * time.Millisecond
+			}
+			if deep > capBudget {
+				deep = capBudget
+			}
+			return deep
 		}
-		if deep > capBudget {
-			deep = capBudget
+		// Focus extra search budget on mid-combo Extra Deck branching points (Link/Synchro/Xyz climb).
+		if st.SelfActionsThisTurn <= 3 && len(idle.SpSummonable) >= 2 && len(rootEdges) >= 5 {
+			comboBudget := base * 3 / 2
+			if comboBudget > 1200*time.Millisecond {
+				comboBudget = 1200 * time.Millisecond
+			}
+			return comboBudget
 		}
-		return deep
 	}
 
 	if len(rootEdges) <= 3 || (st != nil && st.Turn >= 3 && len(rootEdges) <= 4) {
@@ -1509,6 +1518,10 @@ func sampleTopKRolloutResponse(prompt protocol.Prompt, responses [][]byte, st *s
 	sort.SliceStable(candidates, func(i, j int) bool {
 		return candidates[i].prior > candidates[j].prior
 	})
+	// Take guaranteed lethal / lethal-unlocking moves deterministically during rollouts.
+	if best >= 16.0 {
+		return candidates[0].response
+	}
 	eligible := candidates[:0]
 	for _, option := range candidates {
 		if option.prior < best-6.0 || (best > 0 && option.prior < 0) {

@@ -270,14 +270,10 @@ ShimEnv* shim_env_create(const char* cards_cdb_path, const char* scripts_dir) {
             c.link_marker = static_cast<uint32_t>(c.defense);
             c.defense = 0;
         }
-        const int raw_lv = sqlite3_column_int(stmt, 6);
-        if (raw_lv < 0) {
-            c.level = static_cast<uint32_t>(-(raw_lv & 0xff));
-        } else {
-            c.level = static_cast<uint32_t>(raw_lv & 0xff);
-        }
-        c.lscale = static_cast<uint32_t>((raw_lv >> 24) & 0xff);
-        c.rscale = static_cast<uint32_t>((raw_lv >> 16) & 0xff);
+        const uint32_t raw_lv = static_cast<uint32_t>(sqlite3_column_int64(stmt, 6));
+        c.level = raw_lv & 0xffu;
+        c.lscale = (raw_lv >> 24) & 0xffu;
+        c.rscale = (raw_lv >> 16) & 0xffu;
         c.race = static_cast<uint64_t>(sqlite3_column_int64(stmt, 7));
         c.attribute = static_cast<uint32_t>(sqlite3_column_int64(stmt, 8));
 
@@ -577,6 +573,7 @@ void shim_duel_step(ShimDuel* duel, ShimStepResult* out) {
     int status = OCG_DUEL_STATUS_CONTINUE;
 
     constexpr int kMaxSteps = 100000;
+    constexpr size_t kMaxMsgBufBytes = 4 * 1024 * 1024;
     int steps = 0;
     while (steps < kMaxSteps) {
         ++steps;
@@ -586,6 +583,10 @@ void shim_duel_step(ShimDuel* duel, ShimStepResult* out) {
         const uint8_t* chunk = static_cast<const uint8_t*>(OCG_DuelGetMessage(duel->handle, &chunk_len));
         if (chunk && chunk_len > 0) {
             const size_t prev = duel->msg_buf.size();
+            if (prev + chunk_len > kMaxMsgBufBytes) {
+                out->status = SHIM_STATUS_ERROR;
+                break;
+            }
             duel->msg_buf.resize(prev + chunk_len);
             std::memcpy(duel->msg_buf.data() + prev, chunk, chunk_len);
 

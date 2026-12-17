@@ -863,7 +863,7 @@ func matchesCardSubtype(cd *carddb.CardRecord, sub string) bool {
 	case "continuous":
 		return (t & protocol.TypeContinuous) != 0
 	default:
-		return true
+		return false
 	}
 }
 

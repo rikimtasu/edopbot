@@ -107,7 +107,7 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 		return attackers[i].seq < attackers[j].seq
 	})
 	if len(attackers) > 6 {
-		attackers = attackers[:6]
+		attackers = attackers[len(attackers)-6:]
 	}
 
 	defenders := make([]battleDefender, 0, 6)
@@ -409,12 +409,9 @@ func evaluateBattleOutcome(att battleAttacker, def battleDefender) battleOutcome
 				scoreContribution: sc,
 			}
 		case a < d:
-			destroyAtt := !att.prot.Has(ProtBattleIndestructible)
+			// Attacking a higher-DEF monster inflicts recoil damage but does not destroy the attacker.
 			sc := -float64(d-a) * 0.0025
-			if destroyAtt {
-				sc -= att.value
-			}
-			return battleOutcome{damage: -(d - a), destroyAttacker: destroyAtt, valid: true, scoreContribution: sc}
+			return battleOutcome{damage: -(d - a), destroyAttacker: false, valid: true, scoreContribution: sc}
 		default:
 			return battleOutcome{valid: false}
 		}

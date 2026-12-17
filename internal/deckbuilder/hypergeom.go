@@ -291,12 +291,41 @@ func AnalyzeDeck(d *Deck, lookup *search.CardLookup) DeckReport {
 		if drawN > N {
 			drawN = N
 		}
-		pNoDup := 1.0
-		for _, k := range hoptMultiCounts {
-			pDup := HypergeomAtLeast(N, k, drawN, 2)
-			pNoDup *= (1.0 - pDup)
+		// Exact P(no HOPT group drawn >= 2 copies) via O(m * drawN) DP.
+		dupRate := 0.0
+		if len(hoptMultiCounts) > 0 && drawN >= 2 && N > 0 {
+			dp := make([]*big.Int, drawN+1)
+			for s := range dp {
+				dp[s] = big.NewInt(0)
+			}
+			dp[0] = big.NewInt(1)
+			sumK := 0
+			for _, k := range hoptMultiCounts {
+				sumK += k
+				bigK := big.NewInt(int64(k))
+				for s := drawN; s >= 1; s-- {
+					if dp[s-1].Sign() > 0 {
+						dp[s].Add(dp[s], new(big.Int).Mul(dp[s-1], bigK))
+					}
+				}
+			}
+			den := Comb(N, drawN)
+			if den.Sign() > 0 {
+				noDupWays := big.NewInt(0)
+				remN := N - sumK
+				for s := 0; s <= drawN; s++ {
+					if dp[s].Sign() == 0 {
+						continue
+					}
+					waysRest := Comb(remN, drawN-s)
+					if waysRest.Sign() > 0 {
+						noDupWays.Add(noDupWays, new(big.Int).Mul(dp[s], waysRest))
+					}
+				}
+				pNoDup, _ := new(big.Rat).SetFrac(noDupWays, den).Float64()
+				dupRate = 1.0 - pNoDup
+			}
 		}
-		dupRate := 1.0 - pNoDup
 		if dupRate < 0 {
 			dupRate = 0
 		}
@@ -665,25 +694,44 @@ func (ac *mainDeckAuditContext) canSynchroLevel(target uint32, hasExtraSynchroTu
 }
 
 func (ac *mainDeckAuditContext) canSummonChaosAngel() (bool, string) {
-	if ok, _ := ac.canSynchroLevel(10, false); ok {
-		return true, ""
-	}
 	// Chaos Angel: 1 Tuner + 1+ non-Tuner LIGHT or DARK monsters; any LIGHT or DARK monster can be treated as a Tuner.
-	for ldLv, ldCnt := range ac.lightDarkLevels {
+	// Check 1 standard Tuner + 1-2 LIGHT/DARK non-Tuner monsters.
+	for tLv := range ac.tunerLevels {
+		if tLv >= 10 {
+			continue
+		}
+		rem := 10 - tLv
+		if ac.lightDarkLevels[rem] >= 1 {
+			return true, ""
+		}
+		for lv1, c1 := range ac.lightDarkLevels {
+			if lv1 >= rem || c1 < 1 {
+				continue
+			}
+			lv2 := rem - lv1
+			need2 := 1
+			if lv2 == lv1 {
+				need2 = 2
+			}
+			if ac.lightDarkLevels[lv2] >= need2 {
+				return true, ""
+			}
+		}
+	}
+	// Check 1 LIGHT/DARK (treated as Tuner) + 1-2 LIGHT/DARK non-Tuner monsters.
+	for ldLv := range ac.lightDarkLevels {
 		if ldLv >= 10 {
 			continue
 		}
 		rem := 10 - ldLv
-		// 1 LIGHT/DARK + 1 other monster
 		if rem == ldLv {
-			if ac.levelCounts[rem] >= 2 {
+			if ac.lightDarkLevels[rem] >= 2 {
 				return true, ""
 			}
-		} else if ac.levelCounts[rem] >= 1 {
+		} else if ac.lightDarkLevels[rem] >= 1 {
 			return true, ""
 		}
-		// 1 LIGHT/DARK + 2 other monsters
-		for lv1, c1 := range ac.levelCounts {
+		for lv1, c1 := range ac.lightDarkLevels {
 			if lv1 >= rem {
 				continue
 			}
@@ -702,13 +750,12 @@ func (ac *mainDeckAuditContext) canSummonChaosAngel() (bool, string) {
 			if lv2 == lv1 {
 				need2++
 			}
-			if ac.levelCounts[lv2] >= need2 {
+			if ac.lightDarkLevels[lv2] >= need2 {
 				return true, ""
 			}
 		}
-		_ = ldCnt
 	}
-	return false, "No LIGHT/DARK or Tuner + non-Tuner Levels sum to 10 for Chaos Angel"
+	return false, "No LIGHT/DARK or Tuner + LIGHT/DARK non-Tuner Levels sum to 10 for Chaos Angel"
 }
 
 func canSummonExtraCard(cd *carddb.CardRecord, ac *mainDeckAuditContext, otherExtra []uint32, lookup *search.CardLookup) (bool, string) {

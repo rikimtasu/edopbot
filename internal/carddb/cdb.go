@@ -176,11 +176,7 @@ ORDER BY d.id;`
 			rec.DEF = 0
 		}
 
-		if rawLevel < 0 {
-			rec.Level = uint32(-(rawLevel & 0xff))
-		} else {
-			rec.Level = uint32(rawLevel & 0xff)
-		}
+		rec.Level = uint32(uint64(rawLevel) & 0xff)
 		rec.LScale = uint32((uint64(rawLevel) >> 24) & 0xff)
 		rec.RScale = uint32((uint64(rawLevel) >> 16) & 0xff)
 

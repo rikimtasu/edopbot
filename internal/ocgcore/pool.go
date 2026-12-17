@@ -19,13 +19,14 @@ type poolTask struct {
 
 // WorkerPool runs a fixed number of runtime.LockOSThread() goroutines over a shared Env.
 type WorkerPool struct {
-	env    *Env
-	size   int
-	tasks  chan poolTask
-	quit   chan struct{}
-	wg     sync.WaitGroup
-	mu     sync.RWMutex
-	closed bool
+	env       *Env
+	size      int
+	tasks     chan poolTask
+	quit      chan struct{}
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+	mu        sync.RWMutex
+	closed    bool
 }
 
 // NewWorkerPool starts numWorkers OS-locked worker goroutines (defaults to runtime.NumCPU()).
@@ -114,6 +115,8 @@ func (p *WorkerPool) Submit(ctx context.Context, fn JobFunc) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-p.quit:
+		return errors.New("ocgcore: worker pool closed")
 	case err := <-done:
 		return err
 	}
@@ -156,13 +159,10 @@ func (p *WorkerPool) RunParallel(ctx context.Context, count int, fn func(ctx con
 
 // Close signals workers to stop after finishing current jobs and waits for exit.
 func (p *WorkerPool) Close() {
+	// Signal quit first so any Submit blocked on p.tasks <- task unblocks and releases RLock.
+	p.closeOnce.Do(func() { close(p.quit) })
 	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return
-	}
 	p.closed = true
-	close(p.quit)
 	p.mu.Unlock()
 	p.wg.Wait()
 }

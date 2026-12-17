@@ -317,13 +317,14 @@ SELECT id, ot, alias, setcode0, setcode1, setcode2, setcode3,
        type, atk, def, level, lscale, rscale, link_marker, race, attribute, category,
        name, desc, script_path, via_alias, role_mask,
        s_starter, s_extender, s_handtrap, s_negate, s_omninegate, s_quick,
-       s_breaker, s_floodgate, s_draw, s_gy, s_boss, s_locks_extra
+       s_breaker, s_floodgate, s_draw, s_gy, s_boss, s_locks_extra, summon_procs
 FROM cards WHERE id = ?;`, id)
 
 	var c CardRecord
 	var sc0, sc1, sc2, sc3 uint16
 	var race, cat, mask int64
 	var viaAlias int
+	var procsJSON string
 	err := row.Scan(
 		&c.ID, &c.OT, &c.Alias, &sc0, &sc1, &sc2, &sc3,
 		&c.Type, &c.ATK, &c.DEF, &c.Level, &c.LScale, &c.RScale, &c.LinkMarker,
@@ -333,6 +334,7 @@ FROM cards WHERE id = ?;`, id)
 		&c.Scores[IdxNegate], &c.Scores[IdxOmniNegate], &c.Scores[IdxQuickDisruption],
 		&c.Scores[IdxBoardBreaker], &c.Scores[IdxFloodgate], &c.Scores[IdxDrawPower],
 		&c.Scores[IdxGYResource], &c.Scores[IdxBossPayoff], &c.Scores[IdxLocksExtraDeck],
+		&procsJSON,
 	)
 	if err != nil {
 		return nil, err
@@ -342,6 +344,43 @@ FROM cards WHERE id = ?;`, id)
 	c.Category = uint64(cat)
 	c.RoleMask = RoleMask(mask)
 	c.Analysis.ViaAlias = viaAlias != 0
+	c.Analysis.HasScript = c.Analysis.ScriptPath != ""
+	if procsJSON != "" && procsJSON != "null" {
+		_ = json.Unmarshal([]byte(procsJSON), &c.Analysis.SummonProcs)
+	}
+	if effRows, eerr := idx.db.Query(`
+SELECT var_name, cloned_from, type_expr, code_expr, category_expr,
+       property_expr, range_expr, target_range, count_limit, locks_extra_deck
+FROM card_effects WHERE card_id = ? ORDER BY eff_index;`, id); eerr == nil {
+		for effRows.Next() {
+			var ef ParsedEffect
+			var locks int
+			if err := effRows.Scan(&ef.VarName, &ef.ClonedFrom, &ef.TypeExpr, &ef.CodeExpr, &ef.CategoryExpr,
+				&ef.PropertyExpr, &ef.RangeExpr, &ef.TargetRange, &ef.CountLimit, &locks); err == nil {
+				ef.LocksExtraDeck = locks != 0
+				c.Analysis.Effects = append(c.Analysis.Effects, ef)
+			}
+		}
+		_ = effRows.Close()
+	}
+	if nameRows, nerr := idx.db.Query(`SELECT listed_id FROM card_listed_names WHERE card_id = ?;`, id); nerr == nil {
+		for nameRows.Next() {
+			var lid uint32
+			if err := nameRows.Scan(&lid); err == nil {
+				c.Analysis.ListedNames = append(c.Analysis.ListedNames, lid)
+			}
+		}
+		_ = nameRows.Close()
+	}
+	if serRows, serr := idx.db.Query(`SELECT setcode FROM card_listed_series WHERE card_id = ?;`, id); serr == nil {
+		for serRows.Next() {
+			var sc uint16
+			if err := serRows.Scan(&sc); err == nil {
+				c.Analysis.ListedSeries = append(c.Analysis.ListedSeries, sc)
+			}
+		}
+		_ = serRows.Close()
+	}
 	return &c, nil
 }
 
@@ -370,7 +409,7 @@ SELECT id, ot, alias, setcode0, setcode1, setcode2, setcode3,
        type, atk, def, level, lscale, rscale, link_marker, race, attribute, category,
        name, desc, script_path, via_alias, role_mask,
        s_starter, s_extender, s_handtrap, s_negate, s_omninegate, s_quick,
-       s_breaker, s_floodgate, s_draw, s_gy, s_boss, s_locks_extra
+       s_breaker, s_floodgate, s_draw, s_gy, s_boss, s_locks_extra, summon_procs
 FROM cards;`)
 	if err != nil {
 		return nil, err
@@ -383,6 +422,7 @@ FROM cards;`)
 		var sc0, sc1, sc2, sc3 uint16
 		var race, cat, mask int64
 		var viaAlias int
+		var procsJSON string
 		if err := rows.Scan(
 			&c.ID, &c.OT, &c.Alias, &sc0, &sc1, &sc2, &sc3,
 			&c.Type, &c.ATK, &c.DEF, &c.Level, &c.LScale, &c.RScale, &c.LinkMarker,
@@ -392,6 +432,7 @@ FROM cards;`)
 			&c.Scores[IdxNegate], &c.Scores[IdxOmniNegate], &c.Scores[IdxQuickDisruption],
 			&c.Scores[IdxBoardBreaker], &c.Scores[IdxFloodgate], &c.Scores[IdxDrawPower],
 			&c.Scores[IdxGYResource], &c.Scores[IdxBossPayoff], &c.Scores[IdxLocksExtraDeck],
+			&procsJSON,
 		); err != nil {
 			return nil, err
 		}
@@ -400,9 +441,58 @@ FROM cards;`)
 		c.Category = uint64(cat)
 		c.RoleMask = RoleMask(mask)
 		c.Analysis.ViaAlias = viaAlias != 0
+		c.Analysis.HasScript = c.Analysis.ScriptPath != ""
+		if procsJSON != "" && procsJSON != "null" {
+			_ = json.Unmarshal([]byte(procsJSON), &c.Analysis.SummonProcs)
+		}
 		out[c.ID] = c
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if effRows, eerr := idx.db.Query(`
+SELECT card_id, var_name, cloned_from, type_expr, code_expr, category_expr,
+       property_expr, range_expr, target_range, count_limit, locks_extra_deck
+FROM card_effects ORDER BY card_id, eff_index;`); eerr == nil {
+		for effRows.Next() {
+			var cid uint32
+			var ef ParsedEffect
+			var locks int
+			if err := effRows.Scan(&cid, &ef.VarName, &ef.ClonedFrom, &ef.TypeExpr, &ef.CodeExpr, &ef.CategoryExpr,
+				&ef.PropertyExpr, &ef.RangeExpr, &ef.TargetRange, &ef.CountLimit, &locks); err == nil {
+				if c := out[cid]; c != nil {
+					ef.LocksExtraDeck = locks != 0
+					c.Analysis.Effects = append(c.Analysis.Effects, ef)
+				}
+			}
+		}
+		_ = effRows.Close()
+	}
+	if nameRows, nerr := idx.db.Query(`SELECT card_id, listed_id FROM card_listed_names;`); nerr == nil {
+		for nameRows.Next() {
+			var cid, lid uint32
+			if err := nameRows.Scan(&cid, &lid); err == nil {
+				if c := out[cid]; c != nil {
+					c.Analysis.ListedNames = append(c.Analysis.ListedNames, lid)
+				}
+			}
+		}
+		_ = nameRows.Close()
+	}
+	if serRows, serr := idx.db.Query(`SELECT card_id, setcode FROM card_listed_series;`); serr == nil {
+		for serRows.Next() {
+			var cid uint32
+			var sc uint16
+			if err := serRows.Scan(&cid, &sc); err == nil {
+				if c := out[cid]; c != nil {
+					c.Analysis.ListedSeries = append(c.Analysis.ListedSeries, sc)
+				}
+			}
+		}
+		_ = serRows.Close()
+	}
+	return out, nil
 }
 
 // LoadSynergyAdj loads directed synergy adjacency lists (srcID -> dstID -> weight).

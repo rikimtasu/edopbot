@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,7 +71,9 @@ func DefaultLocalPicsDirs(picsDir, cdbPath string) []string {
 			filepath.Join(home, "EDOPro", "pics"),
 		)
 	}
-	raw = append(raw, `C:\ProjectIgnis\pics`)
+	if runtime.GOOS == "windows" {
+		raw = append(raw, `C:\ProjectIgnis\pics`)
+	}
 
 	seen := make(map[string]bool, len(raw))
 	out := make([]string, 0, len(raw))
@@ -80,7 +83,10 @@ func DefaultLocalPicsDirs(picsDir, cdbPath string) []string {
 			continue
 		}
 		clean := filepath.Clean(d)
-		key := strings.ToLower(clean)
+		key := clean
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(clean)
+		}
 		if seen[key] {
 			continue
 		}
@@ -340,7 +346,7 @@ func (s *OfflineArtStore) Get(code uint32) (data []byte, mime string, etag strin
 
 	// Layer 1a: indexed local pics/ file
 	if hasFile {
-		if raw, err := os.ReadFile(filePath); err == nil && len(raw) > 0 {
+		if raw, err := readBoundedArtFile(filePath); err == nil && len(raw) > 0 {
 			m := artMimeFromExt(filepath.Ext(filePath), raw)
 			return raw, m, computeArtETag(code, raw), true
 		}
@@ -447,6 +453,10 @@ func (s *OfflineArtStore) ImportDir(dir string) (imported int, skipped int, err 
 			skipped++
 			return nil
 		}
+		if !strings.HasPrefix(http.DetectContentType(raw), "image/") {
+			skipped++
+			return nil
+		}
 		mime := artMimeFromExt(ext, raw)
 		if _, execErr := stmt.Exec(code, mime, raw); execErr != nil {
 			return execErr
@@ -531,7 +541,7 @@ func (s *OfflineArtStore) ImportDir(dir string) (imported int, skipped int, err 
 				skipped++
 				continue
 			}
-			raw, readErr := os.ReadFile(full)
+			raw, readErr := readBoundedArtFile(full)
 			if readErr != nil || len(raw) == 0 || len(raw) > maxArtBlobBytes {
 				skipped++
 				continue
@@ -648,13 +658,36 @@ func (s *OfflineArtStore) SyncDeckArt(ctx context.Context, codes []uint32) (sync
 	return synced, skipped, failed, nil
 }
 
+func readBoundedArtFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxArtBlobBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxArtBlobBytes {
+		return nil, fmt.Errorf("art file exceeds %d byte limit", maxArtBlobBytes)
+	}
+	return raw, nil
+}
+
 func readCachedZipFile(f *zip.File) ([]byte, error) {
 	rc, err := f.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer rc.Close()
-	return io.ReadAll(io.LimitReader(rc, maxArtBlobBytes))
+	raw, err := io.ReadAll(io.LimitReader(rc, maxArtBlobBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxArtBlobBytes {
+		return nil, fmt.Errorf("art archive entry exceeds %d byte limit", maxArtBlobBytes)
+	}
+	return raw, nil
 }
 
 func isSupportedArtExt(ext string) bool {

@@ -24,6 +24,7 @@ type CardInstance struct {
 	BaseDefense  int32
 	Position     uint32
 	OverlayCount int
+	Overlays     []uint32
 	Public       bool
 }
 
@@ -111,6 +112,93 @@ func (bs *BoardState) Reset() {
 	for p := 0; p < 2; p++ {
 		bs.Players[p] = PlayerState{LP: 8000}
 	}
+}
+
+// Clone returns a deep copy of BoardState suitable for isolated search simulations.
+func (bs *BoardState) Clone() *BoardState {
+	if bs == nil {
+		return NewBoardState()
+	}
+	cloneCard := func(c CardInstance) CardInstance {
+		if len(c.Overlays) > 0 {
+			c.Overlays = append([]uint32(nil), c.Overlays...)
+		}
+		return c
+	}
+	cloneCards := func(src []CardInstance) []CardInstance {
+		if len(src) == 0 {
+			return nil
+		}
+		dst := make([]CardInstance, len(src))
+		for i := range src {
+			dst[i] = cloneCard(src[i])
+		}
+		return dst
+	}
+
+	cp := &BoardState{
+		SelfPlayer:                bs.SelfPlayer,
+		Turn:                      bs.Turn,
+		TurnPlayer:                bs.TurnPlayer,
+		Phase:                     bs.Phase,
+		AttackedThisTurn:          make(map[uint32]bool, len(bs.AttackedThisTurn)),
+		ActiveAttackerSeq:         bs.ActiveAttackerSeq,
+		OppNormalSummoned:         bs.OppNormalSummoned,
+		OppExtraSummons:           bs.OppExtraSummons,
+		SelfBoardBreakersUsed:     bs.SelfBoardBreakersUsed,
+		OpponentInterruptionCount: bs.OpponentInterruptionCount,
+		SelfActionsThisTurn:       bs.SelfActionsThisTurn,
+		SelfSummonsThisTurn:       bs.SelfSummonsThisTurn,
+		ActivatedThisTurn:         make(map[uint32]int, len(bs.ActivatedThisTurn)),
+		LastHintType:              bs.LastHintType,
+		LastHintCardCode:          bs.LastHintCardCode,
+		LastSelectHint:            bs.LastSelectHint,
+		Winner:                    bs.Winner,
+		WinReason:                 bs.WinReason,
+	}
+	if len(bs.CurrentChain) > 0 {
+		cp.CurrentChain = append([]ChainLink(nil), bs.CurrentChain...)
+	}
+	for k, v := range bs.AttackedThisTurn {
+		cp.AttackedThisTurn[k] = v
+	}
+	for k, v := range bs.ActivatedThisTurn {
+		cp.ActivatedThisTurn[k] = v
+	}
+	for p := 0; p < 2; p++ {
+		if len(bs.OppKnownHand[p]) > 0 {
+			cp.OppKnownHand[p] = append([]uint32(nil), bs.OppKnownHand[p]...)
+		}
+		srcP := &bs.Players[p]
+		dstP := &cp.Players[p]
+		dstP.LP = srcP.LP
+		dstP.DeckCount = srcP.DeckCount
+		dstP.Hand = cloneCards(srcP.Hand)
+		dstP.Grave = cloneCards(srcP.Grave)
+		dstP.Removed = cloneCards(srcP.Removed)
+		dstP.Extra = cloneCards(srcP.Extra)
+		for i := range srcP.MZone {
+			if srcP.MZone[i] != nil {
+				c := cloneCard(*srcP.MZone[i])
+				dstP.MZone[i] = &c
+			}
+		}
+		for i := range srcP.SZone {
+			if srcP.SZone[i] != nil {
+				c := cloneCard(*srcP.SZone[i])
+				dstP.SZone[i] = &c
+			}
+		}
+	}
+	if len(bs.ActionLog) > 0 {
+		cp.ActionLog = make([][]byte, len(bs.ActionLog))
+		for i, b := range bs.ActionLog {
+			if len(b) > 0 {
+				cp.ActionLog[i] = append([]byte(nil), b...)
+			}
+		}
+	}
+	return cp
 }
 
 // RecordAction appends a compact copy of a binary response to ActionLog for deterministic replay.
@@ -600,6 +688,15 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			if code != 0 {
 				moved.Code = code
 			}
+			prevOnField := (uint32(prev.Location)&protocol.LocationOnField) != 0 && (uint32(prev.Location)&protocol.LocationOverlay) == 0
+			currOnField := (uint32(curr.Location)&protocol.LocationOnField) != 0 && (uint32(curr.Location)&protocol.LocationOverlay) == 0
+			if prevOnField && !currOnField {
+				moved.Attack = moved.BaseAttack
+				moved.Defense = moved.BaseDefense
+				moved.OverlayCount = 0
+				moved.Overlays = nil
+				moved.Public = false
+			}
 			moved.Position = curr.Position
 			if (curr.Position & protocol.PosFaceUp) != 0 {
 				moved.Public = true
@@ -676,9 +773,7 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 					c.Code = code
 				}
 				c.Position = cp
-				if (cp & protocol.PosFaceUp) != 0 {
-					c.Public = true
-				}
+				c.Public = (cp & protocol.PosFaceUp) != 0
 			}
 		}
 
@@ -993,7 +1088,19 @@ func (bs *BoardState) getCard(con, loc uint8, seq uint32) *CardInstance {
 
 func (bs *BoardState) removeCard(con, loc uint8, seq uint32) CardInstance {
 	ps := &bs.Players[con&0x1]
-	if loc == 0 || (uint32(loc)&protocol.LocationOverlay) != 0 {
+	if loc == 0 {
+		return CardInstance{}
+	}
+	if (uint32(loc) & protocol.LocationOverlay) != 0 {
+		baseLoc := uint32(loc) &^ protocol.LocationOverlay
+		if baseLoc == protocol.LocationMZone && seq < 7 && ps.MZone[seq] != nil {
+			if ps.MZone[seq].OverlayCount > 0 {
+				ps.MZone[seq].OverlayCount--
+			}
+			if len(ps.MZone[seq].Overlays) > 0 {
+				ps.MZone[seq].Overlays = ps.MZone[seq].Overlays[:len(ps.MZone[seq].Overlays)-1]
+			}
+		}
 		return CardInstance{}
 	}
 	switch uint32(loc) {
@@ -1002,6 +1109,7 @@ func (bs *BoardState) removeCard(con, loc uint8, seq uint32) CardInstance {
 			ps.DeckCount--
 		}
 	case protocol.LocationMZone:
+		delete(bs.AttackedThisTurn, (uint32(con&0x1)<<8)|seq)
 		if seq < 7 && ps.MZone[seq] != nil {
 			c := *ps.MZone[seq]
 			ps.MZone[seq] = nil
@@ -1043,7 +1151,17 @@ func (bs *BoardState) removeCard(con, loc uint8, seq uint32) CardInstance {
 
 func (bs *BoardState) addCard(con, loc uint8, seq uint32, card CardInstance) {
 	ps := &bs.Players[con&0x1]
-	if loc == 0 || (uint32(loc)&protocol.LocationOverlay) != 0 {
+	if loc == 0 {
+		return
+	}
+	if (uint32(loc) & protocol.LocationOverlay) != 0 {
+		baseLoc := uint32(loc) &^ protocol.LocationOverlay
+		if baseLoc == protocol.LocationMZone && seq < 7 && ps.MZone[seq] != nil {
+			ps.MZone[seq].OverlayCount++
+			if card.Code != 0 {
+				ps.MZone[seq].Overlays = append(ps.MZone[seq].Overlays, card.Code)
+			}
+		}
 		return
 	}
 	switch uint32(loc) {
@@ -1246,6 +1364,11 @@ func mergeQueriedCard(dst *CardInstance, q protocol.QueriedCard) {
 	}
 	if (q.Flags & protocol.QueryOverlayCard) != 0 {
 		dst.OverlayCount = len(q.Overlays)
+		if len(q.Overlays) > 0 {
+			dst.Overlays = append([]uint32(nil), q.Overlays...)
+		} else {
+			dst.Overlays = nil
+		}
 	}
 	if (q.Flags & protocol.QueryLink) != 0 {
 		dst.Link = q.Link

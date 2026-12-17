@@ -527,6 +527,9 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 				if f > bestFit+1e-6 {
 					bestFit = f
 					improved = true
+					if bestG[i] <= minCaps[i] {
+						break
+					}
 				} else {
 					bestG[i]++
 					bestG[j]--

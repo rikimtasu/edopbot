@@ -44,7 +44,7 @@ func ParseLocationQuery(buf []byte) ([]QueriedCard, error) {
 		return nil, fmt.Errorf("protocol: short query buffer (%d bytes)", len(buf))
 	}
 	bodyLen := int(binary.LittleEndian.Uint32(buf[:4]))
-	if 4+bodyLen > len(buf) {
+	if bodyLen < 0 || 4+bodyLen > len(buf) {
 		return nil, fmt.Errorf("protocol: query body len %d exceeds buffer %d", bodyLen, len(buf))
 	}
 	r := byteReader{b: buf[4 : 4+bodyLen]}
@@ -75,117 +75,114 @@ func parseOneQuery(r *byteReader) (QueriedCard, error) {
 			return qc, fmt.Errorf("protocol: invalid query chunk size %d (rem %d)", chunkSize, r.rem())
 		}
 		chunkStart := r.off
+		chunkEnd := chunkStart + int(chunkSize)
 		flag, err := r.u32()
 		if err != nil {
 			return qc, err
 		}
+		r.off = chunkEnd
 		if flag == QueryEnd {
 			return qc, nil
 		}
+		cr := byteReader{b: r.b[chunkStart+4 : chunkEnd]}
 		qc.Flags |= flag
 		switch flag {
 		case QueryCode:
-			qc.Code, err = r.u32()
+			qc.Code, err = cr.u32()
 		case QueryPosition:
-			qc.Position, err = r.u32()
+			qc.Position, err = cr.u32()
 		case QueryAlias:
-			qc.Alias, err = r.u32()
+			qc.Alias, err = cr.u32()
 		case QueryType:
-			qc.Type, err = r.u32()
+			qc.Type, err = cr.u32()
 		case QueryLevel:
-			qc.Level, err = r.u32()
+			qc.Level, err = cr.u32()
 		case QueryRank:
-			qc.Rank, err = r.u32()
+			qc.Rank, err = cr.u32()
 		case QueryAttribute:
-			qc.Attribute, err = r.u32()
+			qc.Attribute, err = cr.u32()
 		case QueryRace:
-			qc.Race, err = r.u64()
+			qc.Race, err = cr.u64()
 		case QueryAttack:
 			var v uint32
-			v, err = r.u32()
+			v, err = cr.u32()
 			qc.Attack = int32(v)
 		case QueryDefense:
 			var v uint32
-			v, err = r.u32()
+			v, err = cr.u32()
 			qc.Defense = int32(v)
 		case QueryBaseAttack:
 			var v uint32
-			v, err = r.u32()
+			v, err = cr.u32()
 			qc.BaseAttack = int32(v)
 		case QueryBaseDefense:
 			var v uint32
-			v, err = r.u32()
+			v, err = cr.u32()
 			qc.BaseDefense = int32(v)
 		case QueryReason:
-			qc.Reason, err = r.u32()
+			qc.Reason, err = cr.u32()
 		case QueryOwner:
-			qc.Owner, err = r.u8()
+			qc.Owner, err = cr.u8()
 		case QueryStatus:
-			qc.Status, err = r.u32()
+			qc.Status, err = cr.u32()
 		case QueryIsPublic:
-			qc.IsPublic, err = r.u8()
+			qc.IsPublic, err = cr.u8()
 		case QueryLScale:
-			qc.LScale, err = r.u32()
+			qc.LScale, err = cr.u32()
 		case QueryRScale:
-			qc.RScale, err = r.u32()
+			qc.RScale, err = cr.u32()
 		case QueryIsHidden:
-			qc.IsHidden, err = r.u8()
+			qc.IsHidden, err = cr.u8()
 		case QueryCover:
-			qc.Cover, err = r.u32()
+			qc.Cover, err = cr.u32()
 		case QueryReasonCard:
-			qc.ReasonCard, err = r.locInfo()
+			qc.ReasonCard, err = cr.locInfo()
 		case QueryEquipCard:
-			qc.EquipCard, err = r.locInfo()
+			qc.EquipCard, err = cr.locInfo()
 		case QueryTargetCard:
-			var cnt uint32
-			cnt, err = r.u32()
+			var cnt int
+			cnt, err = cr.readCount(10)
 			if err == nil {
 				qc.TargetCards = make([]LocInfo, cnt)
 				for i := range qc.TargetCards {
-					qc.TargetCards[i], err = r.locInfo()
+					qc.TargetCards[i], err = cr.locInfo()
 					if err != nil {
 						break
 					}
 				}
 			}
 		case QueryOverlayCard:
-			var cnt uint32
-			cnt, err = r.u32()
+			var cnt int
+			cnt, err = cr.readCount(4)
 			if err == nil {
 				qc.Overlays = make([]uint32, cnt)
 				for i := range qc.Overlays {
-					qc.Overlays[i], err = r.u32()
+					qc.Overlays[i], err = cr.u32()
 					if err != nil {
 						break
 					}
 				}
 			}
 		case QueryCounters:
-			var cnt uint32
-			cnt, err = r.u32()
+			var cnt int
+			cnt, err = cr.readCount(4)
 			if err == nil {
 				qc.Counters = make([]uint32, cnt)
 				for i := range qc.Counters {
-					qc.Counters[i], err = r.u32()
+					qc.Counters[i], err = cr.u32()
 					if err != nil {
 						break
 					}
 				}
 			}
 		case QueryLink:
-			qc.Link, err = r.u32()
+			qc.Link, err = cr.u32()
 			if err == nil {
-				qc.LinkMarker, err = r.u32()
+				qc.LinkMarker, err = cr.u32()
 			}
-		default:
-			r.off = chunkStart + int(chunkSize)
 		}
 		if err != nil {
 			return qc, err
-		}
-		// Ensure alignment with declared chunkSize
-		if r.off != chunkStart+int(chunkSize) {
-			r.off = chunkStart + int(chunkSize)
 		}
 	}
 }

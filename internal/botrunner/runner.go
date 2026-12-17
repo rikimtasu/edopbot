@@ -420,8 +420,11 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 			if cfg.Lookup == nil || len(side) == 0 {
 				return main, extra, side
 			}
-			// After losing Game 1 we choose to go 1st; after winning we expect opponent to make us go 2nd.
-			expectFirst := !lastWon
+			// After losing we pick turn order (PreferFirst); after winning we expect opponent to pick 1st.
+			expectFirst := false
+			if !lastWon {
+				expectFirst = cfg.Client.PreferFirst
+			}
 			curDeck := &deckbuilder.Deck{
 				Name:  "live",
 				Main:  append([]uint32(nil), main...),

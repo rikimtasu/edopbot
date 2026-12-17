@@ -298,7 +298,15 @@ func LoadBanlistCatalog(dir string) (*BanlistCatalog, error) {
 			}
 			parsed, perr := ParseLFList(bytes.NewReader(raw))
 			if perr == nil {
+				seenFmt := make(map[string]bool)
 				for _, bl := range parsed {
+					if bl.Format != FormatNone && seenFmt[bl.Format] {
+						cat.ByKey[strings.ToLower(bl.Name)] = bl
+						continue
+					}
+					if bl.Format != FormatNone {
+						seenFmt[bl.Format] = true
+					}
 					addList(bl)
 				}
 			}
@@ -322,7 +330,15 @@ func LoadBanlistCatalog(dir string) (*BanlistCatalog, error) {
 				if perr != nil {
 					return nil, fmt.Errorf("parse %s: %w", e.Name(), perr)
 				}
+				seenFmt := make(map[string]bool)
 				for _, bl := range parsed {
+					if bl.Format != FormatNone && seenFmt[bl.Format] {
+						cat.ByKey[strings.ToLower(bl.Name)] = bl
+						continue
+					}
+					if bl.Format != FormatNone {
+						seenFmt[bl.Format] = true
+					}
 					addList(bl)
 				}
 			}

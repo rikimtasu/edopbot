@@ -96,19 +96,25 @@ func (c *Client) Run(ctx context.Context) error {
 	if c.cfg.ProVersion != 0 {
 		proVer = c.cfg.ProVersion
 	}
-	for attempt := 0; attempt < 10; attempt++ {
+	verAttempts := 0
+	for verAttempts < 10 {
 		res, err := c.runOnce(ctx, proVer, ver)
 		if res.retryVer != nil {
+			verAttempts++
 			c.logf("Server requested version %s (was %s); reconnecting...", res.retryVer.String(), ver.String())
 			ver = *res.retryVer
 			continue
 		}
 		if res.retryProVer != 0 && res.retryProVer != proVer {
+			verAttempts++
 			c.logf("Server requested legacy PRO_VERSION 0x%04x (was 0x%04x); reconnecting...", res.retryProVer, proVer)
 			proVer = res.retryProVer
 			continue
 		}
 		if res.roomNotReady {
+			if !c.cfg.WaitForHost {
+				verAttempts++
+			}
 			c.logf("Host TCP open but room not initialized yet; retrying in 1s...")
 			select {
 			case <-ctx.Done():
@@ -225,6 +231,12 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 		readyPlayers     = make(map[uint8]bool)
 		catchingUp       bool
 		inDuel           bool
+		siding           bool
+		prevMain         []uint32
+		prevExtra        []uint32
+		prevSide         []uint32
+		lastPrompt       Prompt
+		triedWireResps   map[string]bool
 		handChoice       = c.cfg.HandChoice
 		mainDeck         = append([]uint32(nil), c.cfg.MainDeck...)
 		extraDeck        = append([]uint32(nil), c.cfg.ExtraDeck...)
@@ -355,7 +367,7 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 						return runOnceOutcome{}, err
 					}
 					requestedDuelist = true
-				} else if !sentDeck {
+				} else if myPos != 7 && !sentDeck {
 					if err := sendDeckAndReady(); err != nil {
 						return runOnceOutcome{}, err
 					}
@@ -425,6 +437,17 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 			if em.Type == ErrTypeVer && em.Code > 0 && em.Code <= 0xffff && uint16(em.Code) != proVer {
 				return runOnceOutcome{retryProVer: uint16(em.Code)}, nil
 			}
+			if em.Type == ErrTypeSide && siding && len(prevMain) > 0 {
+				c.logf("Host %s -> reverting Bo3 side swap and submitting pre-side deck", em.Describe())
+				mainDeck = append([]uint32(nil), prevMain...)
+				extraDeck = append([]uint32(nil), prevExtra...)
+				sideDeck = append([]uint32(nil), prevSide...)
+				siding = false
+				if err := WriteFrame(conn, CTOSUpdateDeck, EncodeUpdateDeck(mainDeck, extraDeck, sideDeck)); err != nil {
+					return runOnceOutcome{}, err
+				}
+				continue
+			}
 			if em.Type == ErrTypeDeck && !inDuel && autoFixDeckError(em.DeckCardCode) {
 				c.logf("Host %s -> auto-trimmed 1 copy of card %d and retrying Ready", em.Describe(), em.DeckCardCode)
 				if err := sendDeckAndReady(); err != nil {
@@ -454,6 +477,10 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 			}
 
 		case STOCChangeSide:
+			prevMain = append([]uint32(nil), mainDeck...)
+			prevExtra = append([]uint32(nil), extraDeck...)
+			prevSide = append([]uint32(nil), sideDeck...)
+			siding = true
 			if c.handlers.OnChangeSide != nil {
 				seenCopy := append([]uint32(nil), oppSeenCards...)
 				newMain, newExtra, newSide := c.handlers.OnChangeSide(lastWon, seenCopy, mainDeck, extraDeck, sideDeck)
@@ -476,6 +503,9 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 
 		case STOCDuelStart:
 			inDuel = true
+			siding = false
+			lastPrompt = nil
+			triedWireResps = nil
 			c.logf("Duel started")
 			if c.handlers.OnDuelStart != nil {
 				c.handlers.OnDuelStart()
@@ -625,6 +655,22 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 			}
 			if raw.Type == MsgRetry {
 				c.logf("WARNING: server returned MSG_RETRY!")
+				if lastPrompt != nil {
+					if legal, lerr := LegalResponses(lastPrompt, nil); lerr == nil {
+						for _, cand := range legal {
+							wireCand := TranslateResponseForDialect(lastPrompt, cand, c.cfg.Protocol)
+							if triedWireResps[string(wireCand)] {
+								continue
+							}
+							triedWireResps[string(wireCand)] = true
+							c.logf("MSG_RETRY recovery -> sending fallback legal response (%d bytes)", len(wireCand))
+							if err := WriteFrame(conn, CTOSResponse, wireCand); err != nil {
+								return runOnceOutcome{}, fmt.Errorf("send MSG_RETRY fallback CTOS_RESPONSE: %w", err)
+							}
+							break
+						}
+					}
+				}
 				continue
 			}
 			if !catchingUp && IsPromptMsgType(raw.Type) && c.handlers.OnPrompt != nil {
@@ -637,6 +683,8 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 					return runOnceOutcome{}, fmt.Errorf("choose response for type=%d: %w", raw.Type, rerr)
 				}
 				wireResp := TranslateResponseForDialect(prompt, resp, c.cfg.Protocol)
+				lastPrompt = prompt
+				triedWireResps = map[string]bool{string(wireResp): true}
 				if err := WriteFrame(conn, CTOSResponse, wireResp); err != nil {
 					return runOnceOutcome{}, fmt.Errorf("send CTOS_RESPONSE: %w", err)
 				}

@@ -66,10 +66,11 @@ type compileTask struct {
 }
 
 func main() {
-	root, err := os.Getwd()
-	if err != nil {
-		fatalf("getwd: %v", err)
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		fatalf("cannot determine script path")
 	}
+	root := filepath.Dir(filepath.Dir(thisFile))
 
 	ygoproDir := filepath.Join(root, "third_party", "ygopro-core")
 	luaSrcDir := filepath.Join(ygoproDir, "lua", "src")

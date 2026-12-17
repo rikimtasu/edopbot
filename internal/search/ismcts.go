@@ -225,10 +225,14 @@ func (e *Engine) rememberPlanAction(step pvStep, turn int) {
 }
 
 func effectiveThinkBudget(base time.Duration, st *state.BoardState, prompt protocol.Prompt, rootEdges []legalEdge) time.Duration {
+	return effectiveThinkBudgetWithLookup(base, st, prompt, rootEdges, nil)
+}
+
+func effectiveThinkBudgetWithLookup(base time.Duration, st *state.BoardState, prompt protocol.Prompt, rootEdges []legalEdge, lookup *CardLookup) time.Duration {
 	if len(rootEdges) <= 1 {
 		return 0
 	}
-	if st != nil && isClearLethalPrompt(prompt, st) && hasDominantPrior(rootEdges, 3.0) {
+	if st != nil && isClearLethalPrompt(prompt, st, lookup) && hasDominantPrior(rootEdges, 3.0) {
 		return 0
 	}
 
@@ -256,10 +260,15 @@ func effectiveThinkBudget(base time.Duration, st *state.BoardState, prompt proto
 	return base
 }
 
-func isClearLethalPrompt(prompt protocol.Prompt, st *state.BoardState) bool {
-	switch prompt.(type) {
-	case *protocol.SelectIdleCmdPrompt, *protocol.SelectBattleCmdPrompt:
-		return hasClearBoardLethal(st, prompt.Player()&0x1, nil)
+func isClearLethalPrompt(prompt protocol.Prompt, st *state.BoardState, lookup *CardLookup) bool {
+	switch p := prompt.(type) {
+	case *protocol.SelectIdleCmdPrompt:
+		if !p.CanBP || (st != nil && st.Turn == 1) {
+			return false
+		}
+		return hasClearBoardLethal(st, p.Player()&0x1, lookup)
+	case *protocol.SelectBattleCmdPrompt:
+		return hasClearBoardLethal(st, p.Player()&0x1, lookup)
 	default:
 		return false
 	}
@@ -418,6 +427,9 @@ type mctsNode struct {
 	sampleResp        []byte
 	expectedStateHash uint64
 	promptType        uint8
+	actionPlayer      uint8
+	hasActionPlayer   bool
+	actionPromptType  uint8
 }
 
 // ChooseAction picks the highest-value legal response for prompt within ThinkBudget.
@@ -485,7 +497,7 @@ func (e *Engine) ChooseAction(
 	battlePrompt, isBattlePrompt := prompt.(*protocol.SelectBattleCmdPrompt)
 	useReplay := replayCfg != nil
 	useShadow := !useReplay && liveCtx != nil && (isIdlePrompt || isBattlePrompt) && st != nil && len(st.CurrentChain) == 0
-	thinkBudget := effectiveThinkBudget(e.cfg.ThinkBudget, st, prompt, rootEdges)
+	thinkBudget := effectiveThinkBudgetWithLookup(e.cfg.ThinkBudget, st, prompt, rootEdges, e.lookup)
 
 	// If no local simulation path is available or budget is tiny, return best heuristic action immediately.
 	if e.pool == nil || (!useReplay && !useShadow) || thinkBudget < 5*time.Millisecond {
@@ -527,6 +539,14 @@ func (e *Engine) ChooseAction(
 	if useShadow && len(liveCtx.OppFallbackPool) > 0 {
 		oppPool = liveCtx.OppFallbackPool
 	}
+	var (
+		preInferredMain []uint32
+		hasPreInferred  bool
+	)
+	if useShadow {
+		_, preInferredMain = InferOpponentArchetype(st, 1-perspective, liveCtx, e.lookup)
+		hasPreInferred = true
+	}
 
 	// Pass parent ctx to RunParallel (not searchCtx) so ThinkBudget expiration lets every
 	// active worker finish its in-flight episode and release virtual losses cleanly before
@@ -542,7 +562,7 @@ func (e *Engine) ChooseAction(
 				break
 			}
 
-			didSetup := e.runTreeEpisode(
+			didSetup := e.runTreeEpisodeWithInferred(
 				searchCtx,
 				env,
 				&treeMu,
@@ -559,6 +579,8 @@ func (e *Engine) ChooseAction(
 				swap,
 				liveCtx,
 				oppPool,
+				preInferredMain,
+				hasPreInferred,
 				decl,
 				rng,
 			)
@@ -826,6 +848,35 @@ func (e *Engine) runTreeEpisode(
 	decl []protocol.DeclarableCard,
 	rng *rand.Rand,
 ) bool {
+	return e.runTreeEpisodeWithInferred(
+		ctx, env, treeMu, root, totalSim, rootEdges, rootPerspective,
+		useReplay, replayCfg, actionLog, st, idlePrompt, battlePrompt,
+		swap, liveCtx, oppPool, nil, false, decl, rng,
+	)
+}
+
+func (e *Engine) runTreeEpisodeWithInferred(
+	ctx context.Context,
+	env *ocgcore.Env,
+	treeMu *sync.Mutex,
+	root *mctsNode,
+	totalSim *int,
+	rootEdges []legalEdge,
+	rootPerspective uint8,
+	useReplay bool,
+	replayCfg *ocgcore.DuelConfig,
+	actionLog [][]byte,
+	st *state.BoardState,
+	idlePrompt *protocol.SelectIdleCmdPrompt,
+	battlePrompt *protocol.SelectBattleCmdPrompt,
+	swap uint8,
+	liveCtx *LiveContext,
+	oppPool []uint32,
+	preInferredMain []uint32,
+	hasPreInferred bool,
+	decl []protocol.DeclarableCard,
+	rng *rand.Rand,
+) bool {
 	var (
 		duel             *ocgcore.Duel
 		res              ocgcore.StepResult
@@ -846,7 +897,11 @@ func (e *Engine) runTreeEpisode(
 		if err != nil || res.Status != ocgcore.StatusAwaiting {
 			return false
 		}
-		_ = simState.ApplyBatch(res.Messages)
+		if st != nil {
+			simState = st.Clone()
+		} else {
+			_ = simState.ApplyBatch(res.Messages)
+		}
 		_ = simState.SyncFromDuel(duel)
 		depth0Edges = rootEdges
 	} else {
@@ -864,7 +919,7 @@ func (e *Engine) runTreeEpisode(
 			return false
 		}
 
-		sCfg := e.buildShadowStateConfig(st, me, swap, canBP, liveCtx, oppPool, rng)
+		sCfg := e.buildShadowStateConfigWithInferred(st, me, swap, canBP, liveCtx, oppPool, preInferredMain, hasPreInferred, rng)
 		duel, err = env.NewDuelFromState(sCfg)
 		if err != nil {
 			return false
@@ -957,7 +1012,11 @@ func (e *Engine) runTreeEpisode(
 				n.inFlight--
 				n.visits++
 				n.sumVal += episodeVal
-				if n.player == rootPerspective {
+				nPlayer := n.player
+				if n.hasActionPlayer {
+					nPlayer = n.actionPlayer
+				}
+				if nPlayer == rootPerspective {
 					historyMoves = append(historyMoves, n.key)
 				}
 			}
@@ -1171,6 +1230,9 @@ func selectOrExpandChild(
 			if ch.promptType == 0 {
 				ch.promptType = selectionContext.promptType
 			}
+			if ch.actionPromptType == 0 {
+				ch.actionPromptType = selectionContext.promptType
+			}
 		}
 	}
 
@@ -1192,6 +1254,9 @@ func selectOrExpandChild(
 				sampleResp:        sample,
 				expectedStateHash: selectionContext.stateHash,
 				promptType:        selectionContext.promptType,
+				actionPlayer:      curPlayer,
+				hasActionPlayer:   true,
+				actionPromptType:  selectionContext.promptType,
 			}
 			curNode.children[e.key] = ch
 			return ch, e, true, true
@@ -1222,7 +1287,7 @@ func selectOrExpandChild(
 		}
 		explore := c * ch.prior * math.Sqrt(float64(ch.availVisits+1)) / float64(1+ch.visits+ch.inFlight)
 		historyBias := 0.0
-		if selectionContext.historyMean != nil {
+		if curPlayer == rootPerspective && selectionContext.historyMean != nil {
 			historyBias = 0.25 * selectionContext.historyMean(ch.key) / float64(1+ch.visits)
 		}
 		u := effectiveQ + explore + historyBias
@@ -1280,6 +1345,33 @@ func (e *Engine) runRolloutWithDepth(
 			return 0, false, true
 		}
 
+		pr, ok := extractLastPrompt(res.Messages)
+		if !ok {
+			return 0, false, true
+		}
+		resps, err := protocol.LegalResponses(pr, decl)
+		if err != nil || len(resps) == 0 {
+			return 0, false, true
+		}
+		resps = filterBlockedBattleResponses(pr, resps, simState, blockedAttackers)
+
+		choice := sampleTopKRolloutResponse(pr, resps, simState, e.lookup, rng)
+
+		if err := duel.Respond(choice); err != nil {
+			return 0, false, true
+		}
+		res, err = duel.Step()
+		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
+			return 0, false, true
+		}
+		_ = simState.ApplyBatch(res.Messages)
+	}
+
+	const maxChainGracePlies = 8
+	for grace := 0; grace < maxChainGracePlies && res.Status == ocgcore.StatusAwaiting && len(simState.CurrentChain) > 0; grace++ {
+		if ctx.Err() != nil {
+			return 0, false, false
+		}
 		pr, ok := extractLastPrompt(res.Messages)
 		if !ok {
 			return 0, false, true
@@ -1595,7 +1687,11 @@ func extractPrincipalVariation(root *mctsNode, rootPerspective uint8, maxSteps i
 		if best == nil {
 			break
 		}
-		if best.promptType == protocol.MsgSelectIdleCmd {
+		bestPromptType := best.actionPromptType
+		if bestPromptType == 0 {
+			bestPromptType = best.promptType
+		}
+		if bestPromptType == protocol.MsgSelectIdleCmd {
 			steps = append(steps, pvStep{
 				actionKey:         best.key,
 				expectedStateHash: best.expectedStateHash,
@@ -2056,6 +2152,20 @@ func (e *Engine) buildShadowStateConfig(
 	oppPool []uint32,
 	rng *rand.Rand,
 ) ocgcore.StateConfig {
+	return e.buildShadowStateConfigWithInferred(st, me, swap, canBP, liveCtx, oppPool, nil, false, rng)
+}
+
+func (e *Engine) buildShadowStateConfigWithInferred(
+	st *state.BoardState,
+	me uint8,
+	swap uint8,
+	canBP bool,
+	liveCtx *LiveContext,
+	oppPool []uint32,
+	preInferredMain []uint32,
+	hasPreInferred bool,
+	rng *rand.Rand,
+) ocgcore.StateConfig {
 	flags := protocol.DuelModeMR5
 	if canBP {
 		flags |= protocol.DuelAttackFirstTurn
@@ -2097,7 +2207,10 @@ func (e *Engine) buildShadowStateConfig(
 
 	// Infer opponent archetype from revealed cards and prepare shuffled determinization pools.
 	oppLive := 1 - (me & 0x1)
-	_, inferredMain := InferOpponentArchetype(st, oppLive, liveCtx, e.lookup)
+	inferredMain := preInferredMain
+	if !hasPreInferred {
+		_, inferredMain = InferOpponentArchetype(st, oppLive, liveCtx, e.lookup)
+	}
 	var inferredDeck, inferredMon, inferredST []uint32
 	if len(inferredMain) > 0 {
 		inferredDeck = make([]uint32, len(inferredMain))
@@ -2115,16 +2228,28 @@ func (e *Engine) buildShadowStateConfig(
 			}
 		}
 	}
-	// Pin any known opponent hand codes before sampling the remaining hidden hand.
-	oppHandN := len(st.Players[oppLive].Hand)
-	pinnedHand := make([]uint32, 0, oppHandN)
-	if oppHandN > 0 {
+	// Pin any known opponent hand codes into hidden slots without duplicating already-visible hand cards.
+	visibleOppHand := make(map[uint32]int)
+	hiddenOppSlots := 0
+	for _, h := range st.Players[oppLive].Hand {
+		if h.Code != 0 {
+			visibleOppHand[h.Code]++
+		} else {
+			hiddenOppSlots++
+		}
+	}
+	pinnedHand := make([]uint32, 0, hiddenOppSlots)
+	if hiddenOppSlots > 0 {
 		for _, code := range st.OppKnownHand[oppLive] {
 			if code == 0 {
 				continue
 			}
+			if visibleOppHand[code] > 0 {
+				visibleOppHand[code]--
+				continue
+			}
 			pinnedHand = append(pinnedHand, code)
-			if len(pinnedHand) >= oppHandN {
+			if len(pinnedHand) >= hiddenOppSlots {
 				break
 			}
 		}
@@ -2170,19 +2295,19 @@ func (e *Engine) buildShadowStateConfig(
 		isOpp := liveP == oppLive
 
 		// 1. Hand
-		handIdx := 0
+		pinnedIdx := 0
 		for _, h := range ps.Hand {
 			code := h.Code
-			if isOpp && handIdx < len(pinnedHand) {
-				code = pinnedHand[handIdx]
-			} else if code == 0 {
-				if isOpp {
+			if code == 0 {
+				if isOpp && pinnedIdx < len(pinnedHand) {
+					code = pinnedHand[pinnedIdx]
+					pinnedIdx++
+				} else if isOpp {
 					code = drawFromInferred(&inferredDeck, oppFallback, 423705)
 				} else {
 					code = sampleFrom(oppPool, 423705)
 				}
 			}
-			handIdx++
 			cards = append(cards, ocgcore.PlacedCard{
 				Code:  code,
 				Owner: sp,
@@ -2291,7 +2416,9 @@ func (e *Engine) buildShadowStateConfig(
 		// 6. Main Deck (determinized unseen cards)
 		if liveP == me && liveCtx != nil && len(liveCtx.SelfMainDeck) > 0 {
 			rem := st.DeterminizeRemainingDeck(me, liveCtx.SelfMainDeck, rng)
-			if ps.DeckCount > 0 && len(rem) > ps.DeckCount {
+			if ps.DeckCount == 0 && st.Turn > 0 {
+				rem = nil
+			} else if ps.DeckCount > 0 && len(rem) > ps.DeckCount {
 				rem = rem[:ps.DeckCount]
 			}
 			for _, code := range rem {
@@ -2309,7 +2436,7 @@ func (e *Engine) buildShadowStateConfig(
 			}
 		} else {
 			deckN := ps.DeckCount
-			if deckN <= 0 {
+			if deckN < 0 || (deckN == 0 && st.Turn == 0) {
 				deckN = 20
 			}
 			if deckN > 40 {

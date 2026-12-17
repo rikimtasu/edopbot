@@ -326,7 +326,7 @@ func LegalResponses(p Prompt, declarableCards []DeclarableCard) ([][]byte, error
 
 	case *SelectCardPrompt:
 		var out [][]byte
-		if pr.Cancelable || pr.Min == 0 {
+		if pr.Cancelable {
 			out = append(out, EncodeI32Response(-1))
 		}
 		n := uint32(len(pr.Cards))
@@ -381,20 +381,24 @@ func LegalResponses(p Prompt, declarableCards []DeclarableCard) ([][]byte, error
 
 	case *SelectTributePrompt:
 		var out [][]byte
-		if pr.Cancelable || pr.Min == 0 {
+		if pr.Cancelable {
 			out = append(out, EncodeI32Response(-1))
 		}
 		n := len(pr.Cards)
-		cur := make([]uint32, 0, pr.Max)
+		maxCap := int(pr.Max)
+		if maxCap > n {
+			maxCap = n
+		}
+		cur := make([]uint32, 0, maxCap)
 		var bt func(start int, weight uint32)
 		bt = func(start int, weight uint32) {
 			if len(out) >= maxLegalSubsetSamples {
 				return
 			}
-			if weight >= pr.Min && uint32(len(cur)) <= pr.Max && len(cur) > 0 {
+			if weight >= pr.Min && weight <= pr.Max && (len(cur) > 0 || pr.Min == 0) {
 				out = append(out, EncodeCardListResponse(cur))
 			}
-			if uint32(len(cur)) >= pr.Max {
+			if weight >= pr.Max {
 				return
 			}
 			for i := start; i < n; i++ {
@@ -407,6 +411,9 @@ func LegalResponses(p Prompt, declarableCards []DeclarableCard) ([][]byte, error
 			}
 		}
 		bt(0, 0)
+		if len(out) == 0 {
+			return nil, fmt.Errorf("protocol: no valid tribute subset (min=%d max=%d cards=%d)", pr.Min, pr.Max, n)
+		}
 		return out, nil
 
 	case *SelectSumPrompt:
@@ -491,6 +498,9 @@ func legalSelectSumResponses(pr *SelectSumPrompt) ([][]byte, error) {
 	if pr.SelectMode == 0 {
 		// Exact count bounds [min, max] with select_sum_check1 exact sum
 		maxSel := int(pr.Max)
+		if maxSel == 0 || maxSel > n {
+			maxSel = n
+		}
 		if maxSel < int(pr.Min) {
 			maxSel = int(pr.Min)
 		}
@@ -617,17 +627,20 @@ func legalPlaceResponses(pr *SelectPlacePrompt) ([][]byte, error) {
 		}
 	}
 
-	self := pr.PlayerID
-	oppo := 1 - pr.PlayerID
+	self := pr.PlayerID & 0x1
+	oppo := 1 - self
 	addBits(avail&0x7f, self, uint8(LocationMZone), 0, 6)
-	addBits((avail>>8)&0x1f, self, uint8(LocationSZone), 0, 4)
-	addBits((avail>>14)&0x3, self, uint8(LocationSZone), 6, 1) // pendulum zones 6,7
+	addBits((avail>>8)&0x3f, self, uint8(LocationSZone), 0, 5)  // SZone 0-4 + Field Spell Zone 5
+	addBits((avail>>14)&0x3, self, uint8(LocationSZone), 6, 1)  // pendulum zones 6,7
 	addBits((avail>>16)&0x7f, oppo, uint8(LocationMZone), 0, 6)
-	addBits((avail>>24)&0x1f, oppo, uint8(LocationSZone), 0, 4)
+	addBits((avail>>24)&0x3f, oppo, uint8(LocationSZone), 0, 5) // SZone 0-4 + Field Spell Zone 5
 	addBits((avail>>30)&0x3, oppo, uint8(LocationSZone), 6, 1)
 
 	cnt := int(pr.Count)
-	if cnt <= 0 || len(zones) < cnt {
+	if cnt == 0 {
+		cnt = 1
+	}
+	if len(zones) < cnt {
 		return nil, fmt.Errorf("protocol: SelectPlace insufficient open zones (%d < %d)", len(zones), cnt)
 	}
 	if cnt == 1 {

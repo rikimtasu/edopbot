@@ -789,7 +789,11 @@ func buildFromDynamicArchetype(
 
 	// Expand 1 hop via direct_name / archetype_series synergy edges.
 	directNamed := make(map[uint32]bool)
+	seedCodes := make([]uint32, 0, len(matchedSet))
 	for src := range matchedSet {
+		seedCodes = append(seedCodes, src)
+	}
+	for _, src := range seedCodes {
 		for dst, w := range lookup.SynergyAdj[src] {
 			if w >= 0.99 {
 				directNamed[dst] = true
@@ -1842,7 +1846,11 @@ func resolveEnginePackage(
 		}
 	}
 	directNamed := make(map[uint32]bool)
+	engSeeds := make([]uint32, 0, len(matchedSet))
 	for src := range matchedSet {
+		engSeeds = append(engSeeds, src)
+	}
+	for _, src := range engSeeds {
 		for dst, w := range lookup.SynergyAdj[src] {
 			if w >= 0.99 {
 				directNamed[dst] = true

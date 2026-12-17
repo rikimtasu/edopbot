@@ -307,6 +307,7 @@ func SimulateTurn1(ctx context.Context, d *Deck, pool *ocgcore.WorkerPool, looku
 				}
 			}
 		}
+		boardDisruptions := sample.Disruptions
 		for _, h := range p0.Hand {
 			cd := lookup.Get(h.Code)
 			if cd != nil && cd.RoleMask.Has(carddb.RoleHandTrap) {
@@ -324,7 +325,7 @@ func SimulateTurn1(ctx context.Context, d *Deck, pool *ocgcore.WorkerPool, looku
 		sample.EndBoardScore = search.ScoreBoard(bs, 0, lookup)
 		sample.Playable = sample.ActionsTaken > 0 && (sample.EndMonsters > 0 || sample.EndBackrow > 0)
 		if sample.OppDisrupted {
-			sample.PlayedThroughHT = sample.EndMonsters > 0 || sample.Disruptions > 0
+			sample.PlayedThroughHT = sample.Playable && (sample.EndMonsters > 0 || boardDisruptions > 0)
 		}
 
 		mu.Lock()
@@ -618,12 +619,12 @@ func SimulateSingleHandTrace(
 		// Goldfish opponent deck of 40 vanilla monsters (5 in hand, 35 in deck).
 		for i := 0; i < 5; i++ {
 			placed = append(placed, ocgcore.PlacedCard{
-				Code: 423705, Owner: 1, Con: 1, Loc: protocol.LocationHand, Seq: 0, Pos: protocol.PosFaceDown,
+				Code: 89631139, Owner: 1, Con: 1, Loc: protocol.LocationHand, Seq: 0, Pos: protocol.PosFaceDown,
 			})
 		}
 		for i := 0; i < 35; i++ {
 			placed = append(placed, ocgcore.PlacedCard{
-				Code: 423705, Owner: 1, Con: 1, Loc: protocol.LocationDeck, Seq: 0, Pos: protocol.PosFaceDownDefense,
+				Code: 89631139, Owner: 1, Con: 1, Loc: protocol.LocationDeck, Seq: 0, Pos: protocol.PosFaceDownDefense,
 			})
 		}
 

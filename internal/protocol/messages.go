@@ -49,6 +49,21 @@ type byteReader struct {
 
 func (r *byteReader) rem() int { return len(r.b) - r.off }
 
+func (r *byteReader) readCount(minEntrySize int) (int, error) {
+	cnt, err := r.u32()
+	if err != nil {
+		return 0, err
+	}
+	if minEntrySize <= 0 {
+		minEntrySize = 1
+	}
+	maxCnt := r.rem() / minEntrySize
+	if uint64(cnt) > uint64(maxCnt) {
+		return 0, fmt.Errorf("protocol: count %d exceeds remaining %d bytes (min entry %d)", cnt, r.rem(), minEntrySize)
+	}
+	return int(cnt), nil
+}
+
 func (r *byteReader) u8() (uint8, error) {
 	if r.off+1 > len(r.b) {
 		return 0, fmt.Errorf("protocol: unexpected EOF reading u8 at %d", r.off)
@@ -453,7 +468,7 @@ func ParsePrompt(msg RawMsg) (Prompt, error) {
 		if err != nil {
 			return nil, err
 		}
-		actCnt, err := r.u32()
+		actCnt, err := r.readCount(4)
 		if err != nil {
 			return nil, err
 		}
@@ -484,7 +499,7 @@ func ParsePrompt(msg RawMsg) (Prompt, error) {
 				ClientMode: mode,
 			}
 		}
-		atkCnt, err := r.u32()
+		atkCnt, err := r.readCount(4)
 		if err != nil {
 			return nil, err
 		}
@@ -540,7 +555,7 @@ func ParsePrompt(msg RawMsg) (Prompt, error) {
 			return nil, err
 		}
 		readIdleList := func() ([]IdleCard, error) {
-			cnt, err := r.u32()
+			cnt, err := r.readCount(4)
 			if err != nil {
 				return nil, err
 			}
@@ -565,7 +580,7 @@ func ParsePrompt(msg RawMsg) (Prompt, error) {
 		}
 		readReposList := func() ([]IdleCard, error) {
 			// playerop.cpp writes uint8_t sequence for repositionable_cards
-			cnt, err := r.u32()
+			cnt, err := r.readCount(4)
 			if err != nil {
 				return nil, err
 			}
@@ -616,7 +631,7 @@ func ParsePrompt(msg RawMsg) (Prompt, error) {
 		if err != nil {
 			return nil, err
 		}
-		actCnt, err := r.u32()
+		actCnt, err := r.readCount(4)
 		if err != nil {
 			return nil, err
 		}
@@ -738,7 +753,7 @@ func ParsePrompt(msg RawMsg) (Prompt, error) {
 		if err != nil {
 			return nil, err
 		}
-		cnt, err := r.u32()
+		cnt, err := r.readCount(4)
 		if err != nil {
 			return nil, err
 		}
@@ -783,7 +798,7 @@ func ParsePrompt(msg RawMsg) (Prompt, error) {
 		if err != nil {
 			return nil, err
 		}
-		cnt, err := r.u32()
+		cnt, err := r.readCount(4)
 		if err != nil {
 			return nil, err
 		}
@@ -863,7 +878,7 @@ func ParsePrompt(msg RawMsg) (Prompt, error) {
 		if err != nil {
 			return nil, err
 		}
-		cnt, err := r.u32()
+		cnt, err := r.readCount(4)
 		if err != nil {
 			return nil, err
 		}
@@ -902,7 +917,7 @@ func ParsePrompt(msg RawMsg) (Prompt, error) {
 		if err != nil {
 			return nil, err
 		}
-		cnt, err := r.u32()
+		cnt, err := r.readCount(4)
 		if err != nil {
 			return nil, err
 		}
@@ -941,7 +956,7 @@ func ParsePrompt(msg RawMsg) (Prompt, error) {
 		if err != nil {
 			return nil, err
 		}
-		cardCnt, err := r.u32()
+		cardCnt, err := r.readCount(4)
 		if err != nil {
 			return nil, err
 		}
@@ -993,7 +1008,7 @@ func ParsePrompt(msg RawMsg) (Prompt, error) {
 			return nil, err
 		}
 		readSumList := func() ([]SumCardItem, error) {
-			cnt, err := r.u32()
+			cnt, err := r.readCount(4)
 			if err != nil {
 				return nil, err
 			}
@@ -1055,7 +1070,7 @@ func ParsePrompt(msg RawMsg) (Prompt, error) {
 			return nil, err
 		}
 		readItems := func() ([]SelectCardItem, error) {
-			cnt, err := r.u32()
+			cnt, err := r.readCount(4)
 			if err != nil {
 				return nil, err
 			}

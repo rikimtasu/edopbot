@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -532,6 +534,7 @@ func NewHandler(cfg Config) http.Handler {
 
 		res, err := deckbuilder.UpdateMetaData(ctx, deckbuilder.UpdateMetaConfig{
 			CDBPath:       cfg.CDBPath,
+			JACDBPath:     cfg.JACDBPath,
 			Lookup:        cfg.Lookup,
 			LFListsDir:    cfg.LFListsDir,
 			DeckTypesPath: cfg.DeckTypesPath,
@@ -1059,6 +1062,9 @@ func NewHandler(cfg Config) http.Handler {
 			writeJSONErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if req.Format == "" {
+			req.Format = defaultFormat
+		}
 		bl := curBL.Get(req.Format)
 		repaired, notes := deckbuilder.RepairDeckForBanlist(deck, cfg.Lookup, bl)
 		rep := deckbuilder.AnalyzeDeck(repaired, cfg.Lookup)
@@ -1096,6 +1102,9 @@ func NewHandler(cfg Config) http.Handler {
 		if err != nil {
 			writeJSONErr(w, http.StatusBadRequest, err)
 			return
+		}
+		if req.Format == "" {
+			req.Format = defaultFormat
 		}
 		bl := curBL.Get(req.Format)
 		rep := deckbuilder.AnalyzeDeck(deck, cfg.Lookup)
@@ -1175,6 +1184,9 @@ func NewHandler(cfg Config) http.Handler {
 		if req.AllowSynergySwaps != nil {
 			allowSwaps = *req.AllowSynergySwaps
 		}
+		if req.Format == "" {
+			req.Format = defaultFormat
+		}
 		bl := curBL.Get(req.Format)
 		res, err := deckbuilder.OptimizeRatios(jobCtx, deck, cfg.Pool, cfg.Lookup, deckbuilder.OptConfig{
 			TargetMainSize:    req.TargetMainSize,
@@ -1241,6 +1253,10 @@ func NewHandler(cfg Config) http.Handler {
 		}
 		if req.Port <= 0 {
 			req.Port = 7911
+		}
+		if req.Port > 65535 {
+			writeJSONErr(w, http.StatusBadRequest, fmt.Errorf("invalid port %d (must be 1-65535)", req.Port))
+			return
 		}
 		if strings.TrimSpace(req.Mode) == "" {
 			req.Mode = "join"
@@ -1402,7 +1418,40 @@ func NewHandler(cfg Config) http.Handler {
 		})
 	})
 
-	return mux
+	if cfg.NativeDesktop {
+		return mux
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+			u, err := url.Parse(origin)
+			if err != nil || !isLoopbackOrSameHost(u.Host, r.Host) {
+				writeJSONErr(w, http.StatusForbidden, fmt.Errorf("cross-origin request blocked"))
+				return
+			}
+		}
+		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete {
+			if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
+				writeJSONErr(w, http.StatusForbidden, fmt.Errorf("cross-site request blocked"))
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func isLoopbackOrSameHost(originHost, reqHost string) bool {
+	if originHost == "" {
+		return false
+	}
+	if strings.EqualFold(originHost, reqHost) {
+		return true
+	}
+	h := originHost
+	if hostOnly, _, err := net.SplitHostPort(originHost); err == nil {
+		h = hostOnly
+	}
+	h = strings.ToLower(strings.Trim(h, "[]"))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

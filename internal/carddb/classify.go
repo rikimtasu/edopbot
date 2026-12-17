@@ -315,7 +315,8 @@ func Classify(rec *CardRecord) {
 			if s[IdxNegate] >= 0.5 || s[IdxOmniNegate] >= 0.5 || s[IdxQuickDisruption] >= 0.5 || s[IdxBoardBreaker] >= 0.5 {
 				score += 0.30
 			}
-			if strings.Contains(desc, "cannot be destroyed") || strings.Contains(desc, "unaffected") || strings.Contains(desc, "cannot be targeted") {
+			lowDesc := strings.ToLower(desc)
+			if strings.Contains(lowDesc, "cannot be destroyed") || strings.Contains(lowDesc, "unaffected") || strings.Contains(lowDesc, "cannot be targeted") {
 				score += 0.20
 			}
 			addScore(IdxBossPayoff, math.Min(1.0, score))

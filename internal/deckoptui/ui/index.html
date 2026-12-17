@@ -1919,10 +1919,12 @@
 <script>
 const $ = id => document.getElementById(id);
 const pct = v => (v * 100).toFixed(1) + '%';
-const escHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const escHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 let currentDeckName = 'deck';
 let currentJPNames = {};
 let searchDebounceTimer = null;
+let searchAbortCtrl = null;
+const missingArtCodes = new Set();
 let allMetaDeckTypes = [];
 let allSplashEngines = [];
 let allSetcodeArchetypes = [];
@@ -1942,12 +1944,14 @@ function syncSettingsMeta() {
 }
 
 async function loadMeta(fmt) {
-  const res = await fetch('/api/meta?format=' + encodeURIComponent(fmt || $('format').value));
+  const reqFmt = fmt || $('format').value;
+  const url = reqFmt ? ('/api/meta?format=' + encodeURIComponent(reqFmt)) : '/api/meta';
+  const res = await fetch(url);
   if (!res.ok) return;
   const data = await res.json();
 
   const sel = $('format');
-  const prev = fmt || sel.value || data.default_format || 'tcg';
+  const prev = fmt || data.default_format || sel.value || 'tcg';
   sel.innerHTML = (data.banlists || []).map(b =>
     `<option value="${escHtml(b.format)}">${escHtml(b.name)}</option>`
   ).join('');
@@ -2216,7 +2220,7 @@ async function onFormatChange() {
 
 async function loadDefault() {
   syncSettingsMeta();
-  await loadMeta('tcg');
+  await loadMeta('');
   const res = await fetch('/api/default');
   if (res.ok) {
     $('ydk').value = await res.text();
@@ -2450,10 +2454,14 @@ async function runCardSearch() {
   const onlyLegal = $('searchOnlyLegal').checked;
   updateAdvFilterBtn();
 
+  if (searchAbortCtrl) searchAbortCtrl.abort();
+  searchAbortCtrl = new AbortController();
+  const signal = searchAbortCtrl.signal;
   $('searchMeta').textContent = 'Searching offline DB...';
   try {
     const res = await fetch('/api/cards/search', {
       method: 'POST',
+      signal,
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         query: q,
@@ -2535,6 +2543,7 @@ async function runCardSearch() {
       </tr>`;
     }).join('');
   } catch (e) {
+    if (e && e.name === 'AbortError') return;
     $('searchMeta').textContent = 'Search error: ' + e.message;
   }
 }
@@ -2587,6 +2596,7 @@ function replaceThumbWithFallback(img) {
   const title = img.dataset.name || ('Card #' + code);
   const typeLabel = img.dataset.typeLabel || '';
   const sizeClass = img.dataset.sizeClass || '';
+  if (code) missingArtCodes.add(code);
   img.outerHTML = buildCompactThumbSVG(code, title, typeLabel, sizeClass);
 }
 
@@ -2595,14 +2605,28 @@ function replaceVisualArtWithFallback(img) {
   const code = Number(img.dataset.code || 0);
   const title = img.dataset.name || ('Card #' + code);
   const typeLabel = img.dataset.typeLabel || '';
+  if (code) missingArtCodes.add(code);
   img.outerHTML = buildCardPlaceholderSVG({ code, name: title, type_label: typeLabel }, 'art', true);
+}
+
+function replaceTestHandArtWithFallback(img) {
+  if (!img || !img.parentNode) return;
+  const code = Number(img.dataset.code || 0);
+  const title = img.dataset.name || ('Card #' + code);
+  const typeLabel = img.dataset.typeLabel || '';
+  if (code) missingArtCodes.add(code);
+  img.outerHTML = buildCardPlaceholderSVG({ code, name: title, type_label: typeLabel });
 }
 
 function renderCardThumb(code, title, typeLabel, size) {
   const numCode = Number(code) || 0;
-  const safeTitle = escHtml(title || ('Card #' + numCode));
+  const rawTitle = title || ('Card #' + numCode);
+  const safeTitle = escHtml(rawTitle);
   const safeType = escHtml(typeLabel || '');
   const sizeClass = size === 'sm' ? ' card-thumb-sm' : (size === 'lg' ? ' card-thumb-lg' : '');
+  if (numCode && missingArtCodes.has(numCode)) {
+    return buildCompactThumbSVG(numCode, rawTitle, typeLabel || '', sizeClass);
+  }
   return `<img class="card-thumb${sizeClass}" src="/api/cards/art?code=${numCode}" loading="lazy" decoding="async" alt="${safeTitle}" title="${safeTitle}" data-code="${numCode}" data-name="${safeTitle}" data-type-label="${safeType}" data-size-class="${sizeClass}" onclick="openCardInfo(${numCode}, this.dataset.name)" onerror="replaceThumbWithFallback(this)">`;
 }
 
@@ -3296,14 +3320,16 @@ async function applySuggestedSwap(outCode, outSection, inCode, inSection) {
   const deck = parseYDKText($('ydk').value);
   const oList = deck[outKey === 'extra' || outKey === 'side' ? outKey : 'main'];
   const iList = deck[inKey === 'extra' || inKey === 'side' ? inKey : 'main'];
-  const idx = oList.lastIndexOf(outCode);
-  if (idx >= 0) oList.splice(idx, 1);
   const totalIn = deck.main.filter(c => c === inCode).length +
     deck.extra.filter(c => c === inCode).length +
     deck.side.filter(c => c === inCode).length;
-  if (totalIn < 3) {
-    iList.push(inCode);
+  if (totalIn >= 3) {
+    $('status').textContent = `Cannot swap in #${inCode}: already at 3 copies.`;
+    return;
   }
+  const idx = oList.lastIndexOf(outCode);
+  if (idx >= 0) oList.splice(idx, 1);
+  iList.push(inCode);
   $('ydk').value = formatYDKText(deck);
   $('cardsDrawer').open = true;
   await runQuickAnalyze(`Swapped #${outCode} → #${inCode}.`);
@@ -3842,13 +3868,15 @@ async function runStopBot() {
 
 // --- Interactive Test-Hand & "Watch Bot Play Hand" Simulator ---
 function renderTestHandThumb(c, subtitle) {
-  const title = c.name || ('Card #' + c.code);
-  const jp = currentJPNames[c.code] || '';
-  const placeholder = buildCardPlaceholderSVG({ code: c.code, name: title, type_label: c.type_label || '' });
-  const encodedSvg = encodeURIComponent(placeholder);
+  const numCode = Number(c.code) || 0;
+  const title = c.name || ('Card #' + numCode);
+  const jp = currentJPNames[numCode] || '';
   const meta = subtitle || (c.roles && c.roles.length > 0 ? c.roles.slice(0, 2).join(', ') : (c.position || ''));
-  return `<div class="hand-card-thumb" data-name="${escHtml(title)}" onclick="openCardInfo(${c.code}, this.dataset.name)" title="${escHtml(title + (jp ? ' / ' + jp : ''))}">
-    <img src="/api/cards/art?code=${c.code}" loading="lazy" decoding="async" alt="${escHtml(title)}" onerror="this.outerHTML=decodeURIComponent('${encodedSvg}')">
+  const artHtml = (numCode && missingArtCodes.has(numCode))
+    ? buildCardPlaceholderSVG({ code: numCode, name: title, type_label: c.type_label || '' })
+    : `<img src="/api/cards/art?code=${numCode}" loading="lazy" decoding="async" alt="${escHtml(title)}" data-code="${numCode}" data-name="${escHtml(title)}" data-type-label="${escHtml(c.type_label || '')}" onerror="replaceTestHandArtWithFallback(this)">`;
+  return `<div class="hand-card-thumb" data-name="${escHtml(title)}" onclick="openCardInfo(${numCode}, this.dataset.name)" title="${escHtml(title + (jp ? ' / ' + jp : ''))}">
+    ${artHtml}
     <div class="cname">${escHtml(title)}</div>
     ${meta ? `<div class="cmeta">${escHtml(meta)}</div>` : ''}
   </div>`;
@@ -4247,14 +4275,14 @@ function renderSmallWorldTargetPicker() {
   if (!picker) return;
   const rep = window.lastAnalyzedReport;
   const mainCards = (rep && Array.isArray(rep.cards))
-    ? rep.cards.filter(c => String(c.section || '').toLowerCase() === 'main')
+    ? rep.cards.filter(c => String(c.section || '').toLowerCase() === 'main' && (Number(c.card_type || 0) & 0x1) !== 0)
     : [];
   if (mainCards.length === 0) {
     picker.innerHTML = '';
     return;
   }
   const tSet = new Set(smallWorldTargetCodes);
-  picker.innerHTML = mainCards.slice(0, 24).map(c =>
+  picker.innerHTML = mainCards.map(c =>
     `<span class="combo-card-chip ${tSet.has(c.code) ? 'in-active' : ''}" onclick="toggleSmallWorldTarget(${c.code})">${escHtml(c.name || c.code)}</span>`
   ).join('');
 }

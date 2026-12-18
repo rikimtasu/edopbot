@@ -4,6 +4,7 @@
 #include "ocgapi.h"
 #include "ocgapi_constants.h"
 
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -572,11 +573,16 @@ void shim_duel_step(ShimDuel* duel, ShimStepResult* out) {
     bool saw_retry = false;
     int status = OCG_DUEL_STATUS_CONTINUE;
 
-    constexpr int kMaxSteps = 100000;
+    constexpr int kMaxSteps = 16384;
     constexpr size_t kMaxMsgBufBytes = 4 * 1024 * 1024;
+    const auto step_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     int steps = 0;
     while (steps < kMaxSteps) {
         ++steps;
+        if ((steps & 63) == 0 && std::chrono::steady_clock::now() >= step_deadline) {
+            out->status = SHIM_STATUS_ERROR;
+            break;
+        }
         status = OCG_DuelProcess(duel->handle);
 
         uint32_t chunk_len = 0;

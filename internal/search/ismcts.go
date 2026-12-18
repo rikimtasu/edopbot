@@ -25,6 +25,7 @@ type Config struct {
 	MaxBranching    int
 	ExplorationC    float64
 	MaxCandidates   int
+	MaxWorkers      int
 	Seed            uint64
 	RetainLastTree  bool
 }
@@ -519,8 +520,9 @@ func (e *Engine) ChooseAction(
 	useShadow := !useReplay && liveCtx != nil && (isIdlePrompt || isBattlePrompt) && st != nil && len(st.CurrentChain) == 0
 	thinkBudget := effectiveThinkBudgetWithLookup(e.cfg.ThinkBudget, st, prompt, rootEdges, e.lookup)
 
-	// If no local simulation path is available or budget is tiny, return best heuristic action immediately.
-	if e.pool == nil || (!useReplay && !useShadow) || thinkBudget < 5*time.Millisecond {
+	// If no local simulation path is available, budget is tiny, or parent context is already canceled,
+	// return best heuristic action immediately.
+	if e.pool == nil || (!useReplay && !useShadow) || thinkBudget < 5*time.Millisecond || ctx.Err() != nil {
 		e.rememberChosen(previous, rootEdges[0].key, turn)
 		return SearchResult{
 			Response: rootEdges[0].rootResp,
@@ -531,6 +533,15 @@ func (e *Engine) ChooseAction(
 
 	searchCtx, cancel := context.WithTimeout(ctx, thinkBudget)
 	defer cancel()
+	grace := thinkBudget * 2
+	if grace < 250*time.Millisecond {
+		grace = 250 * time.Millisecond
+	}
+	if grace > time.Second {
+		grace = time.Second
+	}
+	waitCtx, cancelWait := context.WithTimeout(ctx, thinkBudget+grace)
+	defer cancelWait()
 
 	var (
 		treeMu        sync.Mutex
@@ -554,6 +565,9 @@ func (e *Engine) ChooseAction(
 	e.warmStartRoot(root, rootEdges, previous)
 
 	workers := chooseWorkerCount(e.pool.Size(), thinkBudget)
+	if e.cfg.MaxWorkers > 0 && workers > e.cfg.MaxWorkers {
+		workers = e.cfg.MaxWorkers
+	}
 
 	oppPool := e.oppFallbackPool
 	if useShadow && len(liveCtx.OppFallbackPool) > 0 {
@@ -568,10 +582,10 @@ func (e *Engine) ChooseAction(
 		hasPreInferred = true
 	}
 
-	// Pass parent ctx to RunParallel (not searchCtx) so ThinkBudget expiration lets every
-	// active worker finish its in-flight episode and release virtual losses cleanly before
-	// RunParallel returns.
-	_ = e.pool.RunParallel(ctx, workers, func(_ context.Context, env *ocgcore.Env, workerIdx int) error {
+	// Pass waitCtx (ThinkBudget + bounded grace) to RunParallel so active workers can finish
+	// their in-flight episode cleanly after searchCtx expires, without ever blocking indefinitely
+	// if a pool worker stalls or the pool is heavily contended.
+	_ = e.pool.RunParallel(waitCtx, workers, func(_ context.Context, env *ocgcore.Env, workerIdx int) error {
 		rng := rand.New(rand.NewSource(int64(e.cfg.Seed) + int64(workerIdx+1)*7919 + time.Now().UnixNano()))
 
 		for searchCtx.Err() == nil {

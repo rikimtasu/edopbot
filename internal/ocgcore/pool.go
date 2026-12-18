@@ -5,6 +5,7 @@ import (
 	"errors"
 	"runtime"
 	"sync"
+	"time"
 )
 
 // JobFunc executes on an OS-locked worker thread with access to the shared read-only Env.
@@ -165,4 +166,31 @@ func (p *WorkerPool) Close() {
 	p.closed = true
 	p.mu.Unlock()
 	p.wg.Wait()
+}
+
+// CloseWithTimeout signals workers to stop and waits up to timeout for them to exit.
+// Returns true if all workers exited cleanly before the timeout.
+func (p *WorkerPool) CloseWithTimeout(timeout time.Duration) bool {
+	if p == nil {
+		return true
+	}
+	p.closeOnce.Do(func() { close(p.quit) })
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
+	if timeout <= 0 {
+		p.wg.Wait()
+		return true
+	}
+	done := make(chan struct{})
+	go func() {
+		p.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
 }

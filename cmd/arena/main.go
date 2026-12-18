@@ -53,18 +53,113 @@ type stepOutcome struct {
 	err error
 }
 
-func stepDuelWithContext(ctx context.Context, duel *ocgcore.Duel) (ocgcore.StepResult, error, bool) {
-	ch := make(chan stepOutcome, 1)
+type duelCmd struct {
+	isStep bool
+	resp   []byte
+	stepCh chan stepOutcome
+	errCh  chan error
+}
+
+// arenaDuelRunner owns a single ocgcore.Duel on one OS-locked goroutine so NewDuel,
+// Respond, Step, and Close always execute on the same OS thread and Close still runs
+// after an in-flight Step returns even if the game context timed out.
+type arenaDuelRunner struct {
+	cmds      chan duelCmd
+	stop      chan struct{}
+	closeOnce sync.Once
+}
+
+func startArenaDuel(ctx context.Context, env *ocgcore.Env, cfg ocgcore.DuelConfig) (*arenaDuelRunner, error) {
+	r := &arenaDuelRunner{
+		cmds: make(chan duelCmd, 1),
+		stop: make(chan struct{}),
+	}
+	initErr := make(chan error, 1)
 	go func() {
-		r, e := duel.Step()
-		ch <- stepOutcome{res: r, err: e}
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		duel, err := env.NewDuel(cfg)
+		initErr <- err
+		if err != nil {
+			return
+		}
+		defer duel.Close()
+
+		for {
+			select {
+			case <-r.stop:
+				return
+			case cmd := <-r.cmds:
+				if cmd.isStep {
+					res, serr := duel.Step()
+					cmd.stepCh <- stepOutcome{res: res, err: serr}
+				} else {
+					cmd.errCh <- duel.Respond(cmd.resp)
+				}
+			}
+		}
 	}()
+
+	select {
+	case err := <-initErr:
+		if err != nil {
+			return nil, err
+		}
+		return r, nil
+	case <-ctx.Done():
+		r.Close()
+		return nil, ctx.Err()
+	}
+}
+
+func (r *arenaDuelRunner) Step(ctx context.Context) (ocgcore.StepResult, error, bool) {
+	if ctx.Err() != nil {
+		return ocgcore.StepResult{}, ctx.Err(), true
+	}
+	ch := make(chan stepOutcome, 1)
+	select {
+	case r.cmds <- duelCmd{isStep: true, stepCh: ch}:
+	case <-ctx.Done():
+		return ocgcore.StepResult{}, ctx.Err(), true
+	case <-r.stop:
+		return ocgcore.StepResult{}, fmt.Errorf("duel runner closed"), false
+	}
 	select {
 	case out := <-ch:
 		return out.res, out.err, false
 	case <-ctx.Done():
 		return ocgcore.StepResult{}, ctx.Err(), true
 	}
+}
+
+func (r *arenaDuelRunner) Respond(ctx context.Context, resp []byte) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	ch := make(chan error, 1)
+	select {
+	case r.cmds <- duelCmd{isStep: false, resp: resp, errCh: ch}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-r.stop:
+		return fmt.Errorf("duel runner closed")
+	}
+	select {
+	case err := <-ch:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (r *arenaDuelRunner) Close() {
+	if r == nil {
+		return
+	}
+	r.closeOnce.Do(func() {
+		close(r.stop)
+	})
 }
 
 type matchResult struct {
@@ -251,8 +346,17 @@ func playMatch(
 			ExtraDeck: [2][]uint32{seatBots[0].deck.Extra, seatBots[1].deck.Extra},
 		}
 
-		duel, err := env.NewDuel(duelCfg)
+		gameCtx := ctx
+		var cancelGame context.CancelFunc
+		if cfg.gameTimeout > 0 {
+			gameCtx, cancelGame = context.WithTimeout(ctx, cfg.gameTimeout)
+		}
+
+		duel, err := startArenaDuel(gameCtx, env, duelCfg)
 		if err != nil {
+			if cancelGame != nil {
+				cancelGame()
+			}
 			log.Printf("game %d NewDuel error: %v", g, err)
 			out.draws++
 			continue
@@ -286,19 +390,10 @@ func playMatch(
 		binary.LittleEndian.PutUint16(startBody[15:17], uint16(len(seatBots[1].deck.Extra)))
 		recorded := []replay.Packet{{Message: protocol.MsgStart, Body: startBody}}
 
-		gameCtx := ctx
-		var cancelGame context.CancelFunc
-		if cfg.gameTimeout > 0 {
-			gameCtx, cancelGame = context.WithTimeout(ctx, cfg.gameTimeout)
-		}
-
 		winner := -1
-		timedOutInStep := false
-		res, err, steppedOut := stepDuelWithContext(gameCtx, duel)
+		res, err, _ := duel.Step(gameCtx)
 		if err != nil {
-			if !steppedOut {
-				duel.Close()
-			}
+			duel.Close()
 			if cancelGame != nil {
 				cancelGame()
 			}
@@ -348,7 +443,7 @@ func playMatch(
 					}
 				}
 			}
-			if res.Status == ocgcore.StatusEnd || pendingPrompt == nil {
+			if winner != -1 || res.Status == ocgcore.StatusEnd || pendingPrompt == nil {
 				break
 			}
 			ap := pendingPrompt.Player() & 0x1
@@ -397,17 +492,20 @@ func playMatch(
 				fmt.Printf("  [%s G%02d T%d P%d:%s] %s (%s)%s\n",
 					replayPrefix, g, boards[ap].Turn, ap, seatBots[ap].name, chosenActionLabel(sres, pendingPrompt), sres.String(), alts)
 			}
-			if err := duel.Respond(resp); err != nil {
-				if err2 := duel.Respond(fallbackPromptResponse(pendingPrompt, lookup.Declarable)); err2 != nil {
+			if gameCtx.Err() != nil {
+				break
+			}
+			if err := duel.Respond(gameCtx, resp); err != nil {
+				if gameCtx.Err() != nil {
+					break
+				}
+				if err2 := duel.Respond(gameCtx, fallbackPromptResponse(pendingPrompt, lookup.Declarable)); err2 != nil {
 					break
 				}
 			}
-			res, err, steppedOut = stepDuelWithContext(gameCtx, duel)
-			if steppedOut {
-				timedOutInStep = true
-				break
-			}
-			if err != nil {
+            var steppedOut bool
+			res, err, steppedOut = duel.Step(gameCtx)
+			if steppedOut || err != nil {
 				break
 			}
 		}
@@ -418,9 +516,7 @@ func playMatch(
 		turns := boards[0].Turn
 		lp0 := boards[0].Players[0].LP
 		lp1 := boards[0].Players[1].LP
-		if !timedOutInStep {
-			duel.Close()
-		}
+		duel.Close()
 
 		out.totalTurns += turns
 		outcome := "Draw"
@@ -527,7 +623,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("ocgcore.NewWorkerPool: %v", err)
 		}
-		defer pool.Close()
+		defer pool.CloseWithTimeout(5 * time.Second)
 	}
 
 	var oppProfiles map[string][]uint32
@@ -588,6 +684,10 @@ func main() {
 		firstWins, secondWins, totalTurns, totalDraws := 0, 0, 0, 0
 		var mu sync.Mutex
 		var wg sync.WaitGroup
+		workersPerBot := numWorkers / par
+		if workersPerBot < 1 {
+			workersPerBot = 1
+		}
 		for w := 0; w < par; w++ {
 			wg.Add(1)
 			go func() {
@@ -596,12 +696,12 @@ func main() {
 					botA := arenaBot{
 						name:   bots[job.i].name,
 						deck:   bots[job.i].deck,
-						engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: *think}),
+						engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: *think, MaxWorkers: workersPerBot}),
 					}
 					botB := arenaBot{
 						name:   bots[job.j].name,
 						deck:   bots[job.j].deck,
-						engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: *think}),
+						engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: *think, MaxWorkers: workersPerBot}),
 					}
 					mres := playMatch(ctx, env, lookup, oppProfiles, botA, botB, matchConfig{
 						games:       *games,

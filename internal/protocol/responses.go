@@ -232,6 +232,8 @@ func IsDeclarable(cd DeclarableCard, opcodes []uint64) bool {
 
 const maxLegalSubsetSamples = 64
 
+const maxBacktrackNodes = 20000
+
 // LegalResponses enumerates valid OCG v11.0 response byte slices for any Prompt.
 // Subset-combinatorial prompts (SelectCard/Tribute/Sum/Place) are capped to keep search bounded.
 func LegalResponses(p Prompt, declarableCards []DeclarableCard) ([][]byte, error) {
@@ -338,9 +340,11 @@ func LegalResponses(p Prompt, declarableCards []DeclarableCard) ([][]byte, error
 			minSel = maxSel
 		}
 		cur := make([]uint32, 0, maxSel)
+		nodes := 0
 		var bt func(start uint32)
 		bt = func(start uint32) {
-			if len(out) >= maxLegalSubsetSamples {
+			nodes++
+			if len(out) >= maxLegalSubsetSamples || nodes > maxBacktrackNodes {
 				return
 			}
 			if uint32(len(cur)) >= minSel {
@@ -356,7 +360,7 @@ func LegalResponses(p Prompt, declarableCards []DeclarableCard) ([][]byte, error
 				cur = append(cur, i)
 				bt(i + 1)
 				cur = cur[:len(cur)-1]
-				if len(out) >= maxLegalSubsetSamples {
+				if len(out) >= maxLegalSubsetSamples || nodes > maxBacktrackNodes {
 					return
 				}
 			}
@@ -390,9 +394,11 @@ func LegalResponses(p Prompt, declarableCards []DeclarableCard) ([][]byte, error
 			maxCap = n
 		}
 		cur := make([]uint32, 0, maxCap)
+		nodes := 0
 		var bt func(start int, weight uint32)
 		bt = func(start int, weight uint32) {
-			if len(out) >= maxLegalSubsetSamples {
+			nodes++
+			if len(out) >= maxLegalSubsetSamples || nodes > maxBacktrackNodes {
 				return
 			}
 			if weight >= pr.Min && weight <= pr.Max && (len(cur) > 0 || pr.Min == 0) {
@@ -405,7 +411,7 @@ func LegalResponses(p Prompt, declarableCards []DeclarableCard) ([][]byte, error
 				cur = append(cur, uint32(i))
 				bt(i+1, weight+uint32(pr.Cards[i].ReleaseParam))
 				cur = cur[:len(cur)-1]
-				if len(out) >= maxLegalSubsetSamples {
+				if len(out) >= maxLegalSubsetSamples || nodes > maxBacktrackNodes {
 					return
 				}
 			}
@@ -508,9 +514,11 @@ func legalSelectSumResponses(pr *SelectSumPrompt) ([][]byte, error) {
 			maxSel = n
 		}
 		cur := make([]uint32, 0, maxSel)
+		nodes := 0
 		var bt func(start int)
 		bt = func(start int) {
-			if len(out) >= maxLegalSubsetSamples {
+			nodes++
+			if len(out) >= maxLegalSubsetSamples || nodes > maxBacktrackNodes {
 				return
 			}
 			if len(cur) >= int(pr.Min) {
@@ -530,7 +538,7 @@ func legalSelectSumResponses(pr *SelectSumPrompt) ([][]byte, error) {
 				cur = append(cur, uint32(i))
 				bt(i + 1)
 				cur = cur[:len(cur)-1]
-				if len(out) >= maxLegalSubsetSamples {
+				if len(out) >= maxLegalSubsetSamples || nodes > maxBacktrackNodes {
 					return
 				}
 			}
@@ -539,9 +547,11 @@ func legalSelectSumResponses(pr *SelectSumPrompt) ([][]byte, error) {
 	} else {
 		// Flexible mode (max == 0 in playerop.cpp): mx >= acc && sum - mn < acc
 		cur := make([]uint32, 0, n)
+		nodes := 0
 		var bt func(start int)
 		bt = func(start int) {
-			if len(out) >= maxLegalSubsetSamples {
+			nodes++
+			if len(out) >= maxLegalSubsetSamples || nodes > maxBacktrackNodes {
 				return
 			}
 			if len(cur) > 0 || len(mustParams) > 0 {
@@ -582,7 +592,7 @@ func legalSelectSumResponses(pr *SelectSumPrompt) ([][]byte, error) {
 				cur = append(cur, uint32(i))
 				bt(i + 1)
 				cur = cur[:len(cur)-1]
-				if len(out) >= maxLegalSubsetSamples {
+				if len(out) >= maxLegalSubsetSamples || nodes > maxBacktrackNodes {
 					return
 				}
 			}
@@ -682,9 +692,11 @@ func legalCounterResponses(pr *SelectCounterPrompt) ([][]byte, error) {
 	}
 	alloc := make([]int16, n)
 	var out [][]byte
+	nodes := 0
 	var bt func(idx int, rem uint16)
 	bt = func(idx int, rem uint16) {
-		if len(out) >= maxLegalSubsetSamples {
+		nodes++
+		if len(out) >= maxLegalSubsetSamples || nodes > maxBacktrackNodes {
 			return
 		}
 		if idx == n-1 {
@@ -705,7 +717,7 @@ func legalCounterResponses(pr *SelectCounterPrompt) ([][]byte, error) {
 		for take := uint16(0); take <= maxTake; take++ {
 			alloc[idx] = int16(take)
 			bt(idx+1, rem-take)
-			if len(out) >= maxLegalSubsetSamples {
+			if len(out) >= maxLegalSubsetSamples || nodes > maxBacktrackNodes {
 				return
 			}
 		}

@@ -72,6 +72,14 @@ type CardLookup struct {
 	Protections  map[uint32]ProtectionMask
 	Declarable   []protocol.DeclarableCard
 	ReplayPriors *ReplayPriors
+	EvalWeights  *EvalWeights
+}
+
+func (l *CardLookup) Weights() *EvalWeights {
+	if l != nil && l.EvalWeights != nil {
+		return l.EvalWeights
+	}
+	return defaultEvalWeightsSingleton
 }
 
 func (l *CardLookup) Protection(code uint32) ProtectionMask {
@@ -115,12 +123,14 @@ func LoadCardLookup(indexDBPath string) (*CardLookup, error) {
 		}
 	}
 	priorsPath := filepath.Join(filepath.Dir(indexDBPath), "replay_priors.json")
+	weightsPath := filepath.Join(filepath.Dir(indexDBPath), "eval_weights.json")
 	return &CardLookup{
 		Cards:        cards,
 		SynergyAdj:   adj,
 		Protections:  prots,
 		Declarable:   decl,
 		ReplayPriors: LoadReplayPriorsIfExists(priorsPath),
+		EvalWeights:  LoadEvalWeightsIfExists(weightsPath),
 	}, nil
 }
 
@@ -134,182 +144,7 @@ func (l *CardLookup) Get(code uint32) *carddb.CardRecord {
 // ScoreBoard evaluates a visible board state from perspective (0 or 1).
 // Higher is better for perspective; terminal wins/losses return +/- 10000.
 func ScoreBoard(st *state.BoardState, perspective uint8, lookup *CardLookup) float64 {
-	if st == nil {
-		return 0
-	}
-	me := perspective & 0x1
-	opp := 1 - me
-
-	if st.Winner >= 0 {
-		if uint8(st.Winner) == me {
-			return 10000.0
-		}
-		if uint8(st.Winner) == opp {
-			return -10000.0
-		}
-		return 0.0
-	}
-
-	evalSide := func(player uint8) float64 {
-		ps := &st.Players[player]
-
-		// 1. Life points (non-linear urgency below 3000 LP)
-		lp := float64(ps.LP)
-		if lp < 0 {
-			lp = 0
-		}
-		score := lp * 0.0018
-		if lp < 2500 {
-			score -= (2500 - lp) * 0.003
-		}
-
-		// 2. Monster Zone presence
-		for _, m := range ps.MZone {
-			if m == nil {
-				continue
-			}
-			cd := lookup.Get(m.Code)
-			atk := float64(m.Attack)
-			def := float64(m.Defense)
-			if atk == 0 && cd != nil && cd.ATK > 0 {
-				atk = float64(cd.ATK)
-			}
-			if def == 0 && cd != nil && cd.DEF > 0 {
-				def = float64(cd.DEF)
-			}
-			stat := atk
-			if (m.Position & protocol.PosDefense) != 0 {
-				stat = def * 0.75
-			}
-			faceDown := (m.Position&protocol.PosFaceDown) != 0 || (m.Position&protocol.PosFaceUp) == 0 && !m.Public
-			mVal := 2.2 + stat/900.0 + float64(m.OverlayCount)*0.45
-			if cd != nil && !faceDown {
-				isPureHT := (cd.RoleMask.Has(carddb.RoleHandTrap) || cd.Scores[carddb.IdxHandTrap] >= 0.5) &&
-					!cd.RoleMask.Has(carddb.RoleStarter) && cd.Scores[carddb.IdxStarter] < 0.5
-				if !isPureHT {
-					negMultiplier := 1.0
-					if (cd.Type&protocol.TypeXyz) != 0 && m.OverlayCount == 0 {
-						// A spent Xyz with no material loses most of its live negation value.
-						negMultiplier = 0.35
-					}
-					mVal += cd.Scores[carddb.IdxOmniNegate] * 4.5 * negMultiplier
-					mVal += cd.Scores[carddb.IdxNegate] * 2.5 * negMultiplier
-					mVal += cd.Scores[carddb.IdxQuickDisruption] * 2.4 * negMultiplier
-					mVal += cd.Scores[carddb.IdxFloodgate] * 3.0
-					mVal += cd.Scores[carddb.IdxBossPayoff] * 2.2
-				} else if cd.ATK <= 1000 {
-					// Pure hand traps (Ash/Veiler/Purulia/Fuwalos) only disrupt from hand; stranding them on field is a net loss.
-					mVal -= 2.2
-				}
-			}
-			if faceDown {
-				mVal *= 0.65
-			}
-			score += mVal
-		}
-
-		// 3. Spell/Trap Zone presence (with diminishing returns for duplicate/clogged backrow)
-		setCount := 0
-		seenSet := make(map[uint32]int, 5)
-		for _, s := range ps.SZone {
-			if s == nil {
-				continue
-			}
-			cd := lookup.Get(s.Code)
-			sVal := 1.4
-			if cd != nil {
-				if (s.Position & protocol.PosFaceUp) != 0 {
-					sVal += cd.Scores[carddb.IdxFloodgate] * 3.5
-					sVal += cd.Scores[carddb.IdxStarter] * 1.0
-				} else {
-					setCount++
-					sVal += cd.Scores[carddb.IdxNegate]*2.4 + cd.Scores[carddb.IdxOmniNegate]*3.2 + cd.Scores[carddb.IdxQuickDisruption]*2.0 + cd.Scores[carddb.IdxFloodgate]*1.8
-					if s.Code != 0 {
-						seenSet[s.Code]++
-						if seenSet[s.Code] >= 2 {
-							sVal *= 0.55
-						}
-					}
-					if setCount == 4 {
-						sVal *= 0.50
-					} else if setCount >= 5 {
-						sVal = -1.5 // Locking all 5 S/T zones prevents activating Spells
-					}
-				}
-			}
-			score += sVal
-		}
-
-		// 4. Hand advantage + HandTrap reserve
-		for _, h := range ps.Hand {
-			hVal := 1.5
-			if cd := lookup.Get(h.Code); cd != nil {
-				hVal += cd.Scores[carddb.IdxHandTrap] * 2.2
-				hVal += cd.Scores[carddb.IdxStarter] * 0.9
-				hVal += cd.Scores[carddb.IdxExtender] * 0.6
-				hVal += cd.Scores[carddb.IdxBoardBreaker] * 0.7
-			}
-			score += hVal
-		}
-
-		// 5. GY resources
-		gyBonus := 0.0
-		hasGYReserve := false
-		for _, g := range ps.Grave {
-			if cd := lookup.Get(g.Code); cd != nil {
-				gyBonus += cd.Scores[carddb.IdxGYResource] * 0.75
-				if cd.Scores[carddb.IdxGYResource] >= 0.5 || lookup.Protection(g.Code).Has(ProtGYFloater) {
-					hasGYReserve = true
-				}
-			}
-		}
-		score += math.Min(gyBonus, 6.0)
-
-		// 6. Interruption diversity: reward mixed live disruption buckets over redundant stacks.
-		buckets := countDisruptionBuckets(ps, lookup)
-		if buckets > 4 {
-			buckets = 4
-		}
-		score += float64(buckets) * 1.2
-
-		// 7. Turn-3+ follow-up reserve alongside an active board.
-		if st.Turn >= 3 && hasActiveBoard(ps) {
-			hasUnspentStarter := false
-			for _, h := range ps.Hand {
-				if cd := lookup.Get(h.Code); cd != nil && cd.Scores[carddb.IdxStarter] >= 0.5 && st.ActivatedThisTurn[h.Code] == 0 {
-					hasUnspentStarter = true
-					break
-				}
-			}
-			switch {
-			case hasUnspentStarter && hasGYReserve:
-				score += 2.0
-			case hasUnspentStarter || hasGYReserve:
-				score += 1.0
-			}
-		}
-		return score
-	}
-
-	score := evalSide(me) - evalSide(opp)
-
-	// Turn-1 Nibiru over-extension guard: caution against a fifth summon without a monster negate.
-	if st.Turn == 1 && st.TurnPlayer == me && st.SelfSummonsThisTurn >= 4 {
-		ps := &st.Players[me]
-		if !hasLiveMonsterNegate(ps, lookup) && countLiveInterruptions(ps, lookup) >= 2 {
-			score -= 1.5
-		}
-	}
-
-	// Lethal board potential: steer MP1/BP rollouts toward assembling exact lethal (and denying opp lethal).
-	if st.Turn >= 2 && (st.Phase == protocol.PhaseMain1 || st.Phase == protocol.PhaseBattleStart || st.Phase == protocol.PhaseBattleStep || st.Phase == protocol.PhaseBattle) {
-		if st.TurnPlayer == me && hasClearBoardLethal(st, me, lookup) {
-			score += 12.0
-		} else if st.TurnPlayer == opp && hasClearBoardLethal(st, opp, lookup) {
-			score -= 12.0
-		}
-	}
-	return score
+	return ScoreBoardWithWeights(st, perspective, lookup, lookup.Weights())
 }
 
 func isFaceUpFieldCard(c *state.CardInstance) bool {

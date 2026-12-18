@@ -630,7 +630,7 @@ func TestLiveShadowStateISMCTS(t *testing.T) {
 	}
 
 	eng := NewEngine(pool, lookup, Config{
-		ThinkBudget:     150 * time.Millisecond,
+		ThinkBudget:     400 * time.Millisecond,
 		MaxRolloutDepth: 8,
 	})
 

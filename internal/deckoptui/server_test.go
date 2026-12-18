@@ -929,3 +929,77 @@ func TestDeckBuilderDefaultVisualGridAndCardThumbs(t *testing.T) {
 		t.Errorf("index.html still contains legacy plain 'No Art' fallback")
 	}
 }
+
+func TestBrowserModeOriginAndPathHardening(t *testing.T) {
+	h := NewHandler(Config{DefaultFormat: deckbuilder.FormatTCG})
+	scheme := "http://"
+
+	// 1. Cross-port loopback Origin is rejected in browser mode.
+	req := httptest.NewRequest(http.MethodGet, "/api/meta", nil)
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Origin", scheme+"localhost:3000")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-port Origin, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 2. Exact same-origin Host is allowed.
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Origin", scheme+"127.0.0.1:8080")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for same-origin request, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 3. Cross-site Sec-Fetch-Site on POST is rejected.
+	req = httptest.NewRequest(http.MethodPost, "/api/cancel", nil)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-site POST, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 4. POST /api/cancel returns 200 {"canceled":false} when idle; GET returns 405.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cancel", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for GET /api/cancel, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/cancel", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for POST /api/cancel, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var cancelResp map[string]bool
+	if err := json.Unmarshal(rec.Body.Bytes(), &cancelResp); err != nil {
+		t.Fatalf("decode /api/cancel: %v", err)
+	}
+	if cancelResp["canceled"] {
+		t.Fatalf("expected canceled=false when idle, got true")
+	}
+
+	// 5. Out-of-workspace paths are rejected in browser mode across filesystem endpoints.
+	outsideDir := t.TempDir()
+	outsideYDK := filepath.Join(outsideDir, "escape.ydk")
+
+	cases := []struct {
+		endpoint string
+		body     string
+	}{
+		{"/api/batch-build", fmt.Sprintf(`{"deck_types":["Blue-Eyes"],"out_dir":%q}`, outsideDir)},
+		{"/api/brew", fmt.Sprintf(`{"count":1,"out_dir":%q}`, outsideDir)},
+		{"/api/batch-load", fmt.Sprintf(`{"path":%q}`, outsideYDK)},
+		{"/api/art/import-dir", fmt.Sprintf(`{"dir":%q}`, outsideDir)},
+	}
+	for _, tc := range cases {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, tc.endpoint, strings.NewReader(tc.body)))
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("%s with outside path: expected 403, got %d (%s)", tc.endpoint, rec.Code, rec.Body.String())
+		}
+	}
+}

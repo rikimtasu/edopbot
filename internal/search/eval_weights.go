@@ -39,6 +39,10 @@ const (
 	FeatGYResource
 	FeatDisruptionBucket
 	FeatFollowUpBonus
+	FeatInteractNegateFollowUp
+	FeatInteractBreakerVsBoard
+	FeatInteractFloodgateVsBackrow
+	FeatInteractLethalPressure
 	NumEvalFeatures
 )
 
@@ -69,52 +73,60 @@ var EvalFeatureNames = [NumEvalFeatures]string{
 	"gy_resource",
 	"disruption_bucket",
 	"follow_up_bonus",
+	"interact_negate_followup",
+	"interact_breaker_vs_board",
+	"interact_floodgate_vs_backrow",
+	"interact_lethal_pressure",
 }
 
 // EvalWeights stores offline-tunable linear weights for ScoreBoard.
 // Loaded optionally from ./data/eval_weights.json; defaults match the hand-tuned baseline.
 type EvalWeights struct {
-	Version     int                       `json:"version"`
-	GeneratedAt string                    `json:"generated_at,omitempty"`
-	Samples     int                       `json:"samples,omitempty"`
-	Replays     int                       `json:"replays,omitempty"`
-	OptimalK    float64                   `json:"optimal_k,omitempty"`
-	BeforeLoss  float64                   `json:"before_loss,omitempty"`
-	AfterLoss   float64                   `json:"after_loss,omitempty"`
-	Weights     [NumEvalFeatures]float64  `json:"weights"`
+	Version     int                      `json:"version"`
+	GeneratedAt string                   `json:"generated_at,omitempty"`
+	Samples     int                      `json:"samples,omitempty"`
+	Replays     int                      `json:"replays,omitempty"`
+	OptimalK    float64                  `json:"optimal_k,omitempty"`
+	BeforeLoss  float64                  `json:"before_loss,omitempty"`
+	AfterLoss   float64                  `json:"after_loss,omitempty"`
+	Weights     [NumEvalFeatures]float64 `json:"weights"`
 }
 
 // DefaultEvalWeights returns the exact baseline weights used by ScoreBoard.
 func DefaultEvalWeights() *EvalWeights {
 	return &EvalWeights{
-		Version:  1,
+		Version:  2,
 		OptimalK: 10.0,
 		Weights: [NumEvalFeatures]float64{
-			FeatLP:                     0.0018,
-			FeatLowLPUrgency:           -0.0030,
-			FeatMonsterBase:            2.20,
-			FeatMonsterStat:            1.0 / 900.0,
-			FeatMonsterOverlay:         0.45,
-			FeatMonsterOmniNegate:      4.50,
-			FeatMonsterNegate:          2.50,
-			FeatMonsterQuickDisrupt:    2.40,
-			FeatMonsterFloodgate:       3.00,
-			FeatMonsterBossPayoff:      2.20,
-			FeatBackrowBase:            1.40,
-			FeatBackrowFaceUpFloodgate: 3.50,
-			FeatBackrowFaceUpStarter:   1.00,
-			FeatBackrowSetNegate:       2.40,
-			FeatBackrowSetOmniNegate:   3.20,
-			FeatBackrowSetQuickDisrupt: 2.00,
-			FeatBackrowSetFloodgate:    1.80,
-			FeatHandBase:               1.50,
-			FeatHandTrapReserve:        2.20,
-			FeatHandStarter:            0.90,
-			FeatHandExtender:           0.60,
-			FeatHandBreaker:            0.70,
-			FeatGYResource:             0.75,
-			FeatDisruptionBucket:       1.20,
-			FeatFollowUpBonus:          1.00,
+			FeatLP:                         0.0018,
+			FeatLowLPUrgency:               -0.0030,
+			FeatMonsterBase:                2.20,
+			FeatMonsterStat:                1.0 / 900.0,
+			FeatMonsterOverlay:             0.45,
+			FeatMonsterOmniNegate:          4.50,
+			FeatMonsterNegate:              2.50,
+			FeatMonsterQuickDisrupt:        2.40,
+			FeatMonsterFloodgate:           3.00,
+			FeatMonsterBossPayoff:          2.20,
+			FeatBackrowBase:                1.40,
+			FeatBackrowFaceUpFloodgate:     3.50,
+			FeatBackrowFaceUpStarter:       1.00,
+			FeatBackrowSetNegate:           2.40,
+			FeatBackrowSetOmniNegate:       3.20,
+			FeatBackrowSetQuickDisrupt:     2.00,
+			FeatBackrowSetFloodgate:        1.80,
+			FeatHandBase:                   1.50,
+			FeatHandTrapReserve:            2.20,
+			FeatHandStarter:                0.90,
+			FeatHandExtender:               0.60,
+			FeatHandBreaker:                0.70,
+			FeatGYResource:                 0.75,
+			FeatDisruptionBucket:           1.20,
+			FeatFollowUpBonus:              1.00,
+			FeatInteractNegateFollowUp:     1.10,
+			FeatInteractBreakerVsBoard:     0.85,
+			FeatInteractFloodgateVsBackrow: 1.25,
+			FeatInteractLethalPressure:     0.90,
 		},
 	}
 }
@@ -122,24 +134,42 @@ func DefaultEvalWeights() *EvalWeights {
 var defaultEvalWeightsSingleton = DefaultEvalWeights()
 
 // LoadEvalWeightsIfExists loads ./data/eval_weights.json if present and valid; returns nil otherwise.
+// Supports backwards-compatible upgrade from v1 (25-feature) weight files.
 func LoadEvalWeightsIfExists(path string) *EvalWeights {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
-	var w EvalWeights
-	if err := json.Unmarshal(raw, &w); err != nil {
+	var wire struct {
+		Version     int       `json:"version"`
+		GeneratedAt string    `json:"generated_at,omitempty"`
+		Samples     int       `json:"samples,omitempty"`
+		Replays     int       `json:"replays,omitempty"`
+		OptimalK    float64   `json:"optimal_k,omitempty"`
+		BeforeLoss  float64   `json:"before_loss,omitempty"`
+		AfterLoss   float64   `json:"after_loss,omitempty"`
+		Weights     []float64 `json:"weights"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil || wire.Version <= 0 || len(wire.Weights) == 0 {
 		return nil
 	}
-	if w.Version <= 0 {
-		return nil
+	w := DefaultEvalWeights()
+	w.Version = wire.Version
+	w.GeneratedAt = wire.GeneratedAt
+	w.Samples = wire.Samples
+	w.Replays = wire.Replays
+	if wire.OptimalK > 0 {
+		w.OptimalK = wire.OptimalK
 	}
-	// Sanity-check against NaN/Inf or all-zero files.
+	w.BeforeLoss = wire.BeforeLoss
+	w.AfterLoss = wire.AfterLoss
 	nonZero := false
-	for _, v := range w.Weights {
+	for i := 0; i < len(wire.Weights) && i < NumEvalFeatures; i++ {
+		v := wire.Weights[i]
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			return nil
 		}
+		w.Weights[i] = v
 		if v != 0 {
 			nonZero = true
 		}
@@ -147,7 +177,7 @@ func LoadEvalWeightsIfExists(path string) *EvalWeights {
 	if !nonZero {
 		return nil
 	}
-	return &w
+	return w
 }
 
 // SaveEvalWeights writes EvalWeights as formatted JSON.
@@ -348,6 +378,89 @@ func ExtractBoardFeatures(st *state.BoardState, perspective uint8, lookup *CardL
 		}
 	}
 
+	// 8. Nonlinear pairwise interaction features (synergies between disruption, follow-up, breakers, and lethal pressure).
+	accumulateInteractions := func(player uint8, sign float64) {
+		ps := &st.Players[player]
+		oppPS := &st.Players[1-player]
+		negates := 0.0
+		floodgates := 0.0
+		myATKSum := 0.0
+		for _, m := range ps.MZone {
+			if m == nil || !isFaceUpFieldCard(m) {
+				continue
+			}
+			myATKSum += float64(effectiveATK(m, lookup))
+			if cd := lookup.Get(m.Code); cd != nil {
+				negates += cd.Scores[carddb.IdxOmniNegate] + 0.7*cd.Scores[carddb.IdxNegate]
+				floodgates += cd.Scores[carddb.IdxFloodgate]
+			}
+		}
+		for _, s := range ps.SZone {
+			if s == nil {
+				continue
+			}
+			if cd := lookup.Get(s.Code); cd != nil {
+				negates += 0.6 * (cd.Scores[carddb.IdxOmniNegate] + cd.Scores[carddb.IdxNegate])
+				if (s.Position & protocol.PosFaceUp) != 0 {
+					floodgates += cd.Scores[carddb.IdxFloodgate]
+				}
+			}
+		}
+		followUp := 0.0
+		breakers := 0.0
+		for _, h := range ps.Hand {
+			if cd := lookup.Get(h.Code); cd != nil {
+				followUp += cd.Scores[carddb.IdxStarter] + 0.5*cd.Scores[carddb.IdxExtender]
+				breakers += cd.Scores[carddb.IdxBoardBreaker]
+			}
+		}
+		oppMonCount := 0.0
+		for _, om := range oppPS.MZone {
+			if om != nil {
+				oppMonCount++
+			}
+		}
+		oppBackrowCount := 0.0
+		for _, os := range oppPS.SZone {
+			if os != nil {
+				oppBackrowCount++
+			}
+		}
+		// Negates x Follow-Up (capped for stability)
+		if negates > 3.0 {
+			negates = 3.0
+		}
+		if followUp > 2.5 {
+			followUp = 2.5
+		}
+		feats[FeatInteractNegateFollowUp] += sign * math.Sqrt(negates*followUp)
+		// Board Breakers in hand x Opponent Monster Presence
+		if breakers > 2.5 {
+			breakers = 2.5
+		}
+		if oppMonCount > 4.0 {
+			oppMonCount = 4.0
+		}
+		feats[FeatInteractBreakerVsBoard] += sign * math.Sqrt(breakers*oppMonCount)
+		// Active Floodgate x Low Opponent Backrow
+		if floodgates > 2.0 {
+			floodgates = 2.0
+		}
+		if floodgates > 0 && oppBackrowCount <= 1.0 {
+			feats[FeatInteractFloodgateVsBackrow] += sign * floodgates * (1.2 - 0.35*oppBackrowCount)
+		}
+		// Lethal Pressure: total ATK relative to opponent remaining LP on Turn 2+
+		if st.Turn >= 2 && oppPS.LP > 0 && myATKSum > 0 {
+			ratio := myATKSum / float64(oppPS.LP)
+			if ratio > 1.5 {
+				ratio = 1.5
+			}
+			feats[FeatInteractLethalPressure] += sign * ratio
+		}
+	}
+	accumulateInteractions(me, 1.0)
+	accumulateInteractions(opp, -1.0)
+
 	// Lethal board potential: steer MP1/BP rollouts toward assembling exact lethal (and denying opp lethal).
 	if st.Turn >= 2 && (st.Phase == protocol.PhaseMain1 || st.Phase == protocol.PhaseBattleStart || st.Phase == protocol.PhaseBattleStep || st.Phase == protocol.PhaseBattle) {
 		if st.TurnPlayer == me && hasClearBoardLethal(st, me, lookup) {
@@ -360,6 +473,31 @@ func ExtractBoardFeatures(st *state.BoardState, perspective uint8, lookup *CardL
 	return feats, fixedBias, false
 }
 
+// taperedFeatureMultiplier returns a smooth phase-conditioned multiplier for feature idx
+// across Turn-1 setup, Turn-2/3 board-breaking, and Turn-4+ grind/late game.
+func taperedFeatureMultiplier(turn int, idx int) float64 {
+	if turn <= 1 {
+		switch idx {
+		case FeatMonsterOmniNegate, FeatMonsterNegate, FeatMonsterQuickDisrupt,
+			FeatBackrowSetNegate, FeatBackrowSetOmniNegate, FeatHandTrapReserve, FeatDisruptionBucket:
+			return 1.12
+		case FeatLP, FeatLowLPUrgency:
+			return 0.85
+		}
+	} else if turn == 2 || turn == 3 {
+		switch idx {
+		case FeatHandBreaker, FeatInteractBreakerVsBoard, FeatMonsterStat, FeatInteractLethalPressure:
+			return 1.15
+		}
+	} else if turn >= 4 {
+		switch idx {
+		case FeatHandBase, FeatGYResource, FeatFollowUpBonus, FeatInteractNegateFollowUp, FeatLP, FeatLowLPUrgency:
+			return 1.15
+		}
+	}
+	return 1.0
+}
+
 // ScoreBoardWithWeights evaluates st using explicit EvalWeights (or DefaultEvalWeights if w is nil).
 func ScoreBoardWithWeights(st *state.BoardState, perspective uint8, lookup *CardLookup, w *EvalWeights) float64 {
 	feats, fixedBias, terminal := ExtractBoardFeatures(st, perspective, lookup)
@@ -369,9 +507,13 @@ func ScoreBoardWithWeights(st *state.BoardState, perspective uint8, lookup *Card
 	if w == nil {
 		w = defaultEvalWeightsSingleton
 	}
+	turn := 1
+	if st != nil && st.Turn > 0 {
+		turn = st.Turn
+	}
 	score := fixedBias
 	for i := 0; i < NumEvalFeatures; i++ {
-		score += feats[i] * w.Weights[i]
+		score += feats[i] * w.Weights[i] * taperedFeatureMultiplier(turn, i)
 	}
 	return score
 }
@@ -385,11 +527,11 @@ type EvalSample struct {
 
 // TuneConfig configures offline Texel-style logistic weight optimization.
 type TuneConfig struct {
-	Epochs     int     // Number of gradient-descent passes (default 400)
-	LearnRate  float64 // Base step size for normalized updates (default 0.08)
-	L2Anchor   float64 // L2 pull toward DefaultEvalWeights to prevent overfitting (default 0.02)
-	MinScale   float64 // Minimum multiplier relative to default weight magnitude (default 0.25)
-	MaxScale   float64 // Maximum multiplier relative to default weight magnitude (default 2.50)
+	Epochs    int     // Number of gradient-descent passes (default 400)
+	LearnRate float64 // Base step size for normalized updates (default 0.08)
+	L2Anchor  float64 // L2 pull toward DefaultEvalWeights to prevent overfitting (default 0.02)
+	MinScale  float64 // Minimum multiplier relative to default weight magnitude (default 0.25)
+	MaxScale  float64 // Maximum multiplier relative to default weight magnitude (default 2.50)
 }
 
 func sigmoid(x float64) float64 {

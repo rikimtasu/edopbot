@@ -20,18 +20,29 @@ import (
 
 // Config controls the time-budgeted parallel ISMCTS / heuristic search engine.
 type Config struct {
-	ThinkBudget     time.Duration
-	MaxRolloutDepth int
-	MaxTreeDepth    int
-	MaxBranching    int
-	ExplorationC    float64
-	MaxCandidates   int
-	MaxWorkers      int
-	PWConstant      float64 // Progressive widening constant W in floor(W * (N+1)^B); 0 uses default (2.5), <0 disables.
-	PWExponent      float64 // Progressive widening exponent B in floor(W * (N+1)^B); 0 uses default (0.5), <0 disables.
-	BeamWidth       int     // Main Phase combo beam search width; 0 uses default (3), <0 disables.
-	Seed            uint64
-	RetainLastTree  bool
+	ThinkBudget           time.Duration
+	MaxRolloutDepth       int
+	MaxTreeDepth          int
+	MaxBranching          int
+	ExplorationC          float64
+	MaxCandidates         int
+	MaxWorkers            int
+	PWConstant            float64 // Progressive widening constant W in floor(W * (N+1)^B); 0 uses default (2.5), <0 disables.
+	PWExponent            float64 // Progressive widening exponent B in floor(W * (N+1)^B); 0 uses default (0.5), <0 disables.
+	BeamWidth             int     // Main Phase combo beam search width; 0 uses default (3), <0 disables.
+	SmoothUCTGamma        float64 // Smooth-UCT average-strategy mixing floor gamma; 0 uses default (0.15), <0 disables.
+	SmoothUCTD            float64 // Smooth-UCT decay rate d; 0 uses default (0.35).
+	GRAVERefThreshold     int     // GRAVE ancestor visit threshold; 0 uses default (16).
+	RHEAGenerations       int     // Main Phase RHEA generations; 0 uses default (6), <0 disables.
+	RHEAPopulation        int     // Main Phase RHEA population size; 0 uses default (8).
+	RHEAMaxDepth          int     // Main Phase RHEA turn-horizon depth; 0 uses default (10).
+	DisableMOISMCTS       bool    // Disable Multi-Observer ISMCTS opponent information-set table.
+	DisableLGRF           bool    // Disable Last-Good-Reply with Forgetting.
+	DisableGRAVE          bool    // Disable Generalized RAVE (GRAVE) blending.
+	DisableRHEA           bool    // Disable Rolling Horizon Evolutionary Algorithm Main Phase search.
+	DisableBeliefTracking bool    // Disable Bayesian pass-window belief tracking & weighted determinizations.
+	Seed                  uint64
+	RetainLastTree        bool
 }
 
 // CandidateEval summarizes a root move evaluated by ISMCTS, including its EV delta vs. the chosen move.
@@ -80,10 +91,14 @@ type Engine struct {
 	prevRoot        *mctsNode
 	prevTurn        int
 	prevChosenKey   string
+	rheaShiftTurn   int
+	rheaShiftBuf    []string
 	histMu          sync.Mutex
 	histTurn        int
 	histStats       map[string]histEntry
 	ngramStats      map[string]histEntry
+	lgr             *lgrTable
+	belief          *BeliefTracker
 }
 
 type pvStep struct {
@@ -145,18 +160,29 @@ func (t *searchTT) record(stateHash uint64, player, promptType uint8, actionKey 
 }
 
 type childSelectionContext struct {
-	promptType  uint8
-	stateHash   uint64
-	historyMean func(string) float64
-	prev2       string
-	prev1       string
-	nstMean     func(prev2, prev1, key string) float64
-	pwConst     float64
-	pwExp       float64
-	ttLookup    func(stateHash uint64, player, promptType uint8, actionKey string) (int, float64)
+	promptType     uint8
+	stateHash      uint64
+	historyMean    func(string) float64
+	prev2          string
+	prev1          string
+	prevAny        string
+	nstMean        func(prev2, prev1, key string) float64
+	lgrLookup      func(player uint8, prevAction string) (string, bool)
+	moLookup       func(observer uint8, stateHash uint64, promptType uint8, actionKey string) (int, float64)
+	pwConst        float64
+	pwExp          float64
+	smoothGamma    float64
+	smoothD        float64
+	graveRefThresh int
+	enableGRAVE    bool
+	rng            *rand.Rand
+	ttLookup       func(stateHash uint64, player, promptType uint8, actionKey string) (int, float64)
 }
 
 func NewEngine(pool *ocgcore.WorkerPool, lookup *CardLookup, cfg Config) *Engine {
+	if lookup != nil && lookup.SearchConfig != nil {
+		lookup.SearchConfig.ApplyDefaultsTo(&cfg)
+	}
 	if cfg.ThinkBudget <= 0 {
 		cfg.ThinkBudget = 300 * time.Millisecond
 	}
@@ -184,6 +210,15 @@ func NewEngine(pool *ocgcore.WorkerPool, lookup *CardLookup, cfg Config) *Engine
 	if cfg.BeamWidth == 0 {
 		cfg.BeamWidth = 3
 	}
+	if cfg.SmoothUCTGamma == 0 {
+		cfg.SmoothUCTGamma = defaultSmoothUCTGamma
+	}
+	if cfg.SmoothUCTD == 0 {
+		cfg.SmoothUCTD = defaultSmoothUCTD
+	}
+	if cfg.GRAVERefThreshold == 0 {
+		cfg.GRAVERefThreshold = defaultGRAVERefThresh
+	}
 	if cfg.Seed == 0 {
 		cfg.Seed = 0x517cc1b727220a95
 	}
@@ -198,9 +233,12 @@ func NewEngine(pool *ocgcore.WorkerPool, lookup *CardLookup, cfg Config) *Engine
 		oppHandTrapPool: htPool,
 		planTurn:        -1,
 		prevTurn:        -1,
+		rheaShiftTurn:   -1,
 		histTurn:        -1,
 		histStats:       make(map[string]histEntry),
 		ngramStats:      make(map[string]histEntry),
+		lgr:             newLGRTable(),
+		belief:          NewBeliefTracker(),
 	}
 }
 
@@ -216,6 +254,8 @@ func (e *Engine) ResetSearchMemory() {
 	e.prevRoot = nil
 	e.prevTurn = -1
 	e.prevChosenKey = ""
+	e.rheaShiftTurn = -1
+	e.rheaShiftBuf = nil
 	e.memoryMu.Unlock()
 
 	e.histMu.Lock()
@@ -224,9 +264,44 @@ func (e *Engine) ResetSearchMemory() {
 	e.ngramStats = make(map[string]histEntry)
 	e.histMu.Unlock()
 
+	e.lgr.Reset()
+	e.belief.Reset()
+
 	e.lastTreeMu.Lock()
 	e.lastRoot = nil
 	e.lastTreeMu.Unlock()
+}
+
+// BeliefTracker returns the engine's action-conditioned Bayesian belief tracker.
+func (e *Engine) BeliefTracker() *BeliefTracker {
+	if e == nil {
+		return nil
+	}
+	return e.belief
+}
+
+func (e *Engine) saveRHEAShiftBuffer(turn int, keys []string) {
+	if e == nil || len(keys) == 0 {
+		return
+	}
+	e.memoryMu.Lock()
+	e.rheaShiftTurn = turn
+	e.rheaShiftBuf = append([]string(nil), keys...)
+	e.memoryMu.Unlock()
+}
+
+func (e *Engine) popRHEAShiftBuffer(turn int) []string {
+	if e == nil {
+		return nil
+	}
+	e.memoryMu.Lock()
+	defer e.memoryMu.Unlock()
+	if e.rheaShiftTurn != turn || len(e.rheaShiftBuf) == 0 {
+		return nil
+	}
+	out := append([]string(nil), e.rheaShiftBuf...)
+	e.rheaShiftBuf = nil
+	return out
 }
 
 func (e *Engine) ensureTurnMemory(turn int) {
@@ -240,6 +315,10 @@ func (e *Engine) ensureTurnMemory(turn int) {
 		e.activePlan = nil
 		e.planTurn = -1
 		e.planOppActivity = 0
+	}
+	if e.rheaShiftTurn != -1 && e.rheaShiftTurn != turn {
+		e.rheaShiftTurn = -1
+		e.rheaShiftBuf = nil
 	}
 	e.memoryMu.Unlock()
 
@@ -617,6 +696,7 @@ type mctsNode struct {
 	actionPlayer      uint8
 	hasActionPlayer   bool
 	actionPromptType  uint8
+	amaf              map[string]amafEntry
 }
 
 // ChooseAction picks the highest-value legal response for prompt within ThinkBudget.
@@ -641,6 +721,9 @@ func (e *Engine) ChooseAction(
 		opponentActivity = st.OpponentInterruptionCount
 	}
 	e.ensureTurnMemory(turn)
+	if !e.cfg.DisableBeliefTracking && e.belief != nil && st != nil && prompt != nil {
+		e.belief.ObserveStateDelta(st, prompt.Player()&0x1, e.lookup)
+	}
 
 	var decl []protocol.DeclarableCard
 	if e.lookup != nil {
@@ -749,7 +832,12 @@ func (e *Engine) ChooseAction(
 	}
 
 	tt := newSearchTT()
+	var moTable *moObserverTable
+	if !e.cfg.DisableMOISMCTS {
+		moTable = newMOObserverTable()
+	}
 	runConcurrentBeam := useShadow && isIdlePrompt && e.cfg.BeamWidth > 0 && thinkBudget >= 80*time.Millisecond && len(rootEdges) >= 3
+	runConcurrentRHEA := useShadow && isIdlePrompt && !e.cfg.DisableRHEA && e.cfg.RHEAGenerations >= 0 && thinkBudget >= 100*time.Millisecond && len(rootEdges) >= 3 && (st == nil || st.Turn <= 2)
 
 	// Pass waitCtx (ThinkBudget + bounded grace) to RunParallel so active workers can finish
 	// their in-flight episode cleanly after searchCtx expires, without ever blocking indefinitely
@@ -757,25 +845,46 @@ func (e *Engine) ChooseAction(
 	_ = e.pool.RunParallel(waitCtx, workers, func(_ context.Context, env *ocgcore.Env, workerIdx int) error {
 		rng := rand.New(rand.NewSource(int64(e.cfg.Seed) + int64(workerIdx+1)*7919 + time.Now().UnixNano()))
 
-		// Worker 0 runs a brief Main Phase combo beam probe concurrently while Workers 1..N
-		// run full ISMCTS immediately (zero idle cores), then seeds root/TT/NST and joins ISMCTS.
-		if workerIdx == 0 && runConcurrentBeam && searchCtx.Err() == nil {
-			beamBudget := thinkBudget / 5
-			if beamBudget < 20*time.Millisecond {
-				beamBudget = 20 * time.Millisecond
-			}
-			if beamBudget > 45*time.Millisecond {
-				beamBudget = 45 * time.Millisecond
-			}
-			beamCtx, cancelBeam := context.WithTimeout(searchCtx, beamBudget)
+		// Worker 0 runs a brief Main Phase combo beam probe (and Turn 1-2 RHEA turn-horizon search)
+		// concurrently while Workers 1..N run full ISMCTS immediately, then seeds root/TT/NST.
+		if workerIdx == 0 && (runConcurrentBeam || runConcurrentRHEA) && searchCtx.Err() == nil {
+			var beamLines []beamLine
 			brng := rand.New(rand.NewSource(int64(e.cfg.Seed) ^ int64(turn+1)*1315423911))
-			beamLines := e.runMainPhaseBeamSearch(beamCtx, env, st, idlePrompt, rootEdges, rootPerspective, swap, liveCtx, oppPool, preInferredMain, hasPreInferred, decl, brng)
-			cancelBeam()
-			if len(beamLines) > 0 {
-				e.recordBeamLinesNST(turn, beamLines)
-				treeMu.Lock()
-				e.seedISMCTSFromBeamLinesLocked(root, rootEdges, rootPerspective, tt, beamLines)
-				treeMu.Unlock()
+			if runConcurrentBeam {
+				beamBudget := thinkBudget / 5
+				if beamBudget < 20*time.Millisecond {
+					beamBudget = 20 * time.Millisecond
+				}
+				if beamBudget > 45*time.Millisecond {
+					beamBudget = 45 * time.Millisecond
+				}
+				beamCtx, cancelBeam := context.WithTimeout(searchCtx, beamBudget)
+				beamLines = e.runMainPhaseBeamSearch(beamCtx, env, st, idlePrompt, rootEdges, rootPerspective, swap, liveCtx, oppPool, preInferredMain, hasPreInferred, decl, brng)
+				cancelBeam()
+				if len(beamLines) > 0 {
+					e.recordBeamLinesNST(turn, beamLines)
+					treeMu.Lock()
+					e.seedISMCTSFromBeamLinesLocked(root, rootEdges, rootPerspective, tt, beamLines)
+					treeMu.Unlock()
+				}
+			}
+			if runConcurrentRHEA && searchCtx.Err() == nil {
+				rheaBudget := thinkBudget / 5
+				if rheaBudget < 20*time.Millisecond {
+					rheaBudget = 20 * time.Millisecond
+				}
+				if rheaBudget > 40*time.Millisecond {
+					rheaBudget = 40 * time.Millisecond
+				}
+				rheaCtx, cancelRHEA := context.WithTimeout(searchCtx, rheaBudget)
+				rheaLines := e.runMainPhaseRHEA(rheaCtx, env, st, idlePrompt, rootEdges, rootPerspective, swap, liveCtx, oppPool, preInferredMain, hasPreInferred, decl, brng, beamLines)
+				cancelRHEA()
+				if len(rheaLines) > 0 {
+					e.recordBeamLinesNST(turn, rheaLines)
+					treeMu.Lock()
+					e.seedISMCTSFromBeamLinesLocked(root, rootEdges, rootPerspective, tt, rheaLines)
+					treeMu.Unlock()
+				}
 			}
 		}
 
@@ -787,11 +896,12 @@ func (e *Engine) ChooseAction(
 				break
 			}
 
-			didSetup := e.runTreeEpisodeWithInferred(
+			didSetup := e.runTreeEpisodeWithTables(
 				searchCtx,
 				env,
 				&treeMu,
 				tt,
+				moTable,
 				root,
 				&totalSim,
 				rootEdges,
@@ -1194,6 +1304,37 @@ func (e *Engine) runTreeEpisodeWithInferred(
 	decl []protocol.DeclarableCard,
 	rng *rand.Rand,
 ) bool {
+	return e.runTreeEpisodeWithTables(
+		ctx, env, treeMu, tt, nil, root, totalSim, rootEdges, rootPerspective,
+		useReplay, replayCfg, actionLog, st, idlePrompt, battlePrompt,
+		swap, liveCtx, oppPool, preInferredMain, hasPreInferred, decl, rng,
+	)
+}
+
+func (e *Engine) runTreeEpisodeWithTables(
+	ctx context.Context,
+	env *ocgcore.Env,
+	treeMu *sync.Mutex,
+	tt *searchTT,
+	moTable *moObserverTable,
+	root *mctsNode,
+	totalSim *int,
+	rootEdges []legalEdge,
+	rootPerspective uint8,
+	useReplay bool,
+	replayCfg *ocgcore.DuelConfig,
+	actionLog [][]byte,
+	st *state.BoardState,
+	idlePrompt *protocol.SelectIdleCmdPrompt,
+	battlePrompt *protocol.SelectBattleCmdPrompt,
+	swap uint8,
+	liveCtx *LiveContext,
+	oppPool []uint32,
+	preInferredMain []uint32,
+	hasPreInferred bool,
+	decl []protocol.DeclarableCard,
+	rng *rand.Rand,
+) bool {
 	var (
 		duel             *ocgcore.Duel
 		res              ocgcore.StepResult
@@ -1326,6 +1467,7 @@ func (e *Engine) runTreeEpisodeWithInferred(
 		rootTurn = st.Turn
 	}
 	var selfActionSeq []string
+	var actionTrace []actionTraceStep
 
 	defer func() {
 		if len(visited) == 0 {
@@ -1333,10 +1475,10 @@ func (e *Engine) runTreeEpisodeWithInferred(
 		}
 		treeMu.Lock()
 		if completed {
-			// Bottom-up Expected-SARSA(lambda) backup: blend sampled rollout return with each
-			// internal node's empirical visit-weighted policy expectation to reduce action-sampling variance.
+			// Bottom-up Expected-SARSA(lambda) backup + GRAVE AMAF + MO-ISMCTS observer tables.
 			const expectedBackupLambda = 0.70
 			backupVal := episodeVal
+			rootNorm := normalizeQ(episodeVal)
 			for i := len(visited) - 1; i >= 0; i-- {
 				n := visited[i]
 				n.inFlight--
@@ -1348,6 +1490,16 @@ func (e *Engine) runTreeEpisodeWithInferred(
 				}
 				if tt != nil && n.expectedStateHash != 0 {
 					tt.record(n.expectedStateHash, nPlayer, n.actionPromptType, n.key, backupVal)
+				}
+				if moTable != nil && n.expectedStateHash != 0 {
+					obsNorm := normalizeQ(backupVal)
+					if nPlayer != rootPerspective {
+						obsNorm = -obsNorm
+					}
+					moTable.Record(nPlayer, n.expectedStateHash, n.actionPromptType, n.key, obsNorm)
+				}
+				if !e.cfg.DisableGRAVE && n.parent != nil && nPlayer == rootPerspective && len(selfActionSeq) > 0 {
+					recordAMAFOnNodeLocked(n.parent, selfActionSeq, rootNorm)
 				}
 				if len(n.children) >= 2 {
 					childVisits := 0
@@ -1378,11 +1530,14 @@ func (e *Engine) runTreeEpisodeWithInferred(
 		treeMu.Unlock()
 		if completed {
 			e.recordNSTSequenceForTurn(rootTurn, selfActionSeq, episodeVal)
+			if !e.cfg.DisableLGRF && e.lgr != nil {
+				e.lgr.RecordSequence(actionTrace, rootPerspective, episodeVal)
+			}
 		}
 	}()
 
 	curNode := root
-	var prev2, prev1 string
+	var prev2, prev1, prevAny string
 	for depth := 0; depth < e.cfg.MaxTreeDepth; depth++ {
 		var (
 			curPlayer  uint8
@@ -1443,17 +1598,33 @@ func (e *Engine) runTreeEpisodeWithInferred(
 		if tt != nil {
 			ttLookupFn = tt.lookup
 		}
+		var lgrLookupFn func(uint8, string) (string, bool)
+		if !e.cfg.DisableLGRF && e.lgr != nil {
+			lgrLookupFn = e.lgr.Lookup
+		}
+		var moLookupFn func(uint8, uint64, uint8, string) (int, float64)
+		if moTable != nil {
+			moLookupFn = moTable.Lookup
+		}
 		child, chosen, expanded, ok := selectOrExpandChild(treeMu, curNode, curPlayer, edges, rootPerspective, e.cfg.ExplorationC,
 			childSelectionContext{
-				promptType:  promptType,
-				stateHash:   stateHash,
-				historyMean: e.historyMean,
-				prev2:       prev2,
-				prev1:       prev1,
-				nstMean:     e.nstMean,
-				pwConst:     e.cfg.PWConstant,
-				pwExp:       e.cfg.PWExponent,
-				ttLookup:    ttLookupFn,
+				promptType:     promptType,
+				stateHash:      stateHash,
+				historyMean:    e.historyMean,
+				prev2:          prev2,
+				prev1:          prev1,
+				prevAny:        prevAny,
+				nstMean:        e.nstMean,
+				lgrLookup:      lgrLookupFn,
+				moLookup:       moLookupFn,
+				pwConst:        e.cfg.PWConstant,
+				pwExp:          e.cfg.PWExponent,
+				smoothGamma:    e.cfg.SmoothUCTGamma,
+				smoothD:        e.cfg.SmoothUCTD,
+				graveRefThresh: e.cfg.GRAVERefThreshold,
+				enableGRAVE:    !e.cfg.DisableGRAVE,
+				rng:            rng,
+				ttLookup:       ttLookupFn,
 			})
 		if !ok {
 			recordFailure = true
@@ -1461,6 +1632,8 @@ func (e *Engine) runTreeEpisodeWithInferred(
 		}
 		visited = append(visited, child)
 		curNode = child
+		actionTrace = append(actionTrace, actionTraceStep{player: curPlayer, key: chosen.key})
+		prevAny = chosen.key
 		if curPlayer == rootPerspective {
 			selfActionSeq = append(selfActionSeq, chosen.key)
 			prev2, prev1 = prev1, chosen.key
@@ -1644,7 +1817,20 @@ func selectOrExpandChild(
 		}
 	}
 
-	// Pick best expanded legal child by two-player ISMCTS PUCT with virtual loss, TT blending, and NST bias.
+	// Smooth-UCT average-strategy mixing: mitigates strategy fusion in imperfect-information trees.
+	if selectionContext.smoothGamma > 0 {
+		if sch, sed, picked := smoothUCTSelectLocked(curNode, edges, selectionContext.smoothGamma, selectionContext.smoothD, selectionContext.rng); picked {
+			sch.inFlight++
+			return sch, sed, false, true
+		}
+	}
+
+	var lgrReply string
+	if selectionContext.lgrLookup != nil && selectionContext.prevAny != "" {
+		lgrReply, _ = selectionContext.lgrLookup(curPlayer, selectionContext.prevAny)
+	}
+
+	// Pick best expanded legal child by two-player MO-ISMCTS PUCT with virtual loss, TT, GRAVE, LGRF, and NST bias.
 	var (
 		bestChild *mctsNode
 		bestEdge  legalEdge
@@ -1680,6 +1866,30 @@ func selectOrExpandChild(
 				}
 			}
 		}
+		// MO-ISMCTS observer-specific information-set value blending for opponent nodes.
+		if selectionContext.moLookup != nil && curPlayer != rootPerspective && selectionContext.stateHash != 0 {
+			if moV, moQ := selectionContext.moLookup(curPlayer, selectionContext.stateHash, selectionContext.promptType, ch.key); moV >= 2 {
+				if !hasQ {
+					qNorm = moQ
+					hasQ = true
+				} else {
+					wMO := float64(moV) / (float64(moV) + float64(ch.visits) + 4.0)
+					qNorm = (1.0-wMO)*qNorm + wMO*moQ
+				}
+			}
+		}
+		// GRAVE (Generalized RAVE) blending for low-visit nodes.
+		if selectionContext.enableGRAVE && curPlayer == rootPerspective {
+			if amafV, amafQ := graveLookupLocked(curNode, ch.key, selectionContext.graveRefThresh); amafV > 0 {
+				beta := raveBeta(ch.visits, amafV, defaultGRAVEBiasB)
+				if !hasQ {
+					qNorm = amafQ
+					hasQ = true
+				} else {
+					qNorm = (1.0-beta)*qNorm + beta*amafQ
+				}
+			}
+		}
 		effectiveQ := 0.0
 		if denom := ch.visits + ch.inFlight; denom > 0 {
 			if ch.visits > 0 {
@@ -1701,7 +1911,11 @@ func selectOrExpandChild(
 				historyBias = 0.25 * selectionContext.historyMean(ch.key) / float64(1+ch.visits)
 			}
 		}
-		u := effectiveQ + explore + historyBias
+		lgrBias := 0.0
+		if lgrReply != "" && ch.key == lgrReply {
+			lgrBias = 0.14 / float64(1+ch.visits)
+		}
+		u := effectiveQ + explore + historyBias + lgrBias
 		if u > bestU {
 			bestU = u
 			bestChild = ch
@@ -2784,15 +2998,28 @@ func (e *Engine) buildShadowStateConfigWithInferred(
 		return sampleFrom(fallback, def)
 	}
 
-	// Hand-trap opponent modeling: on our turn, when the opponent holds >= 2 hidden hand cards,
-	// inject 1 realistic hand trap (preferring inferred archetype hand traps, else generic staples)
-	// into ~45% of shadow worlds so ISMCTS learns to sequence/chain-block around disruption.
+	// Action-conditioned Bayesian hand-trap opponent modeling (SDMCTS weighted determinization):
+	// scale injection probability and sample hand traps using pass-window posterior weights + replay priors.
 	var sampledOppHT uint32
-	if (st.TurnPlayer&0x1) == (me&0x1) && hiddenOppSlots >= 2 && len(pinnedHand) < hiddenOppSlots && rng != nil && rng.Float64() < 0.45 {
-		if len(inferredHT) > 0 {
-			sampledOppHT = inferredHT[rng.Intn(len(inferredHT))]
-		} else if len(e.oppHandTrapPool) > 0 {
-			sampledOppHT = e.oppHandTrapPool[rng.Intn(len(e.oppHandTrapPool))]
+	htProb := 0.45
+	if !e.cfg.DisableBeliefTracking && e.belief != nil {
+		htProb = e.belief.HandTrapInjectionProb(htProb)
+	}
+	if (st.TurnPlayer&0x1) == (me&0x1) && hiddenOppSlots >= 2 && len(pinnedHand) < hiddenOppSlots && rng != nil && rng.Float64() < htProb {
+		var rp *ReplayPriors
+		if e.lookup != nil {
+			rp = e.lookup.ReplayPriors
+		}
+		poolHT := inferredHT
+		if len(poolHT) == 0 {
+			poolHT = e.oppHandTrapPool
+		}
+		if len(poolHT) > 0 {
+			if !e.cfg.DisableBeliefTracking && e.belief != nil {
+				sampledOppHT = e.belief.SampleWeighted(poolHT, rp, rng)
+			} else {
+				sampledOppHT = poolHT[rng.Intn(len(poolHT))]
+			}
 		}
 	}
 

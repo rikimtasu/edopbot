@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand"
 	"sort"
+	"strings"
 
 	"edopbot/internal/ocgcore"
 	"edopbot/internal/protocol"
@@ -80,11 +81,26 @@ func (e *Engine) runMainPhaseBeamSearch(
 	me := idlePrompt.Player() & 0x1
 	sCfg := e.buildShadowStateConfigWithInferred(st, me, swap, idlePrompt.CanBP, liveCtx, oppPool, preInferredMain, hasPreInferred, rng)
 
+	type seqCacheEntry struct {
+		score      float64
+		stateHash  uint64
+		nextKeys   []string
+		actionKeys []string
+		steps      []beamStepRecord
+		terminal   bool
+		ok         bool
+	}
+	seqCache := make(map[string]seqCacheEntry, 64)
+
 	// Helper: evaluate a sequence of Main Phase idle action keys from the fixed shadow state.
-	// Returns the resulting board score, stateHash, next candidate idle keys, full action trace, and ok.
+	// Caches evaluated prefixes to eliminate redundant ocgcore replay-from-root overhead.
 	evalSequence := func(idleKeys []string) (score float64, stateHash uint64, nextKeys []string, actionKeys []string, steps []beamStepRecord, terminal bool, ok bool) {
 		if ctx.Err() != nil {
 			return 0, 0, nil, nil, nil, false, false
+		}
+		cacheKey := strings.Join(idleKeys, ">")
+		if ce, hit := seqCache[cacheKey]; hit {
+			return ce.score, ce.stateHash, ce.nextKeys, ce.actionKeys, ce.steps, ce.terminal, ce.ok
 		}
 		duel, err := env.NewDuelFromState(sCfg)
 		if err != nil {
@@ -251,7 +267,17 @@ func (e *Engine) runMainPhaseBeamSearch(
 				}
 			}
 		}
-		return sc, sh, nextKeys, actionKeys, steps, len(nextKeys) == 0, true
+		term := len(nextKeys) == 0
+		seqCache[cacheKey] = seqCacheEntry{
+			score:      sc,
+			stateHash:  sh,
+			nextKeys:   nextKeys,
+			actionKeys: actionKeys,
+			steps:      steps,
+			terminal:   term,
+			ok:         true,
+		}
+		return sc, sh, nextKeys, actionKeys, steps, term, true
 	}
 
 	// Depth 1: expand top non-phase-transition root edges (up to beamWidth + 2).
@@ -324,11 +350,16 @@ func (e *Engine) runMainPhaseBeamSearch(
 
 	curBeam, curNext := sortBeamWithNext(beam, nextCandidates)
 
+	bestSeenScore := curBeam[0].score
 	for depth := 2; depth <= maxBeamDepth && len(curBeam) > 0 && ctx.Err() == nil; depth++ {
 		var nextBeam []beamNode
 		nextMap := make(map[int][]string, beamWidth*branchFactor)
 		for i, parent := range curBeam {
 			if parent.terminal || len(curNext[i]) == 0 {
+				continue
+			}
+			// Prune severely dominated branches that trail the best line by > 14 points.
+			if i > 0 && parent.score < bestSeenScore-14.0 {
 				continue
 			}
 			for _, candKey := range curNext[i] {
@@ -348,6 +379,9 @@ func (e *Engine) runMainPhaseBeamSearch(
 				}
 				if sh != 0 {
 					seenHash[sh] = true
+				}
+				if sc > bestSeenScore {
+					bestSeenScore = sc
 				}
 				idx := len(nextBeam)
 				nextBeam = append(nextBeam, beamNode{

@@ -633,6 +633,11 @@ func main() {
 	lflistsDir := flag.String("lflists", "./data/lflists", "Path to .lflist.conf directory")
 	deckTypesPath := flag.String("deck-types", "./data/deck_types.json", "Path to offline deck_types.json")
 	verbose := flag.Bool("verbose", false, "Print per-decision [eval] lines during each duel")
+	tuneSPSA := flag.Bool("tune-spsa", false, "Run SPSA self-play tuning on Bot A hyperparameters (and eval weights if -tune-weights-out is set)")
+	tuneNTBEA := flag.Bool("tune-ntbea", false, "Run NTBEA bandit hyperparameter tuning on Bot A vs baseline Bot B")
+	tuneIters := flag.Int("tune-iters", 12, "Number of SPSA/NTBEA tuning iterations")
+	tuneWeightsOut := flag.String("tune-weights-out", "", "Optional path (e.g. ./data/eval_weights.json) to save SPSA-tuned EvalWeights")
+	tuneConfigOut := flag.String("tune-config-out", "./data/search_config.json", "Output path to save NTBEA/SPSA-tuned search_config.json (empty to disable)")
 	flag.Parse()
 
 	if *games <= 0 {
@@ -846,6 +851,82 @@ func main() {
 		if *thinkB > 0 {
 			budgetB = *thinkB
 		}
+
+		if *tuneSPSA || *tuneNTBEA {
+			baseCfg := search.Config{ThinkBudget: budgetA, PWConstant: *pwA, BeamWidth: *beamA}
+			baseW := lookup.Weights()
+			evalCounter := uint64(0)
+			evalCandidate := func(candCfg search.Config, candW *search.EvalWeights) float64 {
+				evalCounter++
+				origW := lookup.EvalWeights
+				if candW != nil {
+					lookup.EvalWeights = candW
+				}
+				defer func() { lookup.EvalWeights = origW }()
+				cBotA := arenaBot{name: nameA, deck: deckA, engine: search.NewEngine(pool, lookup, candCfg)}
+				cBotB := arenaBot{name: nameB, deck: deckB, engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: budgetB, PWConstant: *pwB, BeamWidth: *beamB})}
+				res := playMatch(ctx, env, lookup, oppProfiles, cBotA, cBotB, matchConfig{
+					games:       *games,
+					swapFirst:   *swapFirst,
+					pairedSeeds: *paired,
+					maxSteps:    *maxSteps,
+					gameTimeout: *gameTimeout,
+					baseSeed:    *seed + evalCounter*7919,
+					replayDir:   "",
+					verbose:     false,
+				}, fmt.Sprintf("tune_%03d", evalCounter))
+				tot := res.winsA + res.winsB + res.draws
+				if tot == 0 {
+					return 0.5
+				}
+				return (float64(res.winsA) + 0.5*float64(res.draws)) / float64(tot)
+			}
+			if *tuneSPSA {
+				fmt.Printf("Running SPSA Self-Play Tuning (%d iters x %d games/eval)...\n", *tuneIters, *games)
+				spsaRes := search.OptimizeSPSA(baseCfg, baseW, search.SPSAConfig{
+					Iterations: *tuneIters,
+					TuneEval:   *tuneWeightsOut != "",
+					Seed:       int64(*seed),
+				}, evalCandidate)
+				fmt.Printf("SPSA Best WinRate: %.1f%% | C=%.3f PW=(%.2f, %.2f) SmoothGamma=%.3f\n",
+					spsaRes.BestScore*100, spsaRes.BestConfig.ExplorationC, spsaRes.BestConfig.PWConstant, spsaRes.BestConfig.PWExponent, spsaRes.BestConfig.SmoothUCTGamma)
+				if *tuneConfigOut != "" {
+					tc := search.TunedConfigFromSearch(spsaRes.BestConfig, "spsa", spsaRes.BestScore)
+					if err := search.SaveSearchConfig(*tuneConfigOut, tc); err != nil {
+						log.Printf("SaveSearchConfig(%q): %v", *tuneConfigOut, err)
+					} else {
+						fmt.Printf("Saved SPSA-tuned search config to %s\n", *tuneConfigOut)
+					}
+				}
+				if *tuneWeightsOut != "" && spsaRes.BestWeights != nil {
+					if err := search.SaveEvalWeights(*tuneWeightsOut, spsaRes.BestWeights); err != nil {
+						log.Printf("SaveEvalWeights(%q): %v", *tuneWeightsOut, err)
+					} else {
+						fmt.Printf("Saved SPSA-tuned EvalWeights to %s\n", *tuneWeightsOut)
+					}
+				}
+				return
+			}
+			if *tuneNTBEA {
+				fmt.Printf("Running NTBEA Self-Play Tuning (%d iters x %d games/eval)...\n", *tuneIters, *games)
+				ntRes := search.OptimizeNTBEA(baseCfg, baseW, search.NTBEAConfig{
+					Iterations: *tuneIters,
+					Seed:       int64(*seed),
+				}, evalCandidate)
+				fmt.Printf("NTBEA Best WinRate: %.1f%% (%d evals) | C=%.3f PW=(%.2f, %.2f) Beam=%d SmoothGamma=%.3f RHEAGens=%d\n",
+					ntRes.BestScore*100, ntRes.Evaluated, ntRes.BestConfig.ExplorationC, ntRes.BestConfig.PWConstant, ntRes.BestConfig.PWExponent, ntRes.BestConfig.BeamWidth, ntRes.BestConfig.SmoothUCTGamma, ntRes.BestConfig.RHEAGenerations)
+				if *tuneConfigOut != "" {
+					tc := search.TunedConfigFromSearch(ntRes.BestConfig, "ntbea", ntRes.BestScore)
+					if err := search.SaveSearchConfig(*tuneConfigOut, tc); err != nil {
+						log.Printf("SaveSearchConfig(%q): %v", *tuneConfigOut, err)
+					} else {
+						fmt.Printf("Saved NTBEA-tuned search config to %s\n", *tuneConfigOut)
+					}
+				}
+				return
+			}
+		}
+
 		botA := arenaBot{
 			name:   nameA,
 			deck:   deckA,

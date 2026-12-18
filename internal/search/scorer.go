@@ -73,6 +73,7 @@ type CardLookup struct {
 	Declarable   []protocol.DeclarableCard
 	ReplayPriors *ReplayPriors
 	EvalWeights  *EvalWeights
+	SearchConfig *TunedSearchConfig
 }
 
 func (l *CardLookup) Weights() *EvalWeights {
@@ -124,6 +125,7 @@ func LoadCardLookup(indexDBPath string) (*CardLookup, error) {
 	}
 	priorsPath := filepath.Join(filepath.Dir(indexDBPath), "replay_priors.json")
 	weightsPath := filepath.Join(filepath.Dir(indexDBPath), "eval_weights.json")
+	searchCfgPath := filepath.Join(filepath.Dir(indexDBPath), "search_config.json")
 	return &CardLookup{
 		Cards:        cards,
 		SynergyAdj:   adj,
@@ -131,6 +133,7 @@ func LoadCardLookup(indexDBPath string) (*CardLookup, error) {
 		Declarable:   decl,
 		ReplayPriors: LoadReplayPriorsIfExists(priorsPath),
 		EvalWeights:  LoadEvalWeightsIfExists(weightsPath),
+		SearchConfig: LoadSearchConfigIfExists(searchCfgPath),
 	}, nil
 }
 
@@ -139,6 +142,76 @@ func (l *CardLookup) Get(code uint32) *carddb.CardRecord {
 		return nil
 	}
 	return l.Cards[code]
+}
+
+// HasNonTargetingRemoval reports whether any parsed Lua effect on code removes cards without targeting.
+func (l *CardLookup) HasNonTargetingRemoval(code uint32) bool {
+	cd := l.Get(code)
+	if cd == nil {
+		return false
+	}
+	for _, ef := range cd.Analysis.Effects {
+		if ef.NonDestructionRemoval && !ef.TargetsCard {
+			return true
+		}
+	}
+	return false
+}
+
+// HasNonDestructionRemoval reports whether any parsed Lua effect removes cards without destroying them.
+func (l *CardLookup) HasNonDestructionRemoval(code uint32) bool {
+	cd := l.Get(code)
+	if cd == nil {
+		return false
+	}
+	for _, ef := range cd.Analysis.Effects {
+		if ef.NonDestructionRemoval {
+			return true
+		}
+	}
+	return false
+}
+
+// HasEffectCost reports whether any parsed Lua effect on code declares an explicit activation cost.
+func (l *CardLookup) HasEffectCost(code uint32) bool {
+	cd := l.Get(code)
+	if cd == nil {
+		return false
+	}
+	for _, ef := range cd.Analysis.Effects {
+		if ef.HasCost {
+			return true
+		}
+	}
+	return false
+}
+
+// IsHardOncePerTurn reports whether code has at least one HOPT/OPD restriction in its Lua script.
+func (l *CardLookup) IsHardOncePerTurn(code uint32) bool {
+	cd := l.Get(code)
+	if cd == nil {
+		return false
+	}
+	for _, ef := range cd.Analysis.Effects {
+		if ef.IsHOPT {
+			return true
+		}
+	}
+	return false
+}
+
+// SummonLockKind returns the strongest summon-lock category extracted from code's Lua script (or "").
+func (l *CardLookup) SummonLockKind(code uint32) string {
+	cd := l.Get(code)
+	if cd == nil {
+		return ""
+	}
+	for _, ef := range cd.Analysis.Effects {
+		if ef.SummonLockType != "" {
+			return ef.SummonLockType
+		}
+	}
+	return ""
 }
 
 // ScoreBoard evaluates a visible board state from perspective (0 or 1).
@@ -590,6 +663,36 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 							sc += 3.0
 						} else {
 							sc += 0.5
+						}
+					}
+					// Static Lua metadata adjustments: prefer non-targeting/non-destruction removal against protected threats,
+					// avoid paying heavy costs first into live negates, and sequence summon locks later.
+					if lookup != nil && st != nil {
+						oppHasUntargetable := false
+						oppHasIndesOrFloater := false
+						for _, om := range st.Players[opp].MZone {
+							if om == nil || !isFaceUpFieldCard(om) {
+								continue
+							}
+							p := lookup.Protection(om.Code)
+							if p.Has(ProtUntargetable) {
+								oppHasUntargetable = true
+							}
+							if p.Has(ProtEffectIndestructible) || p.Has(ProtGYFloater) {
+								oppHasIndesOrFloater = true
+							}
+						}
+						if oppHasUntargetable && lookup.HasNonTargetingRemoval(cd.ID) {
+							sc += 2.8
+						}
+						if oppHasIndesOrFloater && lookup.HasNonDestructionRemoval(cd.ID) {
+							sc += 1.8
+						}
+						if hasOpponentDisruption(st, me, lookup) && lookup.HasEffectCost(cd.ID) && !isBoardBreaker(cd) {
+							sc -= 1.2
+						}
+						if lockKind := lookup.SummonLockKind(cd.ID); lockKind != "" && len(pr.Activatables) > 1 && !isBoardBreaker(cd) {
+							sc -= 1.4
 						}
 					}
 					sc -= selfHarmActivationPenalty(cd, st, me, lookup)

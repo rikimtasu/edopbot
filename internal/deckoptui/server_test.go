@@ -66,6 +66,11 @@ func TestOfflineDeckOptUIHandler(t *testing.T) {
 	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("100% Offline")) {
 		t.Fatalf("unexpected index response: code=%d", rec.Code)
 	}
+	for _, needle := range []string{"analyzerTabFlowchart", "exportFlowchartSVG", "openTurn1Flowchart"} {
+		if !bytes.Contains(rec.Body.Bytes(), []byte(needle)) {
+			t.Fatalf("index.html missing expected UI marker %q", needle)
+		}
+	}
 
 	for _, fontPath := range []string{
 		"/fonts/KatagamiSans.woff2",

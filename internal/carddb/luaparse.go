@@ -336,6 +336,56 @@ func ParseCardScript(src string, selfCode uint32, consts *LuaConstants) ScriptAn
 			(strings.Contains(combined, "LOCATION_EXTRA") || strings.Contains(combined, "IsLocation(LOCATION_EXTRA)") || sa.CustomActLock) {
 			ef.LocksExtraDeck = true
 		}
+
+		// Enriched static Lua metadata for deck-agnostic AI decision-making:
+		// 1. Targeting vs non-targeting
+		if strings.Contains(ef.PropertyExpr, "EFFECT_FLAG_CARD_TARGET") ||
+			strings.Contains(ef.TargetBody, "Duel.SelectTarget") ||
+			strings.Contains(ef.TargetBody, "Duel.SetTargetCard") {
+			ef.TargetsCard = true
+		}
+		// 2. Explicit activation cost
+		if len(ef.CostRefs) > 0 || strings.TrimSpace(ef.CostBody) != "" {
+			ef.HasCost = true
+		}
+		// 3. Hard Once Per Turn (HOPT) / Once Per Duel
+		if cl := strings.TrimSpace(ef.CountLimit); cl != "" {
+			if strings.Contains(cl, ",") ||
+				strings.Contains(cl, "EFFECT_COUNT_CODE_OATH") ||
+				strings.Contains(cl, "EFFECT_COUNT_CODE_DUEL") ||
+				strings.Contains(cl, "EFFECT_COUNT_CODE_SINGLE") {
+				ef.IsHOPT = true
+			}
+		}
+		// 4. Non-destruction removal (send to GY, banish, bounce, spin) without Duel.Destroy
+		opAndCat := ef.OperationBody + "\n" + ef.CategoryExpr
+		hasNonDest := strings.Contains(ef.OperationBody, "Duel.SendtoGrave") ||
+			strings.Contains(ef.OperationBody, "Duel.Remove") ||
+			strings.Contains(ef.OperationBody, "Duel.SendtoDeck") ||
+			strings.Contains(ef.OperationBody, "Duel.SendtoHand") ||
+			strings.Contains(ef.CategoryExpr, "CATEGORY_REMOVE") ||
+			strings.Contains(ef.CategoryExpr, "CATEGORY_TODECK") ||
+			strings.Contains(ef.CategoryExpr, "CATEGORY_TOHAND") ||
+			strings.Contains(ef.CategoryExpr, "CATEGORY_TOGRAVE")
+		hasDest := strings.Contains(ef.OperationBody, "Duel.Destroy") || strings.Contains(ef.CategoryExpr, "CATEGORY_DESTROY")
+		if hasNonDest && !hasDest && !strings.Contains(opAndCat, "CATEGORY_SEARCH") {
+			ef.NonDestructionRemoval = true
+		}
+		// 5. Summon lock classification
+		if strings.Contains(ef.CodeExpr, "EFFECT_CANNOT_SPECIAL_SUMMON") {
+			switch {
+			case ef.LocksExtraDeck:
+				ef.SummonLockType = "extra"
+			case strings.Contains(combined, "IsAttribute") || strings.Contains(combined, "ATTRIBUTE_"):
+				ef.SummonLockType = "attribute"
+			case strings.Contains(combined, "IsRace") || strings.Contains(combined, "RACE_"):
+				ef.SummonLockType = "race"
+			case strings.Contains(combined, "IsSetCard") || strings.Contains(combined, "SET_"):
+				ef.SummonLockType = "setcode"
+			default:
+				ef.SummonLockType = "generic"
+			}
+		}
 	}
 	sa.Effects = effects
 	return sa

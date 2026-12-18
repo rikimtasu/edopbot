@@ -68,7 +68,7 @@
     --ok: #668C63;
     --warn: #A77D2C;
     --bad: #BF616A;
-    --button-ink: #191D24;
+    --button-ink: #F8FAFC;
     --zebra: rgba(46, 52, 64, 0.07);
     --frame-synchro: #4C566A;
   }
@@ -1255,22 +1255,207 @@
   .bot-monitor .bot-hud { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bot-stat .val { font-variant-numeric: tabular-nums; }
   .bot-stat:nth-child(2) .val, .bot-stat:nth-child(3) .val { font-size: 25px; }
+  html { scrollbar-gutter: stable; }
+  button, a, select, input, textarea, summary, .chip, .tab-btn {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #deckVisualGrid:empty, #analyzerKpiMount:empty { display: none; }
+  .top-tabs::-webkit-scrollbar,
+  .workbench-tabs::-webkit-scrollbar,
+  .subworkspace-tabs::-webkit-scrollbar { display: none; }
+  .workbench-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    gap: 2px;
+  }
+  .workbench-tabs button {
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 6px 7px;
+    font-size: 12px;
+  }
+  .workbench .search-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: stretch;
+  }
+  .workbench .search-bar #cardSearchInput { grid-column: 1 / 2; grid-row: 1; min-width: 0; }
+  .workbench .search-bar button { grid-column: 2 / 3; grid-row: 1; white-space: nowrap; }
+  .workbench .search-bar #cardSearchMode { grid-column: 1 / -1; grid-row: 2; width: 100%; }
   .bot-log-console { min-height: 420px; max-height: 65vh; font-size: 12px; line-height: 1.6; }
   .kpi-grid, .stat, .deck-status-counts, .qty-ctrl, .bot-hud, .atk-def, .copy-count, .lp-value { font-variant-numeric: tabular-nums; }
+  @media (hover: none), (pointer: coarse) {
+    .deck-visual-card .quick-actions { opacity: 1; inset: auto 0 42px; padding: 6px; }
+    .deck-visual-card .quick-actions button { min-width: 38px; min-height: 38px; padding: 6px 10px; }
+  }
+  @media (pointer: coarse), (max-width: 860px) {
+    .top-tabs .tab-btn,
+    .workbench-tabs button,
+    .subworkspace-tabs button,
+    .workspace-tabs button,
+    .deck-status-actions button,
+    .deck-view-switch button,
+    .readability-controls select,
+    .search-bar button,
+    .search-bar select,
+    .search-filters select,
+    .search-filters button,
+    .actions button,
+    button#btnSaveYDK,
+    button#btnSaveSnapshot,
+    button#btnCompareSnapshots,
+    button#btnToggleAdvFilters {
+      min-height: 40px;
+    }
+    .readability-controls select { min-width: 0; }
+    .chip { min-height: 36px; display: inline-flex; align-items: center; }
+    details.drawer > summary { min-height: 44px; }
+    input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; }
+  }
   @media (max-width: 1023px) {
     .editor-grid, .bot-workspace { grid-template-columns: minmax(0, 1fr); }
     .analyzer-overview-grid { grid-template-columns: minmax(0, 1fr); }
+    .workbench { position: static; max-height: none; overflow-y: visible; }
+    .header-inner { gap: 10px; }
+    .header-controls { width: 100%; justify-content: space-between; }
+    .top-tabs { margin-left: 0; }
   }
   @media (max-width: 760px) {
-    header { padding: 12px; }
-    .header-inner { align-items: flex-start; }
-    .header-controls { width: 100%; justify-content: flex-start; }
-    .top-tabs { margin-left: 0; }
-    main { padding: 12px 10px 26px; }
-    .deck-status-strip { align-items: flex-start; }
-    .deck-status-actions { width: 100%; }
+    header { padding: 10px 12px; }
+    .header-inner { align-items: flex-start; gap: 8px; }
+    .header-controls { width: 100%; flex-direction: column; align-items: stretch; gap: 8px; }
+    .top-tabs {
+      margin-left: 0;
+      width: 100%;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+      gap: 2px;
+      padding-bottom: 2px;
+    }
+    .top-tabs .tab-btn {
+      white-space: nowrap;
+      flex-shrink: 0;
+      padding: 8px 11px;
+      font-size: 13px;
+    }
+    .readability-controls {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      width: 100%;
+      gap: 6px;
+    }
+    .readability-controls label {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 2px;
+      font-size: 11.5px;
+      min-width: 0;
+    }
+    .readability-controls select { width: 100%; min-width: 0; padding: 6px 6px; font-size: 13px; }
+    main { padding: 10px 10px 28px; margin-top: 8px; }
+    .deck-status-strip {
+      position: static;
+      align-items: stretch;
+      gap: 8px;
+      padding: 8px 0 10px;
+      margin-bottom: 10px;
+    }
+    .deck-status-counts { gap: 6px; }
+    .deck-status-actions {
+      display: flex;
+      flex-wrap: wrap;
+      width: 100%;
+      gap: 6px;
+    }
+    .deck-status-actions #status {
+      flex: 1 0 100%;
+      min-width: 0;
+    }
+    .deck-status-actions button {
+      padding: 6px 10px;
+      font-size: 12.5px;
+      white-space: nowrap;
+    }
+    .subworkspace-tabs {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+    .subworkspace-tabs button { white-space: nowrap; flex-shrink: 0; }
     .workspace-tabs button { flex: 1 1 42%; }
     .bot-monitor .bot-hud { grid-template-columns: minmax(0, 1fr); }
+    input[type="text"], input[type="number"], textarea { font-size: 16px; }
+  }
+
+  /* --- Deck & Combo Flowchart --- */
+  .fc-card { display: flex; flex-direction: column; gap: 12px; }
+  .fc-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+  .fc-mode-switch { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); }
+  .fc-mode-switch button { background: transparent; color: var(--muted); border: 0; border-radius: 6px; padding: 6px 11px; font-size: 13px; font-weight: 600; }
+  .fc-mode-switch button.active { background: var(--panel-hover); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+  .fc-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .fc-actions button { padding: 6px 11px; font-size: 12.5px; }
+  .fc-subtitle { font-size: 12.5px; color: var(--muted); }
+  .fc-stage-viewport { position: relative; overflow-x: auto; padding: 14px 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel2); min-height: 260px; }
+  .fc-canvas { position: relative; min-width: 0; }
+  .fc-svg-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 1; }
+  .fc-columns { position: relative; z-index: 2; display: grid; grid-template-columns: repeat(4, minmax(195px, 1fr)); gap: 26px; align-items: start; }
+  .fc-node { background: var(--panel); border: 1px solid var(--border); border-top: 3px solid var(--accent); border-radius: 9px; padding: 11px 12px; min-width: 0; display: flex; flex-direction: column; gap: 8px; transition: border-color 150ms ease, transform 150ms ease; }
+  .fc-node:hover { border-color: var(--accent); }
+  .fc-node.fc-kind-starter { border-top-color: var(--ok); }
+  .fc-node.fc-kind-extender { border-top-color: var(--accent); }
+  .fc-node.fc-kind-extra { border-top-color: var(--frame-fusion); }
+  .fc-node.fc-kind-disrupt { border-top-color: var(--accent2); }
+  .fc-node.fc-kind-risk { border-top-color: var(--bad); background: color-mix(in srgb, var(--bad) 6%, var(--panel)); }
+  .fc-node.fc-kind-alt { border-top-color: var(--warn); }
+  .fc-node.fc-kind-end { border-top-color: var(--ok); background: color-mix(in srgb, var(--ok) 7%, var(--panel)); }
+  .fc-node-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .fc-node-title { font-size: 13px; font-weight: 700; color: var(--text); }
+  .fc-node-stat { font-size: 11.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--border); color: var(--accent); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .fc-node-stat.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
+  .fc-node-stat.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+  .fc-node-stat.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--border)); }
+  .fc-node-sub { font-size: 11.5px; color: var(--muted); margin-top: -4px; }
+  .fc-card-list { display: flex; flex-direction: column; gap: 5px; }
+  .fc-card-pill { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; text-align: left; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border); border-left: 3px solid var(--frame-effect); background: var(--panel2); color: var(--text-body); font-size: 12px; font-weight: 500; cursor: pointer; }
+  .fc-card-pill:hover { border-color: var(--accent); color: var(--text); background: var(--panel-hover); }
+  .fc-card-pill .fc-cname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+  .fc-card-pill .fc-qty { font-family: var(--font-mono); font-size: 11px; color: var(--muted); flex-shrink: 0; }
+  .fc-card-pill.frame-spell { border-left-color: var(--frame-spell); }
+  .fc-card-pill.frame-trap { border-left-color: var(--frame-trap); }
+  .fc-card-pill.frame-xyz { border-left-color: var(--frame-xyz); }
+  .fc-card-pill.frame-link { border-left-color: var(--frame-link); }
+  .fc-card-pill.frame-synchro { border-left-color: var(--frame-synchro); }
+  .fc-card-pill.frame-fusion { border-left-color: var(--frame-fusion); }
+  .fc-card-pill.frame-ritual { border-left-color: var(--frame-ritual); }
+  .fc-card-pill.frame-normal { border-left-color: var(--frame-normal); }
+  .fc-risk-row { position: relative; z-index: 2; margin-top: 22px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .fc-trace-flow { position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 4px 0; }
+  .fc-trace-node { width: min(640px, 100%); }
+  .fc-trace-metrics { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11.5px; color: var(--muted); font-family: var(--font-mono); }
+  .fc-custom-form { display: grid; grid-template-columns: 155px minmax(180px, 1.2fr) minmax(160px, 1fr) 170px auto; gap: 8px; align-items: end; padding: 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel2); }
+  .fc-tree-levels { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 28px; }
+  .fc-tree-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 18px; }
+  .fc-tree-node { width: 235px; max-width: 100%; }
+  .fc-node-del { background: transparent; color: var(--muted); border: 1px solid var(--border); border-radius: 5px; padding: 2px 6px; font-size: 11px; line-height: 1.2; }
+  .fc-node-del:hover { background: var(--bad); color: var(--button-ink); border-color: var(--bad); }
+  .fc-empty { text-align: center; padding: 28px 16px; color: var(--muted); font-size: 13px; }
+  @media (max-width: 980px) {
+    .fc-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+    .fc-custom-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .fc-custom-form button { grid-column: 1 / -1; }
+  }
+  @media (max-width: 640px) {
+    .fc-columns { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+    .fc-custom-form { grid-template-columns: minmax(0, 1fr); }
+    .fc-tree-node { width: 100%; }
   }
 </style>
 </head>
@@ -1362,6 +1547,7 @@
   <section id="workspaceAnalyzer" class="workspace-panel hidden">
     <nav class="subworkspace-tabs" aria-label="Analyzer views">
       <button id="analyzerTabOverview" class="active" onclick="switchAnalyzerTab('overview')">Overview &amp; KPIs</button>
+      <button id="analyzerTabFlowchart" onclick="switchAnalyzerTab('flowchart')">Flowchart</button>
       <button id="analyzerTabCombo" onclick="switchAnalyzerTab('combo')">Combo Odds</button>
       <button id="analyzerTabSmallWorld" onclick="switchAnalyzerTab('smallworld')">Small World</button>
     </nav>
@@ -1375,6 +1561,51 @@
         <div id="analyzerIssuesMount"></div>
         <div id="analyzerSettingsMount"></div>
       </div>
+    </div>
+    <div id="analyzerPaneFlowchart" class="analyzer-pane hidden">
+      <section class="card fc-card" aria-label="Deck and combo flowchart">
+        <div class="fc-toolbar">
+          <div class="fc-mode-switch" role="tablist" aria-label="Flowchart mode">
+            <button id="fcModeGameplan" class="active" onclick="setFlowchartMode('gameplan')">Deck Gameplan</button>
+            <button id="fcModeTrace" onclick="setFlowchartMode('trace')">Turn-1 Trace</button>
+            <button id="fcModeCustom" onclick="setFlowchartMode('custom')">Custom Combo</button>
+          </div>
+          <div class="fc-actions">
+            <button id="fcRunTraceBtn" class="secondary hidden" onclick="runFlowchartTurn1Trace()">Draw &amp; Play Turn 1</button>
+            <button id="fcSeedCustomBtn" class="secondary hidden" onclick="seedCustomFlowchartFromDeck()">Auto-Seed from Deck</button>
+            <button id="fcClearCustomBtn" class="secondary hidden" onclick="clearCustomFlowchart()">Clear</button>
+            <button class="secondary" onclick="exportFlowchartSVG()">Export SVG</button>
+          </div>
+        </div>
+        <div id="fcSubtitle" class="fc-subtitle">Auto-generated gameplan flow from your active deck's starters, extenders, extra deck payoffs, and disruption. Click any card to inspect.</div>
+        <div id="fcCustomControls" class="fc-custom-form hidden">
+          <label>Step Type
+            <select id="fcStepKind">
+              <option value="starter">Starter</option>
+              <option value="extender">Search / Extend</option>
+              <option value="extra">Boss / Payoff</option>
+              <option value="alt">Alt Line (vs HT)</option>
+              <option value="end">End Board</option>
+            </select>
+          </label>
+          <label>Card (optional)
+            <select id="fcStepCard"><option value="">— Custom / No card —</option></select>
+          </label>
+          <label>Action / Note
+            <input id="fcStepLabel" type="text" placeholder="e.g. Normal Summon, search starter..." onkeydown="if(event.key==='Enter') addCustomFlowNode()">
+          </label>
+          <label>From Step
+            <select id="fcStepParent"><option value="">(Start / Root)</option></select>
+          </label>
+          <button onclick="addCustomFlowNode()">+ Add Step</button>
+        </div>
+        <div id="fcViewport" class="fc-stage-viewport">
+          <div id="fcCanvas" class="fc-canvas">
+            <svg id="fcSvgLayer" class="fc-svg-layer" aria-hidden="true"></svg>
+            <div id="fcContent"></div>
+          </div>
+        </div>
+      </section>
     </div>
     <div id="analyzerPaneCombo" class="analyzer-pane hidden"><div id="analyzerComboOddsMount"></div></div>
     <div id="analyzerPaneSmallWorld" class="analyzer-pane hidden"><div id="analyzerSmallWorldMount"></div></div>
@@ -1925,7 +2156,10 @@
         <div id="testHandOpening" class="hand-strip"></div>
       </div>
       <div id="testHandTraceWrap" class="hidden" style="margin-top:14px">
-        <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase">Bot Turn-1 Combo Trace</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:6px">
+          <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase">Bot Turn-1 Combo Trace</div>
+          <button type="button" class="secondary mini-btn" onclick="openTurn1Flowchart()">View as Flowchart &rarr;</button>
+        </div>
         <div id="testHandTrace" class="trace-list"></div>
       </div>
       <div id="testHandEndBoardWrap" class="hidden" style="margin-top:14px">
@@ -2032,7 +2266,7 @@
 </main>
 
 <!-- 100% Offline Card Info Modal -->
-<div id="cardInfoModal" class="modal-backdrop hidden" onclick="if(event.target===this) closeCardInfo()">
+<div id="cardInfoModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle" onclick="if(event.target===this) closeCardInfo()">
   <div class="modal-card">
     <div class="modal-head">
       <div>
@@ -2048,7 +2282,7 @@
 </div>
 
 <!-- Splash Engine Preview Modal -->
-<div id="splashPreviewModal" class="modal-backdrop hidden" onclick="if(event.target===this) closeSplashPreview()">
+<div id="splashPreviewModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="splashModalTitle" onclick="if(event.target===this) closeSplashPreview()">
   <div class="modal-card">
     <div class="modal-head">
       <div>
@@ -2065,11 +2299,11 @@
 </div>
 
 <!-- Deck Snapshots & A/B Compare Modal -->
-<div id="snapshotsModal" class="modal-backdrop hidden" onclick="if(event.target===this) closeSnapshotsModal()">
+<div id="snapshotsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="snapshotsModalTitle" onclick="if(event.target===this) closeSnapshotsModal()">
   <div class="modal-card">
     <div class="modal-head">
       <div>
-        <div style="font-size:17px;font-weight:700">Deck Snapshots &amp; A/B Diff Compare</div>
+        <div id="snapshotsModalTitle" style="font-size:17px;font-weight:700">Deck Snapshots &amp; A/B Diff Compare</div>
         <div id="snapshotsModalSub" style="font-size:12.5px;color:var(--muted);margin-top:2px">Stored locally in browser/app storage (100% offline).</div>
       </div>
       <div style="display:flex;gap:6px">
@@ -3467,6 +3701,7 @@ function renderReport(rep, sim) {
   renderComboDeckPicker();
   renderSmallWorldTargetPicker();
   updateSnapshotsButtonLabel();
+  if (typeof renderFlowchart === 'function') renderFlowchart();
 }
 
 function renderAuditAndGarnets(rep) {
@@ -4242,13 +4477,16 @@ function switchWorkbenchTab(tab) {
 }
 
 function switchAnalyzerTab(tab) {
-  const names = { overview: 'Overview', combo: 'Combo', smallworld: 'SmallWorld' };
+  const names = { overview: 'Overview', flowchart: 'Flowchart', combo: 'Combo', smallworld: 'SmallWorld' };
   Object.entries(names).forEach(([name, title]) => {
     const pane = $('analyzerPane' + title);
     const button = $('analyzerTab' + title);
     if (pane) pane.classList.toggle('hidden', name !== tab);
     if (button) button.classList.toggle('active', name === tab);
   });
+  if (tab === 'flowchart' && typeof renderFlowchart === 'function') {
+    renderFlowchart();
+  }
 }
 
 function setDeckView(view, persist = true) {
@@ -4274,6 +4512,9 @@ function setThemePreference(theme) {
   if (value === 'light') document.documentElement.dataset.theme = 'light';
   else delete document.documentElement.dataset.theme;
   try { localStorage.setItem('mygo-theme', value); } catch (_) {}
+  if (typeof drawFlowchartConnectors === 'function' && typeof lastFlowchartEdges !== 'undefined') {
+    requestAnimationFrame(() => drawFlowchartConnectors(lastFlowchartEdges));
+  }
 }
 
 function setFontPreference(font) {
@@ -4510,6 +4751,7 @@ async function runTestHand(goingSecond, playOut) {
     if (!res.ok) throw new Error(data.error || res.statusText);
     if (data.jp_names) Object.assign(currentJPNames, data.jp_names);
     const tr = data.trace || {};
+    window.lastTestHandTrace = tr;
     lastTestHandSeed = tr.seed || 0;
 
     $('testHandOpeningWrap').classList.remove('hidden');
@@ -5323,6 +5565,543 @@ function renderSnapshotDiffAB() {
 
   out.innerHTML = metricsHtml + diffHtml;
 }
+
+// --- Deck & Combo Flowchart (100% Offline SVG + HTML) ---
+let activeFlowchartMode = 'gameplan';
+const CUSTOM_FLOW_STORAGE_KEY = 'edopbot-custom-flowchart-v1';
+let customFlowNodes = [];
+let fcResizeTimer = null;
+
+function loadCustomFlowNodes() {
+  try {
+    const raw = localStorage.getItem(CUSTOM_FLOW_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveCustomFlowNodes() {
+  try {
+    localStorage.setItem(CUSTOM_FLOW_STORAGE_KEY, JSON.stringify(customFlowNodes));
+  } catch (_) {}
+}
+
+function fcFrameClass(cardType) {
+  const type = Number(cardType || 0);
+  if (type & 0x2) return 'frame-spell';
+  if (type & 0x4) return 'frame-trap';
+  if (type & 0x800000) return 'frame-xyz';
+  if (type & 0x4000000) return 'frame-link';
+  if (type & 0x2000) return 'frame-synchro';
+  if (type & 0x40) return 'frame-fusion';
+  if (type & 0x80) return 'frame-ritual';
+  if ((type & 0x10) && !(type & 0x20)) return 'frame-normal';
+  return 'frame-effect';
+}
+
+function setFlowchartMode(mode) {
+  if (!['gameplan', 'trace', 'custom'].includes(mode)) mode = 'gameplan';
+  activeFlowchartMode = mode;
+  $('fcModeGameplan')?.classList.toggle('active', mode === 'gameplan');
+  $('fcModeTrace')?.classList.toggle('active', mode === 'trace');
+  $('fcModeCustom')?.classList.toggle('active', mode === 'custom');
+  $('fcRunTraceBtn')?.classList.toggle('hidden', mode !== 'trace');
+  $('fcSeedCustomBtn')?.classList.toggle('hidden', mode !== 'custom');
+  $('fcClearCustomBtn')?.classList.toggle('hidden', mode !== 'custom');
+  $('fcCustomControls')?.classList.toggle('hidden', mode !== 'custom');
+  const subtitles = {
+    gameplan: 'Auto-generated gameplan flow from your active deck\'s starters, extenders, extra deck payoffs, and disruption. Click any card to inspect.',
+    trace: 'Visual step-by-step flowchart of your latest Test Hand Turn-1 execution. Click "Draw & Play Turn 1" to generate a live line.',
+    custom: 'Build and branch custom combo lines offline (saved locally in your browser). Connect steps to map main lines and hand-trap pivots.',
+  };
+  if ($('fcSubtitle')) $('fcSubtitle').textContent = subtitles[mode];
+  renderFlowchart();
+}
+
+function populateCustomFlowPickers() {
+  const cardSel = $('fcStepCard');
+  const parentSel = $('fcStepParent');
+  if (cardSel) {
+    const prev = cardSel.value;
+    const rep = window.lastAnalyzedReport;
+    const cards = (rep && Array.isArray(rep.cards)) ? rep.cards : [];
+    cardSel.innerHTML = '<option value="">— Custom / No card —</option>' + cards.map(c => {
+      const sec = String(c.section || 'main').toUpperCase()[0];
+      return `<option value="${c.code}">[${sec}] ${escHtml(c.name || ('#' + c.code))}</option>`;
+    }).join('');
+    if (prev && Array.from(cardSel.options).some(o => o.value === prev)) cardSel.value = prev;
+  }
+  if (parentSel) {
+    const prevP = parentSel.value;
+    parentSel.innerHTML = '<option value="">(Start / Root)</option>' + customFlowNodes.map((n, idx) => {
+      const lbl = (n.cardName ? n.cardName + (n.label ? ': ' + n.label : '') : n.label || ('Step ' + (idx + 1))).slice(0, 38);
+      return `<option value="${escHtml(n.id)}">#${idx + 1} ${escHtml(lbl)}</option>`;
+    }).join('');
+    if (prevP && customFlowNodes.some(n => n.id === prevP)) {
+      parentSel.value = prevP;
+    } else if (customFlowNodes.length > 0) {
+      parentSel.value = customFlowNodes[customFlowNodes.length - 1].id;
+    }
+  }
+}
+
+function addCustomFlowNode() {
+  const kind = ($('fcStepKind')?.value) || 'extender';
+  const cardCode = Number($('fcStepCard')?.value || 0);
+  const label = ($('fcStepLabel')?.value || '').trim();
+  const parentId = ($('fcStepParent')?.value || '').trim();
+  const rep = window.lastAnalyzedReport;
+  const cardObj = cardCode && rep && Array.isArray(rep.cards)
+    ? rep.cards.find(c => Number(c.code) === cardCode)
+    : null;
+  const cardName = cardObj ? (cardObj.name || ('#' + cardCode)) : (cardCode ? (cardNameCache[cardCode] || ('#' + cardCode)) : '');
+  if (!cardName && !label) {
+    $('fcStepLabel')?.focus();
+    return;
+  }
+  customFlowNodes.push({
+    id: 'n_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+    parentId,
+    kind,
+    cardCode,
+    cardName,
+    cardType: cardObj ? Number(cardObj.card_type || 0) : 0,
+    label,
+  });
+  saveCustomFlowNodes();
+  if ($('fcStepLabel')) $('fcStepLabel').value = '';
+  renderFlowchart();
+}
+
+function deleteCustomFlowNode(id) {
+  const victim = customFlowNodes.find(n => n.id === id);
+  const fallbackParent = victim ? (victim.parentId || '') : '';
+  customFlowNodes = customFlowNodes.filter(n => n.id !== id).map(n => {
+    if (n.parentId === id) return { ...n, parentId: fallbackParent };
+    return n;
+  });
+  saveCustomFlowNodes();
+  renderFlowchart();
+}
+
+function clearCustomFlowchart() {
+  customFlowNodes = [];
+  saveCustomFlowNodes();
+  renderFlowchart();
+}
+
+function seedCustomFlowchartFromDeck() {
+  const rep = window.lastAnalyzedReport;
+  if (!rep || !Array.isArray(rep.cards) || rep.cards.length === 0) return;
+  const cards = rep.cards;
+  const hasRole = (c, kw) => (c.roles || []).some(r => String(r).toLowerCase().includes(kw));
+  const starter = cards.find(c => String(c.section || 'main').toLowerCase() === 'main' && hasRole(c, 'starter'))
+    || cards.find(c => String(c.section || 'main').toLowerCase() === 'main');
+  const extender = cards.find(c => String(c.section || 'main').toLowerCase() === 'main' && c !== starter && (hasRole(c, 'extender') || hasRole(c, 'search')))
+    || cards.find(c => String(c.section || 'main').toLowerCase() === 'main' && c !== starter);
+  const extraBoss = cards.find(c => String(c.section || '').toLowerCase() === 'extra');
+  const handTrap = cards.find(c => String(c.section || 'main').toLowerCase() === 'main' && (hasRole(c, 'hand') || hasRole(c, 'trap') || hasRole(c, 'disrupt')));
+
+  const seeded = [];
+  const id1 = 'seed_1', id2 = 'seed_2', id3 = 'seed_3', id4 = 'seed_4', id5 = 'seed_5';
+  if (starter) {
+    seeded.push({ id: id1, parentId: '', kind: 'starter', cardCode: starter.code, cardName: starter.name, cardType: starter.card_type || 0, label: 'Normal / Activate Starter' });
+  }
+  if (extender) {
+    seeded.push({ id: id2, parentId: starter ? id1 : '', kind: 'extender', cardCode: extender.code, cardName: extender.name, cardType: extender.card_type || 0, label: 'Extend / Follow-up' });
+    seeded.push({ id: id4, parentId: starter ? id1 : '', kind: 'alt', cardCode: extender.code, cardName: extender.name, cardType: extender.card_type || 0, label: 'If Hand-Trapped: Pivot Line' });
+  }
+  if (extraBoss) {
+    seeded.push({ id: id3, parentId: extender ? id2 : (starter ? id1 : ''), kind: 'extra', cardCode: extraBoss.code, cardName: extraBoss.name, cardType: extraBoss.card_type || 0, label: 'Summon Boss / Payoff' });
+  }
+  seeded.push({
+    id: id5,
+    parentId: extraBoss ? id3 : (extender ? id2 : (starter ? id1 : '')),
+    kind: 'end',
+    cardCode: handTrap ? handTrap.code : 0,
+    cardName: handTrap ? handTrap.name : '',
+    cardType: handTrap ? (handTrap.card_type || 0) : 0,
+    label: 'End Board + Interruption',
+  });
+  customFlowNodes = seeded;
+  saveCustomFlowNodes();
+  renderFlowchart();
+}
+
+async function runFlowchartTurn1Trace() {
+  const btn = $('fcRunTraceBtn');
+  if (btn) btn.disabled = true;
+  try {
+    await runTestHand(false, true, false);
+    renderFlowchart();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderFlowCardPills(list, limit = 8) {
+  if (!list || list.length === 0) {
+    return '<div style="font-size:12px;color:var(--muted)">None detected in current deck.</div>';
+  }
+  const shown = list.slice(0, limit);
+  const extra = list.length - shown.length;
+  return '<div class="fc-card-list">' + shown.map(c => {
+    const nm = c.name || ('#' + c.code);
+    const cls = fcFrameClass(c.card_type);
+    return `<button class="fc-card-pill ${cls}" data-name="${escHtml(nm)}" onclick="openCardInfo(${c.code}, this.dataset.name)" title="${escHtml(nm)}"><span class="fc-cname">${escHtml(nm)}</span><span class="fc-qty">${c.copies || 1}x</span></button>`;
+  }).join('') + (extra > 0 ? `<div style="font-size:11.5px;color:var(--muted);padding:2px 4px">+${extra} more card${extra === 1 ? '' : 's'}</div>` : '') + '</div>';
+}
+
+function renderGameplanFlowchart(contentEl) {
+  const rep = window.lastAnalyzedReport;
+  if (!rep || !Array.isArray(rep.cards) || rep.cards.length === 0) {
+    contentEl.innerHTML = '<div class="fc-empty">Load, build, or analyze a deck to generate its interactive gameplan flowchart.</div>';
+    return [];
+  }
+  const cards = rep.cards;
+  const g1 = rep.going_first_5 || {};
+  const g2 = rep.going_second_6 || {};
+  const hasRole = (c, kw) => (c.roles || []).some(r => String(r).toLowerCase().includes(kw));
+  const mainCards = cards.filter(c => String(c.section || 'main').toLowerCase() === 'main');
+  const extraCards = cards.filter(c => String(c.section || '').toLowerCase() === 'extra');
+
+  const starters = mainCards.filter(c => hasRole(c, 'starter'));
+  const extenders = mainCards.filter(c => !starters.includes(c) && (hasRole(c, 'extender') || hasRole(c, 'search') || hasRole(c, 'engine') || hasRole(c, 'combo')));
+  const disrupt = mainCards.filter(c => !starters.includes(c) && !extenders.includes(c) && (hasRole(c, 'hand') || hasRole(c, 'breaker') || hasRole(c, 'board') || hasRole(c, 'disrupt') || hasRole(c, 'negate') || (Number(c.card_type || 0) & 0x4)));
+  const bricks = mainCards.filter(c => hasRole(c, 'brick') || hasRole(c, 'garnet'));
+  const garnets = Array.isArray(rep.garnets) ? rep.garnets : [];
+
+  // Fallback grouping if role tags are sparse
+  const used = new Set([...starters, ...extenders, ...disrupt, ...bricks].map(c => c.code));
+  const remaining = mainCards.filter(c => !used.has(c.code));
+  if (extenders.length === 0 && remaining.length > 0) extenders.push(...remaining);
+
+  const sumCopies = arr => arr.reduce((s, c) => s + (c.copies || 1), 0);
+  const stPct = g1.at_least_1_starter != null ? pct(g1.at_least_1_starter) : '—';
+  const sePct = g1.starter_and_extender != null ? pct(g1.starter_and_extender) : '—';
+  const htPct = g1.at_least_1_handtrap != null ? pct(g1.at_least_1_handtrap) : '—';
+  const brkPct = g1.brick_hand != null ? pct(g1.brick_hand) : '—';
+  const g2BrkPct = g2.at_least_1_breaker != null ? pct(g2.at_least_1_breaker) : '—';
+
+  const stCls = (g1.at_least_1_starter || 0) >= 0.75 ? 'ok' : 'warn';
+  const brkCls = (g1.brick_hand || 0) <= 0.08 ? 'ok' : 'bad';
+
+  let riskHtml = '';
+  const hasRisk = garnets.length > 0 || bricks.length > 0;
+  if (hasRisk) {
+    const riskCards = garnets.length > 0
+      ? garnets.map(g => ({ code: g.code, name: (g.name || ('#' + g.code)) + (g.referenced_by && g.referenced_by.length ? ' ← ' + g.referenced_by.slice(0, 2).join(', ') : ''), copies: g.copies || 1, card_type: 0 }))
+      : bricks;
+    riskHtml = `<div class="fc-risk-row">
+      <div class="fc-node fc-kind-risk" data-fc-id="gp_risk">
+        <div class="fc-node-head">
+          <span class="fc-node-title">Garnets &amp; Brick Risk</span>
+          <span class="fc-node-stat ${brkCls}">Brick ${brkPct}</span>
+        </div>
+        <div class="fc-node-sub">Cards to avoid drawing in opening hand · keep ratios tight</div>
+        ${renderFlowCardPills(riskCards, 6)}
+      </div>
+    </div>`;
+  }
+
+  contentEl.innerHTML = `<div class="fc-columns">
+    <div class="fc-node fc-kind-starter" data-fc-id="gp_starters">
+      <div class="fc-node-head">
+        <span class="fc-node-title">1. Opening Starters</span>
+        <span class="fc-node-stat ${stCls}">${stPct}</span>
+      </div>
+      <div class="fc-node-sub">${sumCopies(starters)} copies in ${rep.main_size || 40}c Main · 5c ≥1 Starter</div>
+      ${renderFlowCardPills(starters, 9)}
+    </div>
+    <div class="fc-node fc-kind-extender" data-fc-id="gp_extenders">
+      <div class="fc-node-head">
+        <span class="fc-node-title">2. Extenders &amp; Engine</span>
+        <span class="fc-node-stat">St+Ext ${sePct}</span>
+      </div>
+      <div class="fc-node-sub">${sumCopies(extenders)} copies · follow-up &amp; searchers</div>
+      ${renderFlowCardPills(extenders, 9)}
+    </div>
+    <div class="fc-node fc-kind-extra" data-fc-id="gp_extra">
+      <div class="fc-node-head">
+        <span class="fc-node-title">3. Extra Deck Payoffs</span>
+        <span class="fc-node-stat">${rep.extra_size || sumCopies(extraCards)} cards</span>
+      </div>
+      <div class="fc-node-sub">Boss monsters, bridges &amp; win conditions</div>
+      ${renderFlowCardPills(extraCards, 9)}
+    </div>
+    <div class="fc-node fc-kind-disrupt" data-fc-id="gp_disrupt">
+      <div class="fc-node-head">
+        <span class="fc-node-title">4. Disruption &amp; End Board</span>
+        <span class="fc-node-stat">HT ${htPct}</span>
+      </div>
+      <div class="fc-node-sub">${sumCopies(disrupt)} copies · 6c Breaker ${g2BrkPct} · Brick ${brkPct}</div>
+      ${renderFlowCardPills(disrupt, 9)}
+    </div>
+  </div>${riskHtml}`;
+
+  const edges = [
+    { from: 'gp_starters', to: 'gp_extenders', color: 'var(--ok)' },
+    { from: 'gp_extenders', to: 'gp_extra', color: 'var(--accent)' },
+    { from: 'gp_extra', to: 'gp_disrupt', color: 'var(--frame-fusion)' },
+  ];
+  if (hasRisk) {
+    edges.push({ from: 'gp_extenders', to: 'gp_risk', color: 'var(--bad)', dashed: true });
+  }
+  return edges;
+}
+
+function renderTraceFlowchart(contentEl) {
+  const tr = window.lastTestHandTrace;
+  if (!tr || !tr.played_out) {
+    contentEl.innerHTML = '<div class="fc-empty">No played-out Turn-1 trace yet. Click <strong>Draw &amp; Play Turn 1</strong> above (or run Play Out Turn 1 in the Test Hand tab) to visualize the combo line.</div>';
+    return [];
+  }
+  const nodesHtml = [];
+  const edges = [];
+  const opening = tr.opening_hand || [];
+  nodesHtml.push(`<div class="fc-node fc-kind-starter fc-trace-node" data-fc-id="tr_open">
+    <div class="fc-node-head">
+      <span class="fc-node-title">Opening Hand (${tr.going_second ? 'Going 2nd · 6 cards' : 'Going 1st · 5 cards'})</span>
+      <span class="fc-node-stat">Seed ${tr.seed || 0}</span>
+    </div>
+    ${renderFlowCardPills(opening.map(c => ({ code: c.code, name: c.name, copies: 1, card_type: c.card_type || 0 })), 8)}
+  </div>`);
+
+  let prevId = 'tr_open';
+  const steps = tr.steps || [];
+  steps.forEach((s, idx) => {
+    const nid = 'tr_step_' + idx;
+    const act = String(s.action_type || 'ACTION');
+    const kindCls = /summon|spsummon|link|synchro|xyz|fusion/i.test(act) ? 'fc-kind-extra' : 'fc-kind-extender';
+    const cardBtn = s.card_code
+      ? `<button class="fc-card-pill" data-name="${escHtml(s.card_name || '')}" onclick="openCardInfo(${s.card_code}, this.dataset.name)"><span class="fc-cname">${escHtml(s.card_name || ('#' + s.card_code))}</span><span class="fc-qty">#${s.step}</span></button>`
+      : '';
+    nodesHtml.push(`<div class="fc-node ${kindCls} fc-trace-node" data-fc-id="${nid}">
+      <div class="fc-node-head">
+        <span class="fc-node-title">Step #${s.step} · ${escHtml(act)}</span>
+        <span class="fc-node-stat">LP ${s.self_lp}</span>
+      </div>
+      ${cardBtn}
+      ${s.detail ? `<div class="fc-node-sub">${escHtml(s.detail)}</div>` : ''}
+      <div class="fc-trace-metrics">
+        <span>Hand ${s.hand_count}</span><span>MZone ${s.mzone_count}</span><span>SZone ${s.szone_count}</span><span>GY ${s.grave_count}</span>
+      </div>
+    </div>`);
+    edges.push({ from: prevId, to: nid, color: 'var(--accent)' });
+    prevId = nid;
+  });
+
+  const eb = tr.end_board;
+  if (eb) {
+    const boardCards = [
+      ...(eb.mzone || []).map(c => ({ code: c.code, name: (c.name || ('#' + c.code)) + ' (MZone)', copies: 1, card_type: c.card_type || 0 })),
+      ...(eb.szone || []).map(c => ({ code: c.code, name: (c.name || ('#' + c.code)) + ' (SZone)', copies: 1, card_type: c.card_type || 0 })),
+    ];
+    nodesHtml.push(`<div class="fc-node fc-kind-end fc-trace-node" data-fc-id="tr_end">
+      <div class="fc-node-head">
+        <span class="fc-node-title">Final End Board</span>
+        <span class="fc-node-stat ok">Score ${eb.end_board_score} · ${eb.disruptions} Disrupt</span>
+      </div>
+      <div class="fc-trace-metrics">
+        <span>MZone ${(eb.mzone || []).length}</span><span>SZone ${(eb.szone || []).length}</span><span>Hand ${(eb.hand || []).length}</span><span>GY ${(eb.grave || []).length}</span><span>Banished ${eb.removed_count || 0}</span>
+      </div>
+      ${boardCards.length ? renderFlowCardPills(boardCards, 10) : '<div style="font-size:12px;color:var(--muted)">Empty field at end of Turn 1.</div>'}
+    </div>`);
+    edges.push({ from: prevId, to: 'tr_end', color: 'var(--ok)' });
+  }
+
+  contentEl.innerHTML = `<div class="fc-trace-flow">${nodesHtml.join('')}</div>`;
+  return edges;
+}
+
+function renderCustomFlowchart(contentEl) {
+  populateCustomFlowPickers();
+  if (customFlowNodes.length === 0) {
+    contentEl.innerHTML = '<div class="fc-empty">No custom combo steps yet. Add a step above or click <strong>Auto-Seed from Deck</strong> to start from your active deck.</div>';
+    return [];
+  }
+  const byId = new Map(customFlowNodes.map(n => [n.id, n]));
+  const depthMap = new Map();
+  const getDepth = (node, seen = new Set()) => {
+    if (depthMap.has(node.id)) return depthMap.get(node.id);
+    if (!node.parentId || !byId.has(node.parentId) || seen.has(node.id)) {
+      depthMap.set(node.id, 0);
+      return 0;
+    }
+    seen.add(node.id);
+    const d = getDepth(byId.get(node.parentId), seen) + 1;
+    depthMap.set(node.id, d);
+    return d;
+  };
+  const levels = [];
+  customFlowNodes.forEach(n => {
+    const d = getDepth(n);
+    if (!levels[d]) levels[d] = [];
+    levels[d].push(n);
+  });
+  const kindLabels = { starter: 'Starter', extender: 'Search / Extend', extra: 'Boss / Payoff', alt: 'Alt Line', end: 'End Board' };
+  const edges = [];
+  const rowsHtml = levels.map(row => {
+    return '<div class="fc-tree-row">' + row.map(n => {
+      if (n.parentId && byId.has(n.parentId)) {
+        edges.push({
+          from: 'cf_' + n.parentId,
+          to: 'cf_' + n.id,
+          color: n.kind === 'alt' ? 'var(--warn)' : (n.kind === 'end' ? 'var(--ok)' : 'var(--accent)'),
+          dashed: n.kind === 'alt',
+        });
+      }
+      const cardHtml = n.cardCode
+        ? `<button class="fc-card-pill ${fcFrameClass(n.cardType)}" data-name="${escHtml(n.cardName || '')}" onclick="openCardInfo(${n.cardCode}, this.dataset.name)"><span class="fc-cname">${escHtml(n.cardName || ('#' + n.cardCode))}</span></button>`
+        : '';
+      return `<div class="fc-node fc-kind-${escHtml(n.kind || 'extender')} fc-tree-node" data-fc-id="cf_${escHtml(n.id)}">
+        <div class="fc-node-head">
+          <span class="fc-node-title">${escHtml(kindLabels[n.kind] || 'Step')}</span>
+          <button class="fc-node-del" title="Remove step" onclick="deleteCustomFlowNode('${escHtml(n.id)}')">×</button>
+        </div>
+        ${cardHtml}
+        ${n.label ? `<div class="fc-node-sub" style="margin-top:0;color:var(--text-body)">${escHtml(n.label)}</div>` : ''}
+      </div>`;
+    }).join('') + '</div>';
+  }).join('');
+  contentEl.innerHTML = `<div class="fc-tree-levels">${rowsHtml}</div>`;
+  return edges;
+}
+
+function drawFlowchartConnectors(edges) {
+  const svg = $('fcSvgLayer');
+  const canvas = $('fcCanvas');
+  if (!svg || !canvas) return;
+  if (!edges || edges.length === 0) {
+    svg.innerHTML = '';
+    return;
+  }
+  const cRect = canvas.getBoundingClientRect();
+  if (cRect.width === 0 || cRect.height === 0) return;
+  svg.setAttribute('viewBox', `0 0 ${Math.ceil(cRect.width)} ${Math.ceil(cRect.height)}`);
+  svg.setAttribute('width', String(Math.ceil(cRect.width)));
+  svg.setAttribute('height', String(Math.ceil(cRect.height)));
+
+  const style = getComputedStyle(document.documentElement);
+  const resolveColor = c => {
+    const m = /^var\((--[^)]+)\)$/.exec(c || '');
+    return m ? (style.getPropertyValue(m[1]).trim() || '#88C0D0') : (c || '#88C0D0');
+  };
+
+  const defs = [];
+  const paths = [];
+  edges.forEach((edge, i) => {
+    const a = canvas.querySelector(`[data-fc-id="${edge.from}"]`);
+    const b = canvas.querySelector(`[data-fc-id="${edge.to}"]`);
+    if (!a || !b) return;
+    const ra = a.getBoundingClientRect();
+    const rb = b.getBoundingClientRect();
+    const col = resolveColor(edge.color);
+    const markerId = 'fcArrow_' + i;
+    defs.push(`<marker id="${markerId}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="${col}"/></marker>`);
+
+    // Decide horizontal vs vertical connector based on relative positions
+    const sameRow = Math.abs((ra.top + ra.height / 2) - (rb.top + rb.height / 2)) < Math.max(ra.height, rb.height) * 0.65 && rb.left >= ra.right - 8;
+    let d = '';
+    if (sameRow) {
+      const x1 = ra.right - cRect.left;
+      const y1 = ra.top + Math.min(44, ra.height / 2) - cRect.top;
+      const x2 = rb.left - cRect.left - 3;
+      const y2 = rb.top + Math.min(44, rb.height / 2) - cRect.top;
+      const dx = Math.max(20, (x2 - x1) * 0.45);
+      d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+    } else {
+      const x1 = ra.left + ra.width / 2 - cRect.left;
+      const y1 = ra.bottom - cRect.top;
+      const x2 = rb.left + rb.width / 2 - cRect.left;
+      const y2 = rb.top - cRect.top - 3;
+      const dy = Math.max(18, Math.abs(y2 - y1) * 0.48);
+      d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${x1.toFixed(1)} ${(y1 + dy).toFixed(1)}, ${x2.toFixed(1)} ${(y2 - dy).toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+    }
+    const dash = edge.dashed ? ' stroke-dasharray="5 4"' : '';
+    paths.push(`<path d="${d}" fill="none" stroke="${col}" stroke-width="2" stroke-linecap="round"${dash} marker-end="url(#${markerId})"/>`);
+  });
+  svg.innerHTML = `<defs>${defs.join('')}</defs>${paths.join('')}`;
+}
+
+let lastFlowchartEdges = [];
+function renderFlowchart() {
+  const contentEl = $('fcContent');
+  if (!contentEl) return;
+  if (activeFlowchartMode === 'gameplan') {
+    lastFlowchartEdges = renderGameplanFlowchart(contentEl);
+  } else if (activeFlowchartMode === 'trace') {
+    lastFlowchartEdges = renderTraceFlowchart(contentEl);
+  } else {
+    lastFlowchartEdges = renderCustomFlowchart(contentEl);
+  }
+  requestAnimationFrame(() => drawFlowchartConnectors(lastFlowchartEdges));
+}
+
+function exportFlowchartSVG() {
+  const canvas = $('fcCanvas');
+  if (!canvas) return;
+  const cRect = canvas.getBoundingClientRect();
+  const w = Math.max(320, Math.ceil(cRect.width) + 24);
+  const h = Math.max(220, Math.ceil(cRect.height) + 24);
+  const style = getComputedStyle(document.documentElement);
+  const bg = style.getPropertyValue('--bg').trim() || '#191D24';
+  const panel = style.getPropertyValue('--panel').trim() || '#242933';
+  const border = style.getPropertyValue('--border').trim() || '#3B4252';
+  const text = style.getPropertyValue('--text').trim() || '#ECEFF4';
+  const muted = style.getPropertyValue('--muted').trim() || '#BBC3D4';
+  const escXml = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+  const boxes = [];
+  canvas.querySelectorAll('.fc-node').forEach(node => {
+    const r = node.getBoundingClientRect();
+    const x = r.left - cRect.left + 12;
+    const y = r.top - cRect.top + 12;
+    const title = node.querySelector('.fc-node-title')?.textContent?.trim() || '';
+    const stat = node.querySelector('.fc-node-stat')?.textContent?.trim() || '';
+    const pills = Array.from(node.querySelectorAll('.fc-card-pill')).slice(0, 8).map(p => p.textContent.trim());
+    const topCol = getComputedStyle(node).borderTopColor || '#88C0D0';
+    boxes.push(`<g transform="translate(${x.toFixed(1)},${y.toFixed(1)})">` +
+      `<rect width="${r.width.toFixed(1)}" height="${r.height.toFixed(1)}" rx="8" fill="${panel}" stroke="${border}"/>` +
+      `<rect width="${r.width.toFixed(1)}" height="3" rx="1" fill="${topCol}"/>` +
+      `<text x="10" y="22" fill="${text}" font-family="sans-serif" font-size="12" font-weight="bold">${escXml(title.slice(0, 32))}</text>` +
+      (stat ? `<text x="${(r.width - 10).toFixed(1)}" y="22" text-anchor="end" fill="${topCol}" font-family="monospace" font-size="11">${escXml(stat)}</text>` : '') +
+      pills.map((p, idx) => `<text x="12" y="${44 + idx * 18}" fill="${muted}" font-family="sans-serif" font-size="11">• ${escXml(p.slice(0, 34))}</text>`).join('') +
+      `</g>`);
+  });
+  const svgPaths = $('fcSvgLayer') ? $('fcSvgLayer').innerHTML : '';
+  const out = `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect width="100%" height="100%" fill="${bg}"/>${boxes.join('')}<g transform="translate(12,12)">${svgPaths}</g></svg>`;
+  const blob = new Blob([out], { type: 'image/svg+xml;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `edopbot_flowchart_${activeFlowchartMode}.svg`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function openTurn1Flowchart() {
+  switchMainTab('analyzer');
+  switchAnalyzerTab('flowchart');
+  setFlowchartMode('trace');
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if ($('cardInfoModal') && !$('cardInfoModal').classList.contains('hidden')) { closeCardInfo(); return; }
+  if ($('splashPreviewModal') && !$('splashPreviewModal').classList.contains('hidden')) { closeSplashPreview(); return; }
+  if ($('snapshotsModal') && !$('snapshotsModal').classList.contains('hidden')) { closeSnapshotsModal(); return; }
+});
+
+customFlowNodes = loadCustomFlowNodes();
+window.addEventListener('resize', () => {
+  if ($('analyzerPaneFlowchart') && !$('analyzerPaneFlowchart').classList.contains('hidden')) {
+    clearTimeout(fcResizeTimer);
+    fcResizeTimer = setTimeout(() => drawFlowchartConnectors(lastFlowchartEdges), 80);
+  }
+});
 
 initAppearanceSettings();
 mountWorkspaceLayout();

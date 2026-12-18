@@ -1,7 +1,7 @@
 package ocgcore
 
 /*
-#cgo CXXFLAGS: -std=c++17 -O3 -DNDEBUG -fno-rtti -Wall -Wextra -I${SRCDIR}/../../third_party/ygopro-core
+#cgo CXXFLAGS: -std=c++17 -O3 -DNDEBUG -fno-rtti -Wall -Wextra -I${SRCDIR}/../../third_party/ygopro-core -I${SRCDIR}/../../third_party/ygopro-core/lua/src
 #cgo LDFLAGS: -L${SRCDIR}/lib -locgcore -Wl,-Bstatic -lsqlite3 -lwinpthread -Wl,-Bdynamic -static-libgcc -static-libstdc++
 #include "shim.h"
 #include <stdlib.h>

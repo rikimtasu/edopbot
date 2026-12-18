@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -41,6 +42,7 @@ type arenaStats struct {
 type matchConfig struct {
 	games       int
 	swapFirst   bool
+	pairedSeeds bool
 	maxSteps    int
 	gameTimeout time.Duration
 	baseSeed    uint64
@@ -170,6 +172,9 @@ type matchResult struct {
 	secondWins   int
 	totalTurns   int
 	savedReplays int
+	pairSweepsA  int
+	pairSweepsB  int
+	pairSplits   int
 }
 
 func loadOrBuildDeck(
@@ -321,20 +326,26 @@ func playMatch(
 	replayPrefix string,
 ) matchResult {
 	var out matchResult
+	pairOutcomeFirst := 0 // +1 = A won, -1 = B won, 0 = draw
 	for g := 1; g <= cfg.games; g++ {
 		start := time.Now()
 		seatBots := [2]arenaBot{botA, botB}
 		aSeat := 0
-		if cfg.swapFirst && g%2 == 0 {
+		if (cfg.swapFirst || cfg.pairedSeeds) && g%2 == 0 {
 			seatBots = [2]arenaBot{botB, botA}
 			aSeat = 1
 		}
 
+		seedIdx := uint64(g)
+		if cfg.pairedSeeds {
+			// Reuse identical RNG seed across each (odd, even) game pair with seats swapped.
+			seedIdx = uint64((g + 1) / 2)
+		}
 		gameSeed := [4]uint64{
-			cfg.baseSeed + uint64(g)*1009,
-			cfg.baseSeed + uint64(g)*2017 + 17,
-			cfg.baseSeed + uint64(g)*3023 + 31,
-			cfg.baseSeed + uint64(g)*4049 + 73,
+			cfg.baseSeed + seedIdx*1009,
+			cfg.baseSeed + seedIdx*2017 + 17,
+			cfg.baseSeed + seedIdx*3023 + 31,
+			cfg.baseSeed + seedIdx*4049 + 73,
 		}
 		duelCfg := ocgcore.DuelConfig{
 			Seed:      gameSeed,
@@ -520,6 +531,7 @@ func playMatch(
 
 		out.totalTurns += turns
 		outcome := "Draw"
+		gameResultA := 0
 		if winner == 0 || winner == 1 {
 			if winner == 0 {
 				out.firstWins++
@@ -528,8 +540,10 @@ func playMatch(
 			}
 			if winner == aSeat {
 				out.winsA++
+				gameResultA = 1
 			} else {
 				out.winsB++
+				gameResultA = -1
 			}
 			orderTag := "1st"
 			if winner == 1 {
@@ -538,6 +552,21 @@ func playMatch(
 			outcome = fmt.Sprintf("%s (P%d/%s)", seatBots[winner].name, winner, orderTag)
 		} else {
 			out.draws++
+		}
+		if cfg.pairedSeeds {
+			if g%2 == 1 {
+				pairOutcomeFirst = gameResultA
+			} else {
+				sum := pairOutcomeFirst + gameResultA
+				switch {
+				case sum > 0:
+					out.pairSweepsA++
+				case sum < 0:
+					out.pairSweepsB++
+				default:
+					out.pairSplits++
+				}
+			}
 		}
 
 		replayNote := ""
@@ -572,12 +601,19 @@ func main() {
 	format := flag.String("format", "tcg", "Banlist/meta format: tcg, ocg, md, or empty")
 	games := flag.Int("games", 4, "Number of games (1v1 total, or games per pair in round-robin mode)")
 	swapFirst := flag.Bool("swap-first", true, "Alternate which bot goes first each game")
+	paired := flag.Bool("paired", false, "Paired-seed benchmarking: play each RNG seed twice with seats swapped (reduces draw/first-turn variance)")
 	think := flag.Duration("think", 250*time.Millisecond, "Max ISMCTS think budget per decision")
+	thinkA := flag.Duration("think-a", 0, "Optional Bot A think budget override for 1v1 A/B tests (0 = use -think)")
+	thinkB := flag.Duration("think-b", 0, "Optional Bot B think budget override for 1v1 A/B tests (0 = use -think)")
+	pwA := flag.Float64("pw-a", 0, "Optional Bot A progressive widening W override (0 = default 2.5, <0 = disable)")
+	pwB := flag.Float64("pw-b", 0, "Optional Bot B progressive widening W override (0 = default 2.5, <0 = disable)")
+	beamA := flag.Int("beam-a", 0, "Optional Bot A Main Phase beam width override (0 = default 3, <0 = disable)")
+	beamB := flag.Int("beam-b", 0, "Optional Bot B Main Phase beam width override (0 = default 3, <0 = disable)")
 	maxSteps := flag.Int("max-steps", 600, "Max engine prompt steps per duel before declaring a draw")
 	gameTimeout := flag.Duration("game-timeout", 30*time.Second, "Max wall-clock duration per duel before declaring a draw (0 = unlimited)")
 	seed := flag.Uint64("seed", 1001, "Base deterministic RNG seed")
-	workers := flag.Int("workers", 0, "ocgcore worker threads per pool (0 = auto)")
-	parallel := flag.Int("parallel", 0, "Concurrent matchups in round-robin mode (0 = auto, up to 4)")
+	workers := flag.Int("workers", 0, "ocgcore worker threads per pool (0 = auto, up to 16)")
+	parallel := flag.Int("parallel", 0, "Concurrent matchups in round-robin mode (0 = auto, up to 8)")
 	replayDir := flag.String("replay-dir", "./replay/arena", "Directory to save .yrpX replays (empty to disable)")
 	mineOut := flag.String("mine-out", "", "Optional output path (e.g. ./data/replay_priors.json) to auto-mine saved replays after the match")
 	mineMerge := flag.Bool("mine-merge", true, "Merge into existing -mine-out replay_priors.json when mining")
@@ -609,16 +645,16 @@ func main() {
 
 	numWorkers := *workers
 	if numWorkers <= 0 {
-		numWorkers = runtime.NumCPU() / 2
+		numWorkers = runtime.NumCPU()
 		if numWorkers < 2 {
 			numWorkers = 2
 		}
-		if numWorkers > 8 {
-			numWorkers = 8
+		if numWorkers > 16 {
+			numWorkers = 16
 		}
 	}
 	var pool *ocgcore.WorkerPool
-	if *think > 0 {
+	if *think > 0 || *thinkA > 0 || *thinkB > 0 {
 		pool, err = ocgcore.NewWorkerPool(env, numWorkers)
 		if err != nil {
 			log.Fatalf("ocgcore.NewWorkerPool: %v", err)
@@ -654,12 +690,12 @@ func main() {
 		}
 		par := *parallel
 		if par <= 0 {
-			par = runtime.NumCPU() / 2
+			par = numWorkers / 2
 			if par < 1 {
 				par = 1
 			}
-			if par > 4 {
-				par = 4
+			if par > 8 {
+				par = 8
 			}
 		}
 		if par > pairs {
@@ -706,6 +742,7 @@ func main() {
 					mres := playMatch(ctx, env, lookup, oppProfiles, botA, botB, matchConfig{
 						games:       *games,
 						swapFirst:   *swapFirst,
+						pairedSeeds: *paired,
 						maxSteps:    *maxSteps,
 						gameTimeout: *gameTimeout,
 						baseSeed:    *seed + uint64(job.matchNum)*100003,
@@ -781,32 +818,44 @@ func main() {
 			nameA += " (A)"
 			nameB += " (B)"
 		}
+		budgetA, budgetB := *think, *think
+		if *thinkA > 0 {
+			budgetA = *thinkA
+		}
+		if *thinkB > 0 {
+			budgetB = *thinkB
+		}
 		botA := arenaBot{
 			name:   nameA,
 			deck:   deckA,
-			engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: *think}),
+			engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: budgetA, PWConstant: *pwA, BeamWidth: *beamA}),
 		}
 		botB := arenaBot{
 			name:   nameB,
 			deck:   deckB,
-			engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: *think}),
+			engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: budgetB, PWConstant: *pwB, BeamWidth: *beamB}),
 		}
 
-		fmt.Printf("EDOPBot Headless Arena: %s vs %s (%d games, think=%s, workers=%d)\n",
-			botA.name, botB.name, *games, *think, numWorkers)
+		modeTag := ""
+		if *paired {
+			modeTag = ", paired-seeds"
+		}
+		fmt.Printf("EDOPBot Headless Arena: %s vs %s (%d games, think=%s/%s, workers=%d%s)\n",
+			botA.name, botB.name, *games, budgetA, budgetB, numWorkers, modeTag)
 		if lookup.ReplayPriors != nil {
 			fmt.Printf("  Loaded replay priors: %d replays (%d choke points, %d openers)\n",
 				lookup.ReplayPriors.ReplaysCount, len(lookup.ReplayPriors.ChokePoints), len(lookup.ReplayPriors.Openers))
 		}
 
 		mres := playMatch(ctx, env, lookup, oppProfiles, botA, botB, matchConfig{
-			games:     *games,
-			swapFirst: *swapFirst,
+			games:       *games,
+			swapFirst:   *swapFirst,
+			pairedSeeds: *paired,
 			maxSteps:    *maxSteps,
 			gameTimeout: *gameTimeout,
-			baseSeed:  *seed,
-			replayDir: *replayDir,
-			verbose:   *verbose,
+			baseSeed:    *seed,
+			replayDir:   *replayDir,
+			verbose:     *verbose,
 		}, "arena")
 		totalSaved = mres.savedReplays
 
@@ -817,7 +866,15 @@ func main() {
 		if mres.draws > 0 {
 			fmt.Printf("  Draws / step-limit       : %d\n", mres.draws)
 		}
+		if *paired {
+			pairs := mres.pairSweepsA + mres.pairSweepsB + mres.pairSplits
+			fmt.Printf("  Paired seeds (%d pairs)  : %s %d sweeps | %s %d sweeps | %d splits\n",
+				pairs, botA.name, mres.pairSweepsA, botB.name, mres.pairSweepsB, mres.pairSplits)
+		}
 		if decisive > 0 {
+			scoreA := (float64(mres.winsA) + 0.5*float64(mres.draws)) / float64(*games)
+			eloDiff, ci95 := estimateEloAndCI(scoreA, *games)
+			fmt.Printf("  A vs B Score / Est. Elo  : %.1f%% +/- %.1f%% (95%% CI) | Elo %+.0f\n", scoreA*100.0, ci95*100.0, eloDiff)
 			fmt.Printf("  Going 1st vs Going 2nd   : %d (%.1f%%) vs %d (%.1f%%)\n",
 				mres.firstWins, pct(mres.firstWins, decisive), mres.secondWins, pct(mres.secondWins, decisive))
 		}
@@ -850,6 +907,21 @@ func pct(n, total int) float64 {
 		return 0
 	}
 	return float64(n) * 100.0 / float64(total)
+}
+
+func estimateEloAndCI(score float64, n int) (float64, float64) {
+	if n <= 0 {
+		return 0, 0
+	}
+	clamped := score
+	if clamped < 0.01 {
+		clamped = 0.01
+	} else if clamped > 0.99 {
+		clamped = 0.99
+	}
+	elo := -400.0 * math.Log10(1.0/clamped-1.0)
+	ci95 := 1.96 * math.Sqrt(score*(1.0-score)/float64(n))
+	return elo, ci95
 }
 
 func chosenActionLabel(sres search.SearchResult, p protocol.Prompt) string {

@@ -1,0 +1,482 @@
+package search
+
+import (
+	"context"
+	"encoding/binary"
+	"math"
+	"math/rand"
+	"sort"
+
+	"edopbot/internal/ocgcore"
+	"edopbot/internal/protocol"
+	"edopbot/internal/state"
+)
+
+type beamStepRecord struct {
+	stateHash  uint64
+	promptType uint8
+	actionKey  string
+}
+
+type beamNode struct {
+	idleKeys   []string         // Canonical keys of Main Phase idle actions taken so far
+	actionKeys []string         // All root-player canonical action keys (for NST seeding)
+	steps      []beamStepRecord // (stateHash, promptType, actionKey) records (for TT seeding)
+	score      float64
+	stateHash  uint64
+	terminal   bool
+}
+
+type beamLine struct {
+	rootKey    string
+	actionKeys []string
+	steps      []beamStepRecord
+	score      float64
+}
+
+// isIdlePhaseTransition returns true if an idle command response transitions to Battle Phase (6)
+// or End Phase (7) rather than extending a Main Phase combo.
+func isIdlePhaseTransition(resp []byte) bool {
+	if len(resp) < 4 {
+		return false
+	}
+	cmdType := binary.LittleEndian.Uint32(resp[:4]) & 0xffff
+	return cmdType == 6 || cmdType == 7
+}
+
+// runMainPhaseBeamSearch explores multi-step Main Phase combo lines on a single deterministic
+// shadow determinization using fixed-width beam search, returning the highest-scoring lines
+// to seed ISMCTS root priors, NST n-grams, and the transposition table.
+func (e *Engine) runMainPhaseBeamSearch(
+	ctx context.Context,
+	env *ocgcore.Env,
+	st *state.BoardState,
+	idlePrompt *protocol.SelectIdleCmdPrompt,
+	rootEdges []legalEdge,
+	rootPerspective uint8,
+	swap uint8,
+	liveCtx *LiveContext,
+	oppPool []uint32,
+	preInferredMain []uint32,
+	hasPreInferred bool,
+	decl []protocol.DeclarableCard,
+	rng *rand.Rand,
+) []beamLine {
+	if env == nil || st == nil || idlePrompt == nil || len(rootEdges) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	beamWidth := e.cfg.BeamWidth
+	if beamWidth <= 0 {
+		return nil
+	}
+	if beamWidth > 4 {
+		beamWidth = 4
+	}
+	const (
+		branchFactor = 3
+		maxBeamDepth = 4
+	)
+
+	me := idlePrompt.Player() & 0x1
+	sCfg := e.buildShadowStateConfigWithInferred(st, me, swap, idlePrompt.CanBP, liveCtx, oppPool, preInferredMain, hasPreInferred, rng)
+
+	// Helper: evaluate a sequence of Main Phase idle action keys from the fixed shadow state.
+	// Returns the resulting board score, stateHash, next candidate idle keys, full action trace, and ok.
+	evalSequence := func(idleKeys []string) (score float64, stateHash uint64, nextKeys []string, actionKeys []string, steps []beamStepRecord, terminal bool, ok bool) {
+		if ctx.Err() != nil {
+			return 0, 0, nil, nil, nil, false, false
+		}
+		duel, err := env.NewDuelFromState(sCfg)
+		if err != nil {
+			return 0, 0, nil, nil, nil, false, false
+		}
+		defer duel.Close()
+
+		simState := state.NewBoardState()
+		res, err := duel.Step()
+		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
+			return 0, 0, nil, nil, nil, false, false
+		}
+		_ = simState.ApplyBatch(res.Messages)
+
+		curIdle, nextRes, stepped := stepShadowUntilIdle(ctx, duel, simState, res, decl)
+		if !stepped || curIdle == nil {
+			return 0, 0, nil, nil, nil, false, false
+		}
+		res = nextRes
+		_ = simState.SyncFromDuel(duel)
+
+		// Replay each idle action in idleKeys, auto-resolving intermediate sub-prompts.
+		for stepIdx, wantKey := range idleKeys {
+			if ctx.Err() != nil {
+				return 0, 0, nil, nil, nil, false, false
+			}
+			var chosenResp []byte
+			if stepIdx == 0 {
+				for _, re := range rootEdges {
+					if re.key == wantKey {
+						if sResp, matched := matchShadowIdleResponse(idlePrompt, re.rootResp, curIdle, swap); matched {
+							chosenResp = sResp
+							break
+						}
+					}
+				}
+			} else {
+				resps, lerr := protocol.LegalResponses(curIdle, decl)
+				if lerr != nil || len(resps) == 0 {
+					return 0, 0, nil, nil, nil, false, false
+				}
+				for _, r := range resps {
+					if canonicalActionKey(curIdle, r) == wantKey {
+						chosenResp = r
+						break
+					}
+				}
+			}
+			if len(chosenResp) == 0 {
+				return 0, 0, nil, nil, nil, false, false
+			}
+
+			sh := simState.StateHash()
+			actionKeys = append(actionKeys, wantKey)
+			steps = append(steps, beamStepRecord{
+				stateHash:  sh,
+				promptType: curIdle.MsgType(),
+				actionKey:  wantKey,
+			})
+
+			if err := duel.Respond(chosenResp); err != nil {
+				return 0, 0, nil, nil, nil, false, false
+			}
+			res, err = duel.Step()
+			if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
+				return 0, 0, nil, nil, nil, false, false
+			}
+			_ = simState.ApplyBatch(res.Messages)
+
+			// Auto-resolve intermediate prompts (targeting, chain windows, positions, searches)
+			// until we reach the next own Main Phase SelectIdleCmdPrompt or duel end.
+			curIdle = nil
+			for sub := 0; sub < 24; sub++ {
+				if res.Status == ocgcore.StatusEnd {
+					simState.Winner = int8(res.Winner)
+					simState.WinReason = res.WinReason
+					return ScoreBoard(simState, rootPerspective, e.lookup), simState.StateHash(), nil, actionKeys, steps, true, true
+				}
+				if ctx.Err() != nil || res.Status != ocgcore.StatusAwaiting {
+					return 0, 0, nil, nil, nil, false, false
+				}
+				pr, hasPr := extractLastPrompt(res.Messages)
+				if !hasPr {
+					return 0, 0, nil, nil, nil, false, false
+				}
+				if id, isIdle := pr.(*protocol.SelectIdleCmdPrompt); isIdle && (id.Player()&0x1) == rootPerspective {
+					curIdle = id
+					break
+				}
+				// Pass optional opponent chain windows during pure combo discovery.
+				var subResp []byte
+				if (pr.Player() & 0x1) != rootPerspective {
+					if ch, isCh := pr.(*protocol.SelectChainPrompt); isCh && !ch.Forced {
+						subResp = protocol.EncodeI32Response(-1)
+					}
+				}
+				if len(subResp) == 0 {
+					sResps, lerr := protocol.LegalResponses(pr, decl)
+					if lerr != nil || len(sResps) == 0 {
+						return 0, 0, nil, nil, nil, false, false
+					}
+					subResp = bestDeterministicPromptResponse(pr, sResps, simState, e.lookup)
+				}
+				if (pr.Player() & 0x1) == rootPerspective {
+					k := canonicalActionKey(pr, subResp)
+					actionKeys = append(actionKeys, k)
+					steps = append(steps, beamStepRecord{
+						stateHash:  simState.StateHash(),
+						promptType: pr.MsgType(),
+						actionKey:  k,
+					})
+				}
+				if err := duel.Respond(subResp); err != nil {
+					return 0, 0, nil, nil, nil, false, false
+				}
+				res, err = duel.Step()
+				if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
+					return 0, 0, nil, nil, nil, false, false
+				}
+				_ = simState.ApplyBatch(res.Messages)
+			}
+			if curIdle == nil {
+				// Did not return to our own Main Phase idle prompt within 24 sub-steps;
+				// still evaluate the resulting board if no chain is open.
+				if len(simState.CurrentChain) > 0 {
+					return 0, 0, nil, nil, nil, false, false
+				}
+				_ = simState.SyncFromDuel(duel)
+				return ScoreBoard(simState, rootPerspective, e.lookup), simState.StateHash(), nil, actionKeys, steps, true, true
+			}
+		}
+
+		_ = simState.SyncFromDuel(duel)
+		sc := ScoreBoard(simState, rootPerspective, e.lookup)
+		sh := simState.StateHash()
+
+		// Collect top non-phase-transition Main Phase continuations from curIdle.
+		if curIdle != nil {
+			resps, lerr := protocol.LegalResponses(curIdle, decl)
+			if lerr == nil && len(resps) > 0 {
+				filtered := make([][]byte, 0, len(resps))
+				for _, r := range resps {
+					if !isIdlePhaseTransition(r) {
+						filtered = append(filtered, r)
+					}
+				}
+				if len(filtered) > 0 {
+					edges := e.buildPromptEdgesFromResps(curIdle, filtered, simState, branchFactor)
+					for _, ed := range edges {
+						nextKeys = append(nextKeys, ed.key)
+					}
+				}
+			}
+		}
+		return sc, sh, nextKeys, actionKeys, steps, len(nextKeys) == 0, true
+	}
+
+	// Depth 1: expand top non-phase-transition root edges (up to beamWidth + 2).
+	maxRootExpand := beamWidth + 2
+	if maxRootExpand > len(rootEdges) {
+		maxRootExpand = len(rootEdges)
+	}
+	var (
+		beam      []beamNode
+		bestLines []beamLine
+		seenHash  = make(map[uint64]bool, 32)
+	)
+	nextCandidates := make(map[int][]string, maxRootExpand)
+
+	expandedRoot := 0
+	for _, re := range rootEdges {
+		if expandedRoot >= maxRootExpand || ctx.Err() != nil {
+			break
+		}
+		if isIdlePhaseTransition(re.rootResp) {
+			continue
+		}
+		expandedRoot++
+		sc, sh, nxt, aKeys, steps, term, ok := evalSequence([]string{re.key})
+		if !ok {
+			continue
+		}
+		node := beamNode{
+			idleKeys:   []string{re.key},
+			actionKeys: aKeys,
+			steps:      steps,
+			score:      sc,
+			stateHash:  sh,
+			terminal:   term,
+		}
+		idx := len(beam)
+		beam = append(beam, node)
+		nextCandidates[idx] = nxt
+		bestLines = append(bestLines, beamLine{
+			rootKey:    re.key,
+			actionKeys: aKeys,
+			steps:      steps,
+			score:      sc,
+		})
+	}
+	if len(beam) == 0 {
+		return nil
+	}
+
+	// Keep top beamWidth nodes for deeper expansion.
+	sortBeamWithNext := func(nodes []beamNode, nxtMap map[int][]string) ([]beamNode, [][]string) {
+		order := make([]int, len(nodes))
+		for i := range nodes {
+			order[i] = i
+		}
+		sort.SliceStable(order, func(i, j int) bool {
+			return nodes[order[i]].score > nodes[order[j]].score
+		})
+		outNodes := make([]beamNode, 0, beamWidth)
+		outNext := make([][]string, 0, beamWidth)
+		for _, idx := range order {
+			if len(outNodes) >= beamWidth {
+				break
+			}
+			outNodes = append(outNodes, nodes[idx])
+			outNext = append(outNext, nxtMap[idx])
+		}
+		return outNodes, outNext
+	}
+
+	curBeam, curNext := sortBeamWithNext(beam, nextCandidates)
+
+	for depth := 2; depth <= maxBeamDepth && len(curBeam) > 0 && ctx.Err() == nil; depth++ {
+		var nextBeam []beamNode
+		nextMap := make(map[int][]string, beamWidth*branchFactor)
+		for i, parent := range curBeam {
+			if parent.terminal || len(curNext[i]) == 0 {
+				continue
+			}
+			for _, candKey := range curNext[i] {
+				if ctx.Err() != nil {
+					break
+				}
+				seq := make([]string, len(parent.idleKeys)+1)
+				copy(seq, parent.idleKeys)
+				seq[len(parent.idleKeys)] = candKey
+
+				sc, sh, nxt, aKeys, steps, term, ok := evalSequence(seq)
+				if !ok {
+					continue
+				}
+				if sh != 0 && seenHash[sh] {
+					continue
+				}
+				if sh != 0 {
+					seenHash[sh] = true
+				}
+				idx := len(nextBeam)
+				nextBeam = append(nextBeam, beamNode{
+					idleKeys:   seq,
+					actionKeys: aKeys,
+					steps:      steps,
+					score:      sc,
+					stateHash:  sh,
+					terminal:   term,
+				})
+				nextMap[idx] = nxt
+				bestLines = append(bestLines, beamLine{
+					rootKey:    seq[0],
+					actionKeys: aKeys,
+					steps:      steps,
+					score:      sc,
+				})
+			}
+		}
+		if len(nextBeam) == 0 {
+			break
+		}
+		curBeam, curNext = sortBeamWithNext(nextBeam, nextMap)
+	}
+
+	// Keep the best line per distinct rootKey, sorted by score descending.
+	bestByRoot := make(map[string]beamLine, len(bestLines))
+	for _, ln := range bestLines {
+		if prev, exists := bestByRoot[ln.rootKey]; !exists || ln.score > prev.score {
+			bestByRoot[ln.rootKey] = ln
+		}
+	}
+	out := make([]beamLine, 0, len(bestByRoot))
+	for _, ln := range bestByRoot {
+		out = append(out, ln)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].score > out[j].score
+	})
+	return out
+}
+
+// bestDeterministicPromptResponse returns the single highest-prior legal response for a prompt.
+func bestDeterministicPromptResponse(pr protocol.Prompt, resps [][]byte, st *state.BoardState, lookup *CardLookup) []byte {
+	bestIdx := 0
+	bestScore := math.Inf(-1)
+	for i, r := range resps {
+		sc := ScorePromptAction(pr, r, st, lookup)
+		if sc > bestScore {
+			bestScore = sc
+			bestIdx = i
+		}
+	}
+	return resps[bestIdx]
+}
+
+// seedISMCTSFromBeamLines injects the top Main Phase beam-search discoveries into the
+// ISMCTS root children (lightweight prior visits), NST n-gram table, and search TT.
+// For concurrent calls during RunParallel, call recordBeamLinesNST outside treeMu and
+// seedISMCTSFromBeamLinesLocked while holding treeMu.
+func (e *Engine) seedISMCTSFromBeamLines(
+	root *mctsNode,
+	rootEdges []legalEdge,
+	rootPerspective uint8,
+	turn int,
+	tt *searchTT,
+	lines []beamLine,
+) {
+	e.recordBeamLinesNST(turn, lines)
+	e.seedISMCTSFromBeamLinesLocked(root, rootEdges, rootPerspective, tt, lines)
+}
+
+func (e *Engine) recordBeamLinesNST(turn int, lines []beamLine) {
+	limit := len(lines)
+	if limit > 2 {
+		limit = 2
+	}
+	for i := 0; i < limit; i++ {
+		if len(lines[i].actionKeys) > 0 {
+			e.recordNSTSequenceForTurn(turn, lines[i].actionKeys, lines[i].score)
+		}
+	}
+}
+
+func (e *Engine) seedISMCTSFromBeamLinesLocked(
+	root *mctsNode,
+	rootEdges []legalEdge,
+	rootPerspective uint8,
+	tt *searchTT,
+	lines []beamLine,
+) {
+	if root == nil || len(lines) == 0 {
+		return
+	}
+	edgeByKey := make(map[string]legalEdge, len(rootEdges))
+	for _, re := range rootEdges {
+		edgeByKey[re.key] = re
+	}
+
+	limit := len(lines)
+	if limit > 2 {
+		limit = 2
+	}
+	for i := 0; i < limit; i++ {
+		ln := lines[i]
+		if tt != nil {
+			for _, stp := range ln.steps {
+				if stp.stateHash != 0 && stp.actionKey != "" {
+					tt.record(stp.stateHash, rootPerspective, stp.promptType, stp.actionKey, ln.score)
+				}
+			}
+		}
+		re, ok := edgeByKey[ln.rootKey]
+		if !ok {
+			continue
+		}
+		// Seed 2 synthetic visits for the top beam line and 1 for the runner-up so PUCT
+		// explores them immediately while allowing full ISMCTS to overturn them under disruption.
+		seedVisits := 2
+		if i > 0 {
+			seedVisits = 1
+		}
+		ch := root.children[ln.rootKey]
+		if ch == nil {
+			ch = &mctsNode{
+				parent:           root,
+				key:              ln.rootKey,
+				player:           rootPerspective,
+				prior:            re.prob,
+				rawPrior:         re.rawPrior,
+				sampleResp:       re.rootResp,
+				actionPlayer:     rootPerspective,
+				hasActionPlayer:  true,
+				actionPromptType: protocol.MsgSelectIdleCmd,
+			}
+			root.children[ln.rootKey] = ch
+		}
+		ch.visits += seedVisits
+		ch.availVisits += seedVisits
+		ch.sumVal += float64(seedVisits) * ln.score
+		root.visits += seedVisits
+		root.sumVal += float64(seedVisits) * ln.score
+	}
+}

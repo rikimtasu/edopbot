@@ -3,6 +3,8 @@
 #include <sqlite3.h>
 #include "ocgapi.h"
 #include "ocgapi_constants.h"
+#include "lua.h"
+#include "lauxlib.h"
 
 #include <chrono>
 #include <cstring>
@@ -55,6 +57,15 @@ static bool read_file_strip_bom(const fs::path& p, std::vector<char>& out) {
         out.erase(out.begin(), out.begin() + 3);
     }
     return !out.empty();
+}
+
+static int lua_bytecode_writer(lua_State*, const void* p, size_t sz, void* ud) {
+    auto* out = static_cast<std::vector<char>*>(ud);
+    if (p && sz > 0) {
+        const auto* bytes = static_cast<const char*>(p);
+        out->insert(out->end(), bytes, bytes + sz);
+    }
+    return 0;
 }
 
 static bool is_prompt_msg(uint8_t msg_type) {
@@ -110,7 +121,41 @@ struct ShimEnv {
     std::unordered_map<std::string, fs::path> script_paths;
     mutable std::shared_mutex script_mu;
     mutable std::unordered_map<std::string, std::vector<char>> script_cache;
+    mutable std::mutex compiler_mu;
+    mutable lua_State* compiler_L = nullptr;
     std::string last_error;
+
+    ~ShimEnv() {
+        if (compiler_L) {
+            lua_close(compiler_L);
+            compiler_L = nullptr;
+        }
+    }
+
+    // Precompile Lua source text into stripped Lua 5.4 bytecode once per script so
+    // shadow duel creation skips lexing/parsing on every determinization.
+    std::vector<char> compile_to_bytecode(const std::string& name, std::vector<char> src) const {
+        if (src.empty() || src[0] == LUA_SIGNATURE[0]) {
+            return src;
+        }
+        std::lock_guard<std::mutex> lock(compiler_mu);
+        if (!compiler_L) {
+            compiler_L = luaL_newstate();
+            if (!compiler_L) {
+                return src;
+            }
+        }
+        if (luaL_loadbufferx(compiler_L, src.data(), src.size(), name.c_str(), "t") == LUA_OK) {
+            std::vector<char> bc;
+            bc.reserve(src.size());
+            if (lua_dump(compiler_L, lua_bytecode_writer, &bc, 1) == 0 && !bc.empty()) {
+                lua_pop(compiler_L, 1);
+                return bc;
+            }
+        }
+        lua_pop(compiler_L, 1);
+        return src;
+    }
 
     bool get_script_bytes(const char* name, const char*& out_data, uint32_t& out_len) const {
         if (!name || !*name) {
@@ -146,7 +191,9 @@ struct ShimEnv {
 
         std::vector<char> loaded;
         if (pit != script_paths.end()) {
-            read_file_strip_bom(pit->second, loaded);
+            if (read_file_strip_bom(pit->second, loaded)) {
+                loaded = compile_to_bytecode(key, std::move(loaded));
+            }
         }
 
         std::unique_lock<std::shared_mutex> wl(script_mu);
@@ -308,6 +355,7 @@ ShimEnv* shim_env_create(const char* cards_cdb_path, const char* scripts_dir) {
             if (preload_all) {
                 std::vector<char> bytes;
                 if (read_file_strip_bom(p, bytes)) {
+                    bytes = env->compile_to_bytecode(fname, std::move(bytes));
                     env->script_cache.try_emplace(fname, std::move(bytes));
                 }
             }

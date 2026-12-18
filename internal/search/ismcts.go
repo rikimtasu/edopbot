@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"edopbot/internal/carddb"
 	"edopbot/internal/ocgcore"
 	"edopbot/internal/protocol"
 	"edopbot/internal/state"
@@ -26,6 +27,9 @@ type Config struct {
 	ExplorationC    float64
 	MaxCandidates   int
 	MaxWorkers      int
+	PWConstant      float64 // Progressive widening constant W in floor(W * (N+1)^B); 0 uses default (2.5), <0 disables.
+	PWExponent      float64 // Progressive widening exponent B in floor(W * (N+1)^B); 0 uses default (0.5), <0 disables.
+	BeamWidth       int     // Main Phase combo beam search width; 0 uses default (3), <0 disables.
 	Seed            uint64
 	RetainLastTree  bool
 }
@@ -66,6 +70,7 @@ type Engine struct {
 	oppFallbackPool []uint32
 	oppMonsterPool  []uint32
 	oppSTPool       []uint32
+	oppHandTrapPool []uint32
 	lastTreeMu      sync.Mutex
 	lastRoot        *mctsNode
 	memoryMu        sync.Mutex
@@ -78,6 +83,7 @@ type Engine struct {
 	histMu          sync.Mutex
 	histTurn        int
 	histStats       map[string]histEntry
+	ngramStats      map[string]histEntry
 }
 
 type pvStep struct {
@@ -91,10 +97,63 @@ type histEntry struct {
 	sumNormQ float64
 }
 
+type ttKey struct {
+	stateHash  uint64
+	player     uint8
+	promptType uint8
+	actionKey  string
+}
+
+type ttEntry struct {
+	visits int
+	sumVal float64
+}
+
+const (
+	maxTTEntries    = 8192
+	maxNgramEntries = 4096
+)
+
+type searchTT struct {
+	entries map[ttKey]ttEntry
+}
+
+func newSearchTT() *searchTT {
+	return &searchTT{entries: make(map[ttKey]ttEntry, 256)}
+}
+
+func (t *searchTT) lookup(stateHash uint64, player, promptType uint8, actionKey string) (int, float64) {
+	if t == nil || stateHash == 0 || actionKey == "" {
+		return 0, 0
+	}
+	e := t.entries[ttKey{stateHash: stateHash, player: player, promptType: promptType, actionKey: actionKey}]
+	return e.visits, e.sumVal
+}
+
+func (t *searchTT) record(stateHash uint64, player, promptType uint8, actionKey string, val float64) {
+	if t == nil || stateHash == 0 || actionKey == "" {
+		return
+	}
+	k := ttKey{stateHash: stateHash, player: player, promptType: promptType, actionKey: actionKey}
+	e, exists := t.entries[k]
+	if !exists && len(t.entries) >= maxTTEntries {
+		return
+	}
+	e.visits++
+	e.sumVal += val
+	t.entries[k] = e
+}
+
 type childSelectionContext struct {
 	promptType  uint8
 	stateHash   uint64
 	historyMean func(string) float64
+	prev2       string
+	prev1       string
+	nstMean     func(prev2, prev1, key string) float64
+	pwConst     float64
+	pwExp       float64
+	ttLookup    func(stateHash uint64, player, promptType uint8, actionKey string) (int, float64)
 }
 
 func NewEngine(pool *ocgcore.WorkerPool, lookup *CardLookup, cfg Config) *Engine {
@@ -116,10 +175,19 @@ func NewEngine(pool *ocgcore.WorkerPool, lookup *CardLookup, cfg Config) *Engine
 	if cfg.MaxCandidates <= 0 {
 		cfg.MaxCandidates = 12
 	}
+	if cfg.PWConstant == 0 {
+		cfg.PWConstant = 2.5
+	}
+	if cfg.PWExponent == 0 {
+		cfg.PWExponent = 0.5
+	}
+	if cfg.BeamWidth == 0 {
+		cfg.BeamWidth = 3
+	}
 	if cfg.Seed == 0 {
 		cfg.Seed = 0x517cc1b727220a95
 	}
-	allPool, monPool, stPool := buildOppFallbackPools(lookup)
+	allPool, monPool, stPool, htPool := buildOppFallbackPools(lookup)
 	return &Engine{
 		pool:            pool,
 		lookup:          lookup,
@@ -127,10 +195,12 @@ func NewEngine(pool *ocgcore.WorkerPool, lookup *CardLookup, cfg Config) *Engine
 		oppFallbackPool: allPool,
 		oppMonsterPool:  monPool,
 		oppSTPool:       stPool,
+		oppHandTrapPool: htPool,
 		planTurn:        -1,
 		prevTurn:        -1,
 		histTurn:        -1,
 		histStats:       make(map[string]histEntry),
+		ngramStats:      make(map[string]histEntry),
 	}
 }
 
@@ -151,6 +221,7 @@ func (e *Engine) ResetSearchMemory() {
 	e.histMu.Lock()
 	e.histTurn = -1
 	e.histStats = make(map[string]histEntry)
+	e.ngramStats = make(map[string]histEntry)
 	e.histMu.Unlock()
 
 	e.lastTreeMu.Lock()
@@ -176,6 +247,7 @@ func (e *Engine) ensureTurnMemory(turn int) {
 	if e.histTurn != turn {
 		e.histTurn = turn
 		e.histStats = make(map[string]histEntry)
+		e.ngramStats = make(map[string]histEntry)
 	}
 	e.histMu.Unlock()
 }
@@ -188,6 +260,39 @@ func (e *Engine) historyMean(key string) float64 {
 		return 0
 	}
 	return entry.sumNormQ / float64(entry.visits)
+}
+
+// nstMean computes a weighted N-Gram Selection Technique (1-, 2-, and 3-gram) mean
+// normalized Q-value in [-1, 1] for candidate action key following (prev2, prev1).
+func (e *Engine) nstMean(prev2, prev1, key string) float64 {
+	if key == "" {
+		return 0
+	}
+	e.histMu.Lock()
+	defer e.histMu.Unlock()
+
+	weightedSum := 0.0
+	totalWeight := 0.0
+	if entry := e.histStats[key]; entry.visits > 0 {
+		weightedSum += 1.0 * (entry.sumNormQ / float64(entry.visits))
+		totalWeight += 1.0
+	}
+	if prev1 != "" && e.ngramStats != nil {
+		if entry := e.ngramStats[prev1+">"+key]; entry.visits >= 2 {
+			weightedSum += 1.5 * (entry.sumNormQ / float64(entry.visits))
+			totalWeight += 1.5
+		}
+		if prev2 != "" {
+			if entry := e.ngramStats[prev2+">"+prev1+">"+key]; entry.visits >= 2 {
+				weightedSum += 2.0 * (entry.sumNormQ / float64(entry.visits))
+				totalWeight += 2.0
+			}
+		}
+	}
+	if totalWeight == 0 {
+		return 0
+	}
+	return weightedSum / totalWeight
 }
 
 func (e *Engine) recordProgressiveHistoryForTurn(turn int, keys []string, value float64) {
@@ -208,6 +313,50 @@ func (e *Engine) recordProgressiveHistoryForTurn(turn int, keys []string, value 
 		entry.visits++
 		entry.sumNormQ += norm
 		e.histStats[key] = entry
+	}
+}
+
+// recordNSTSequenceForTurn updates 1-gram progressive history and 2/3-gram NST statistics
+// for a chronological sequence of actions taken by the root player during an episode.
+func (e *Engine) recordNSTSequenceForTurn(turn int, seq []string, value float64) {
+	if len(seq) == 0 {
+		return
+	}
+	norm := normalizeQ(value)
+	e.histMu.Lock()
+	defer e.histMu.Unlock()
+	if e.histTurn != turn {
+		return
+	}
+	if e.histStats == nil {
+		e.histStats = make(map[string]histEntry)
+	}
+	if e.ngramStats == nil {
+		e.ngramStats = make(map[string]histEntry)
+	}
+	updateNgram := func(k string) {
+		entry, exists := e.ngramStats[k]
+		if !exists && len(e.ngramStats) >= maxNgramEntries {
+			return
+		}
+		entry.visits++
+		entry.sumNormQ += norm
+		e.ngramStats[k] = entry
+	}
+	for i, key := range seq {
+		if key == "" {
+			continue
+		}
+		entry := e.histStats[key]
+		entry.visits++
+		entry.sumNormQ += norm
+		e.histStats[key] = entry
+		if i >= 1 && seq[i-1] != "" {
+			updateNgram(seq[i-1] + ">" + key)
+			if i >= 2 && seq[i-2] != "" {
+				updateNgram(seq[i-2] + ">" + seq[i-1] + ">" + key)
+			}
+		}
 	}
 }
 
@@ -245,6 +394,23 @@ func effectiveThinkBudgetWithLookup(base time.Duration, st *state.BoardState, pr
 		return 0
 	}
 	if st != nil && isClearLethalPrompt(prompt, st, lookup) && hasDominantPrior(rootEdges, 3.0) {
+		return 0
+	}
+	// Fast-path: if every legal Main Phase action is only a phase transition (ToBP/ToEP),
+	// or Battle Phase has <= 2 choices with a clear SolveBattlePhase prior margin, decide instantly.
+	if _, isIdle := prompt.(*protocol.SelectIdleCmdPrompt); isIdle && len(rootEdges) <= 2 {
+		allTransitions := true
+		for _, re := range rootEdges {
+			if !isIdlePhaseTransition(re.rootResp) && !isIdlePhaseTransition(re.execResp) {
+				allTransitions = false
+				break
+			}
+		}
+		if allTransitions {
+			return 0
+		}
+	}
+	if _, isBattle := prompt.(*protocol.SelectBattleCmdPrompt); isBattle && len(rootEdges) <= 2 && hasDominantPrior(rootEdges, 4.0) {
 		return 0
 	}
 
@@ -582,11 +748,36 @@ func (e *Engine) ChooseAction(
 		hasPreInferred = true
 	}
 
+	tt := newSearchTT()
+	runConcurrentBeam := useShadow && isIdlePrompt && e.cfg.BeamWidth > 0 && thinkBudget >= 80*time.Millisecond && len(rootEdges) >= 3
+
 	// Pass waitCtx (ThinkBudget + bounded grace) to RunParallel so active workers can finish
 	// their in-flight episode cleanly after searchCtx expires, without ever blocking indefinitely
 	// if a pool worker stalls or the pool is heavily contended.
 	_ = e.pool.RunParallel(waitCtx, workers, func(_ context.Context, env *ocgcore.Env, workerIdx int) error {
 		rng := rand.New(rand.NewSource(int64(e.cfg.Seed) + int64(workerIdx+1)*7919 + time.Now().UnixNano()))
+
+		// Worker 0 runs a brief Main Phase combo beam probe concurrently while Workers 1..N
+		// run full ISMCTS immediately (zero idle cores), then seeds root/TT/NST and joins ISMCTS.
+		if workerIdx == 0 && runConcurrentBeam && searchCtx.Err() == nil {
+			beamBudget := thinkBudget / 5
+			if beamBudget < 20*time.Millisecond {
+				beamBudget = 20 * time.Millisecond
+			}
+			if beamBudget > 45*time.Millisecond {
+				beamBudget = 45 * time.Millisecond
+			}
+			beamCtx, cancelBeam := context.WithTimeout(searchCtx, beamBudget)
+			brng := rand.New(rand.NewSource(int64(e.cfg.Seed) ^ int64(turn+1)*1315423911))
+			beamLines := e.runMainPhaseBeamSearch(beamCtx, env, st, idlePrompt, rootEdges, rootPerspective, swap, liveCtx, oppPool, preInferredMain, hasPreInferred, decl, brng)
+			cancelBeam()
+			if len(beamLines) > 0 {
+				e.recordBeamLinesNST(turn, beamLines)
+				treeMu.Lock()
+				e.seedISMCTSFromBeamLinesLocked(root, rootEdges, rootPerspective, tt, beamLines)
+				treeMu.Unlock()
+			}
+		}
 
 		for searchCtx.Err() == nil {
 			treeMu.Lock()
@@ -600,6 +791,7 @@ func (e *Engine) ChooseAction(
 				searchCtx,
 				env,
 				&treeMu,
+				tt,
 				root,
 				&totalSim,
 				rootEdges,
@@ -622,6 +814,14 @@ func (e *Engine) ChooseAction(
 				treeMu.Lock()
 				setupFailures++
 				treeMu.Unlock()
+			} else if didSetup && searchCtx.Err() == nil && time.Since(start) >= thinkBudget/4 {
+				treeMu.Lock()
+				shouldStop := canEarlyStopSearchLocked(root, rootEdges, totalSim)
+				treeMu.Unlock()
+				if shouldStop {
+					cancel()
+					break
+				}
 			}
 		}
 		return nil
@@ -725,6 +925,42 @@ func (e *Engine) ChooseAction(
 		Elapsed:     time.Since(start),
 		Candidates:  candidates,
 	}, nil
+}
+
+// canEarlyStopSearchLocked returns true once ISMCTS has enough simulations and a clearly
+// dominant root move (both in visit share and mean evaluation), saving search time without
+// sacrificing accuracy on close decisions. Caller must hold treeMu.
+func canEarlyStopSearchLocked(root *mctsNode, rootEdges []legalEdge, totalSim int) bool {
+	if root == nil || totalSim < 24 || len(rootEdges) < 2 {
+		return false
+	}
+	sumVisits := 0
+	topVisits, secondVisits := 0, 0
+	topMean, secondMean := math.Inf(-1), math.Inf(-1)
+	for _, re := range rootEdges {
+		ch := root.children[re.key]
+		if ch == nil || ch.visits == 0 {
+			continue
+		}
+		sumVisits += ch.visits
+		mean := ch.sumVal / float64(ch.visits)
+		if ch.visits > topVisits || (ch.visits == topVisits && mean > topMean) {
+			secondVisits = topVisits
+			secondMean = topMean
+			topVisits = ch.visits
+			topMean = mean
+		} else if ch.visits > secondVisits || (ch.visits == secondVisits && mean > secondMean) {
+			secondVisits = ch.visits
+			secondMean = mean
+		}
+	}
+	if sumVisits < 24 {
+		return false
+	}
+	if float64(topVisits)/float64(sumVisits) < 0.72 {
+		return false
+	}
+	return secondVisits == 0 || topMean >= secondMean+6.0
 }
 
 func chooseWorkerCount(poolSize int, budget time.Duration) int {
@@ -925,7 +1161,7 @@ func (e *Engine) runTreeEpisode(
 	rng *rand.Rand,
 ) bool {
 	return e.runTreeEpisodeWithInferred(
-		ctx, env, treeMu, root, totalSim, rootEdges, rootPerspective,
+		ctx, env, treeMu, nil, root, totalSim, rootEdges, rootPerspective,
 		useReplay, replayCfg, actionLog, st, idlePrompt, battlePrompt,
 		swap, liveCtx, oppPool, nil, false, decl, rng,
 	)
@@ -935,6 +1171,7 @@ func (e *Engine) runTreeEpisodeWithInferred(
 	ctx context.Context,
 	env *ocgcore.Env,
 	treeMu *sync.Mutex,
+	tt *searchTT,
 	root *mctsNode,
 	totalSim *int,
 	rootEdges []legalEdge,
@@ -1074,12 +1311,12 @@ func (e *Engine) runTreeEpisodeWithInferred(
 	if st != nil {
 		rootTurn = st.Turn
 	}
+	var selfActionSeq []string
 
 	defer func() {
 		if len(visited) == 0 {
 			return
 		}
-		var historyMoves []string
 		treeMu.Lock()
 		if completed {
 			// Bottom-up Expected-SARSA(lambda) backup: blend sampled rollout return with each
@@ -1095,8 +1332,8 @@ func (e *Engine) runTreeEpisodeWithInferred(
 				if n.hasActionPlayer {
 					nPlayer = n.actionPlayer
 				}
-				if nPlayer == rootPerspective {
-					historyMoves = append(historyMoves, n.key)
+				if tt != nil && n.expectedStateHash != 0 {
+					tt.record(n.expectedStateHash, nPlayer, n.actionPromptType, n.key, backupVal)
 				}
 				if len(n.children) >= 2 {
 					childVisits := 0
@@ -1126,11 +1363,12 @@ func (e *Engine) runTreeEpisodeWithInferred(
 		}
 		treeMu.Unlock()
 		if completed {
-			e.recordProgressiveHistoryForTurn(rootTurn, historyMoves, episodeVal)
+			e.recordNSTSequenceForTurn(rootTurn, selfActionSeq, episodeVal)
 		}
 	}()
 
 	curNode := root
+	var prev2, prev1 string
 	for depth := 0; depth < e.cfg.MaxTreeDepth; depth++ {
 		var (
 			curPlayer  uint8
@@ -1187,14 +1425,32 @@ func (e *Engine) runTreeEpisodeWithInferred(
 			}
 		}
 
+		var ttLookupFn func(uint64, uint8, uint8, string) (int, float64)
+		if tt != nil {
+			ttLookupFn = tt.lookup
+		}
 		child, chosen, expanded, ok := selectOrExpandChild(treeMu, curNode, curPlayer, edges, rootPerspective, e.cfg.ExplorationC,
-			childSelectionContext{promptType: promptType, stateHash: stateHash, historyMean: e.historyMean})
+			childSelectionContext{
+				promptType:  promptType,
+				stateHash:   stateHash,
+				historyMean: e.historyMean,
+				prev2:       prev2,
+				prev1:       prev1,
+				nstMean:     e.nstMean,
+				pwConst:     e.cfg.PWConstant,
+				pwExp:       e.cfg.PWExponent,
+				ttLookup:    ttLookupFn,
+			})
 		if !ok {
 			recordFailure = true
 			return true
 		}
 		visited = append(visited, child)
 		curNode = child
+		if curPlayer == rootPerspective {
+			selfActionSeq = append(selfActionSeq, chosen.key)
+			prev2, prev1 = prev1, chosen.key
+		}
 
 		if err := duel.Respond(chosen.execResp); err != nil {
 			recordFailure = true
@@ -1219,7 +1475,10 @@ func (e *Engine) runTreeEpisodeWithInferred(
 	if remRollout < 2 {
 		remRollout = 2
 	}
-	val, ok, coreErr := e.runRolloutWithDepth(ctx, duel, simState, res, rootPerspective, remRollout, rng, blockedAttackers)
+	val, ok, coreErr, rolloutMoves := e.runRolloutWithDepthAndNST(ctx, duel, simState, res, rootPerspective, remRollout, rng, blockedAttackers, prev2, prev1)
+	if len(rolloutMoves) > 0 {
+		selfActionSeq = append(selfActionSeq, rolloutMoves...)
+	}
 	if ok {
 		episodeVal = val
 		completed = true
@@ -1316,8 +1575,10 @@ func selectOrExpandChild(
 	}
 
 	// Increment ISMCTS availability counts for all existing children legal in this determinization.
+	expandedLegal := 0
 	for _, e := range edges {
 		if ch, exists := curNode.children[e.key]; exists {
+			expandedLegal++
 			ch.availVisits++
 			if ch.expectedStateHash == 0 {
 				ch.expectedStateHash = selectionContext.stateHash
@@ -1331,34 +1592,39 @@ func selectOrExpandChild(
 		}
 	}
 
-	// Expand highest-prior unexpanded legal edge first.
-	for _, e := range edges {
-		if _, exists := curNode.children[e.key]; !exists {
-			sample := e.rootResp
-			if len(sample) == 0 {
-				sample = e.execResp
+	// Progressive widening: cap newly expanded children to floor(W * (N+1)^B) ordered by prior
+	// so limited search budgets deepen high-prior lines before widening low-prior branches.
+	pwLimit := progressiveWideningLimit(curNode.visits+curNode.inFlight, curNode.parent == nil, selectionContext.pwConst, selectionContext.pwExp)
+	allowExpand := expandedLegal == 0 || pwLimit <= 0 || expandedLegal < pwLimit
+	if allowExpand {
+		for _, e := range edges {
+			if _, exists := curNode.children[e.key]; !exists {
+				sample := e.rootResp
+				if len(sample) == 0 {
+					sample = e.execResp
+				}
+				ch := &mctsNode{
+					parent:            curNode,
+					key:               e.key,
+					player:            curPlayer,
+					inFlight:          1,
+					availVisits:       1,
+					prior:             e.prob,
+					rawPrior:          e.rawPrior,
+					sampleResp:        sample,
+					expectedStateHash: selectionContext.stateHash,
+					promptType:        selectionContext.promptType,
+					actionPlayer:      curPlayer,
+					hasActionPlayer:   true,
+					actionPromptType:  selectionContext.promptType,
+				}
+				curNode.children[e.key] = ch
+				return ch, e, true, true
 			}
-			ch := &mctsNode{
-				parent:            curNode,
-				key:               e.key,
-				player:            curPlayer,
-				inFlight:          1,
-				availVisits:       1,
-				prior:             e.prob,
-				rawPrior:          e.rawPrior,
-				sampleResp:        sample,
-				expectedStateHash: selectionContext.stateHash,
-				promptType:        selectionContext.promptType,
-				actionPlayer:      curPlayer,
-				hasActionPlayer:   true,
-				actionPromptType:  selectionContext.promptType,
-			}
-			curNode.children[e.key] = ch
-			return ch, e, true, true
 		}
 	}
 
-	// All legal edges are expanded: pick best legal child by two-player ISMCTS PUCT with virtual loss.
+	// Pick best expanded legal child by two-player ISMCTS PUCT with virtual loss, TT blending, and NST bias.
 	var (
 		bestChild *mctsNode
 		bestEdge  legalEdge
@@ -1370,20 +1636,50 @@ func selectOrExpandChild(
 			continue
 		}
 		qNorm := 0.0
+		hasQ := false
 		if ch.visits > 0 {
 			qNorm = normalizeQ(ch.sumVal / float64(ch.visits))
 			if curPlayer != rootPerspective {
 				qNorm = -qNorm
 			}
+			hasQ = true
+		}
+		if selectionContext.ttLookup != nil && selectionContext.stateHash != 0 {
+			if tv, tsum := selectionContext.ttLookup(selectionContext.stateHash, curPlayer, selectionContext.promptType, ch.key); tv > ch.visits && tv > 0 {
+				ttQ := normalizeQ(tsum / float64(tv))
+				if curPlayer != rootPerspective {
+					ttQ = -ttQ
+				}
+				if !hasQ {
+					qNorm = ttQ
+					hasQ = true
+				} else {
+					extra := float64(tv - ch.visits)
+					w := extra / (extra + float64(ch.visits) + 2.0)
+					qNorm = (1.0-w)*qNorm + w*ttQ
+				}
+			}
 		}
 		effectiveQ := 0.0
 		if denom := ch.visits + ch.inFlight; denom > 0 {
-			effectiveQ = (qNorm*float64(ch.visits) - 1.0*float64(ch.inFlight)) / float64(denom)
+			if ch.visits > 0 {
+				effectiveQ = (qNorm*float64(ch.visits) - 1.0*float64(ch.inFlight)) / float64(denom)
+			} else if hasQ {
+				effectiveQ = (qNorm - 1.0*float64(ch.inFlight)) / float64(denom+1)
+			} else {
+				effectiveQ = (-1.0 * float64(ch.inFlight)) / float64(denom)
+			}
+		} else if hasQ {
+			effectiveQ = qNorm
 		}
 		explore := c * ch.prior * math.Sqrt(float64(ch.availVisits+1)) / float64(1+ch.visits+ch.inFlight)
 		historyBias := 0.0
-		if curPlayer == rootPerspective && selectionContext.historyMean != nil {
-			historyBias = 0.25 * selectionContext.historyMean(ch.key) / float64(1+ch.visits)
+		if curPlayer == rootPerspective {
+			if selectionContext.nstMean != nil {
+				historyBias = 0.25 * selectionContext.nstMean(selectionContext.prev2, selectionContext.prev1, ch.key) / float64(1+ch.visits)
+			} else if selectionContext.historyMean != nil {
+				historyBias = 0.25 * selectionContext.historyMean(ch.key) / float64(1+ch.visits)
+			}
 		}
 		u := effectiveQ + explore + historyBias
 		if u > bestU {
@@ -1397,6 +1693,24 @@ func selectOrExpandChild(
 	}
 	bestChild.inFlight++
 	return bestChild, bestEdge, false, true
+}
+
+func progressiveWideningLimit(nodeVisits int, isRoot bool, pwConst, pwExp float64) int {
+	if pwConst <= 0 || pwExp <= 0 {
+		return 0
+	}
+	if nodeVisits < 0 {
+		nodeVisits = 0
+	}
+	limit := int(math.Floor(pwConst * math.Pow(float64(nodeVisits+1), pwExp)))
+	minCap := 2
+	if isRoot {
+		minCap = 3
+	}
+	if limit < minCap {
+		limit = minCap
+	}
+	return limit
 }
 
 func (e *Engine) finishRolloutWithDepth(
@@ -1422,42 +1736,81 @@ func (e *Engine) runRolloutWithDepth(
 	rng *rand.Rand,
 	blockedAttackers map[blockedAttackKey]bool,
 ) (float64, bool, bool) {
+	val, ok, coreErr, _ := e.runRolloutWithDepthAndNST(ctx, duel, simState, res, perspective, maxDepth, rng, blockedAttackers, "", "")
+	return val, ok, coreErr
+}
+
+func (e *Engine) runRolloutWithDepthAndNST(
+	ctx context.Context,
+	duel *ocgcore.Duel,
+	simState *state.BoardState,
+	res ocgcore.StepResult,
+	perspective uint8,
+	maxDepth int,
+	rng *rand.Rand,
+	blockedAttackers map[blockedAttackKey]bool,
+	prev2 string,
+	prev1 string,
+) (float64, bool, bool, []string) {
 	var decl []protocol.DeclarableCard
 	if e.lookup != nil {
 		decl = e.lookup.Declarable
+	}
+	var selfMoves []string
+
+	stepPrompt := func(pr protocol.Prompt) ([]byte, bool) {
+		resps, err := protocol.LegalResponses(pr, decl)
+		if err != nil || len(resps) == 0 {
+			return nil, false
+		}
+		resps = filterBlockedBattleResponses(pr, resps, simState, blockedAttackers)
+
+		var nstBonusFn func(actionKey string) float64
+		isSelf := (pr.Player() & 0x1) == perspective
+		if isSelf {
+			p2, p1 := prev2, prev1
+			nstBonusFn = func(actionKey string) float64 {
+				return e.nstMean(p2, p1, actionKey)
+			}
+		}
+		choice := sampleTopKRolloutResponseWithNST(pr, resps, simState, e.lookup, rng, nstBonusFn)
+		if isSelf && len(choice) > 0 {
+			key := canonicalActionKey(pr, choice)
+			selfMoves = append(selfMoves, key)
+			prev2, prev1 = prev1, key
+		}
+		return choice, true
 	}
 
 	for depth := 0; depth < maxDepth; depth++ {
 		if res.Status == ocgcore.StatusEnd {
 			simState.Winner = int8(res.Winner)
 			simState.WinReason = res.WinReason
-			return ScoreBoard(simState, perspective, e.lookup), true, false
+			return ScoreBoard(simState, perspective, e.lookup), true, false, selfMoves
 		}
 		if ctx.Err() != nil {
-			return 0, false, false
+			return 0, false, false, selfMoves
 		}
 		if res.Status != ocgcore.StatusAwaiting {
-			return 0, false, true
+			return 0, false, true, selfMoves
 		}
 
 		pr, ok := extractLastPrompt(res.Messages)
 		if !ok {
-			return 0, false, true
+			return 0, false, true, selfMoves
 		}
-		resps, err := protocol.LegalResponses(pr, decl)
-		if err != nil || len(resps) == 0 {
-			return 0, false, true
+		choice, ok := stepPrompt(pr)
+		if !ok {
+			return 0, false, true, selfMoves
 		}
-		resps = filterBlockedBattleResponses(pr, resps, simState, blockedAttackers)
-
-		choice := sampleTopKRolloutResponse(pr, resps, simState, e.lookup, rng)
 
 		if err := duel.Respond(choice); err != nil {
-			return 0, false, true
+			return 0, false, true, selfMoves
 		}
+		var err error
 		res, err = duel.Step()
 		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
-			return 0, false, true
+			return 0, false, true, selfMoves
 		}
 		_ = simState.ApplyBatch(res.Messages)
 	}
@@ -1465,26 +1818,24 @@ func (e *Engine) runRolloutWithDepth(
 	const maxChainGracePlies = 8
 	for grace := 0; grace < maxChainGracePlies && res.Status == ocgcore.StatusAwaiting && len(simState.CurrentChain) > 0; grace++ {
 		if ctx.Err() != nil {
-			return 0, false, false
+			return 0, false, false, selfMoves
 		}
 		pr, ok := extractLastPrompt(res.Messages)
 		if !ok {
-			return 0, false, true
+			return 0, false, true, selfMoves
 		}
-		resps, err := protocol.LegalResponses(pr, decl)
-		if err != nil || len(resps) == 0 {
-			return 0, false, true
+		choice, ok := stepPrompt(pr)
+		if !ok {
+			return 0, false, true, selfMoves
 		}
-		resps = filterBlockedBattleResponses(pr, resps, simState, blockedAttackers)
-
-		choice := sampleTopKRolloutResponse(pr, resps, simState, e.lookup, rng)
 
 		if err := duel.Respond(choice); err != nil {
-			return 0, false, true
+			return 0, false, true, selfMoves
 		}
+		var err error
 		res, err = duel.Step()
 		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
-			return 0, false, true
+			return 0, false, true, selfMoves
 		}
 		_ = simState.ApplyBatch(res.Messages)
 	}
@@ -1492,24 +1843,28 @@ func (e *Engine) runRolloutWithDepth(
 	if res.Status == ocgcore.StatusEnd {
 		simState.Winner = int8(res.Winner)
 		simState.WinReason = res.WinReason
-		return ScoreBoard(simState, perspective, e.lookup), true, false
+		return ScoreBoard(simState, perspective, e.lookup), true, false, selfMoves
 	}
 	if ctx.Err() != nil {
-		return 0, false, false
+		return 0, false, false, selfMoves
 	}
 	if res.Status != ocgcore.StatusAwaiting {
-		return 0, false, true
+		return 0, false, true, selfMoves
 	}
 	if len(simState.CurrentChain) > 0 {
-		return 0, false, false
+		return 0, false, false, selfMoves
 	}
 	if duel != nil {
 		_ = simState.SyncFromDuel(duel)
 	}
-	return ScoreBoard(simState, perspective, e.lookup), true, false
+	return ScoreBoard(simState, perspective, e.lookup), true, false, selfMoves
 }
 
 func sampleTopKRolloutResponse(prompt protocol.Prompt, responses [][]byte, st *state.BoardState, lookup *CardLookup, rng *rand.Rand) []byte {
+	return sampleTopKRolloutResponseWithNST(prompt, responses, st, lookup, rng, nil)
+}
+
+func sampleTopKRolloutResponseWithNST(prompt protocol.Prompt, responses [][]byte, st *state.BoardState, lookup *CardLookup, rng *rand.Rand, nstBonus func(actionKey string) float64) []byte {
 	if len(responses) == 0 {
 		return nil
 	}
@@ -1518,22 +1873,36 @@ func sampleTopKRolloutResponse(prompt protocol.Prompt, responses [][]byte, st *s
 	}
 	type candidate struct {
 		response []byte
+		rawPrior float64
 		prior    float64
 	}
 	candidates := make([]candidate, 0, len(responses))
+	bestRaw := math.Inf(-1)
 	best := math.Inf(-1)
 	for _, response := range responses {
-		prior := ScorePromptAction(prompt, response, st, lookup)
+		rawPrior := ScorePromptAction(prompt, response, st, lookup)
+		prior := rawPrior
+		if nstBonus != nil && rawPrior < 16.0 {
+			prior += 2.5 * nstBonus(canonicalActionKey(prompt, response))
+		}
+		if rawPrior > bestRaw {
+			bestRaw = rawPrior
+		}
 		if prior > best {
 			best = prior
 		}
-		candidates = append(candidates, candidate{response: response, prior: prior})
+		candidates = append(candidates, candidate{response: response, rawPrior: rawPrior, prior: prior})
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].rawPrior >= 16.0 || candidates[j].rawPrior >= 16.0 {
+			if candidates[i].rawPrior != candidates[j].rawPrior {
+				return candidates[i].rawPrior > candidates[j].rawPrior
+			}
+		}
 		return candidates[i].prior > candidates[j].prior
 	})
 	// Take guaranteed lethal / lethal-unlocking moves deterministically during rollouts.
-	if best >= 16.0 {
+	if bestRaw >= 16.0 {
 		return candidates[0].response
 	}
 	eligible := candidates[:0]
@@ -2310,7 +2679,7 @@ func (e *Engine) buildShadowStateConfigWithInferred(
 	if !hasPreInferred {
 		_, inferredMain = InferOpponentArchetype(st, oppLive, liveCtx, e.lookup)
 	}
-	var inferredDeck, inferredMon, inferredST []uint32
+	var inferredDeck, inferredMon, inferredST, inferredHT []uint32
 	if len(inferredMain) > 0 {
 		inferredDeck = make([]uint32, len(inferredMain))
 		copy(inferredDeck, inferredMain)
@@ -2322,6 +2691,9 @@ func (e *Engine) buildShadowStateConfigWithInferred(
 						inferredMon = append(inferredMon, code)
 					} else if (cd.Type & (protocol.TypeSpell | protocol.TypeTrap)) != 0 {
 						inferredST = append(inferredST, code)
+					}
+					if cd.RoleMask.Has(carddb.RoleHandTrap) || cd.Scores[carddb.IdxHandTrap] >= 0.5 {
+						inferredHT = append(inferredHT, code)
 					}
 				}
 			}
@@ -2386,6 +2758,18 @@ func (e *Engine) buildShadowStateConfigWithInferred(
 		return sampleFrom(fallback, def)
 	}
 
+	// Hand-trap opponent modeling: on our turn, when the opponent holds >= 2 hidden hand cards,
+	// inject 1 realistic hand trap (preferring inferred archetype hand traps, else generic staples)
+	// into ~45% of shadow worlds so ISMCTS learns to sequence/chain-block around disruption.
+	var sampledOppHT uint32
+	if (st.TurnPlayer&0x1) == (me&0x1) && hiddenOppSlots >= 2 && len(pinnedHand) < hiddenOppSlots && rng != nil && rng.Float64() < 0.45 {
+		if len(inferredHT) > 0 {
+			sampledOppHT = inferredHT[rng.Intn(len(inferredHT))]
+		} else if len(e.oppHandTrapPool) > 0 {
+			sampledOppHT = e.oppHandTrapPool[rng.Intn(len(e.oppHandTrapPool))]
+		}
+	}
+
 	cards := make([]ocgcore.PlacedCard, 0, 110)
 
 	for liveP := uint8(0); liveP < 2; liveP++ {
@@ -2395,12 +2779,16 @@ func (e *Engine) buildShadowStateConfigWithInferred(
 
 		// 1. Hand
 		pinnedIdx := 0
+		htInjected := false
 		for _, h := range ps.Hand {
 			code := h.Code
 			if code == 0 {
 				if isOpp && pinnedIdx < len(pinnedHand) {
 					code = pinnedHand[pinnedIdx]
 					pinnedIdx++
+				} else if isOpp && !htInjected && sampledOppHT != 0 {
+					code = sampledOppHT
+					htInjected = true
 				} else if isOpp {
 					code = drawFromInferred(&inferredDeck, oppFallback, 423705)
 				} else {
@@ -2640,7 +3028,7 @@ func determinizeRemainingExtra(ps *state.PlayerState, fullExtra []uint32) []uint
 	return rem
 }
 
-func buildOppFallbackPools(lookup *CardLookup) (all []uint32, monsters []uint32, st []uint32) {
+func buildOppFallbackPools(lookup *CardLookup) (all []uint32, monsters []uint32, st []uint32, handTraps []uint32) {
 	stapleMonsters := []uint32{
 		423705,   // Gearfried the Iron Knight
 		1362589,  // Photon Crusher
@@ -2663,16 +3051,24 @@ func buildOppFallbackPools(lookup *CardLookup) (all []uint32, monsters []uint32,
 		53582587, // Torrential Tribute
 		94192409, // Compulsory Evacuation Device
 	}
+	stapleHandTraps := []uint32{
+		14558127, // Ash Blossom & Joyous Spring
+		97268402, // Effect Veiler
+		10045474, // Infinite Impermanence
+		59438930, // Ghost Ogre & Snow Rabbit
+		27204311, // Nibiru, the Primal Being
+		94145021, // Droll & Lock Bird
+	}
 
 	if lookup == nil || len(lookup.Cards) == 0 {
 		all = append(all, stapleMonsters...)
 		all = append(all, stapleST...)
-		return all, stapleMonsters, stapleST
+		return all, stapleMonsters, stapleST, stapleHandTraps
 	}
 
 	// Prefer well-known generic OCG/TCG staples present in lookup so opponent determinizations
 	// stay realistic and never pull unscripted/Rush/Anime cards into rollouts.
-	var monIDs, stIDs []uint32
+	var monIDs, stIDs, htIDs []uint32
 	for _, id := range stapleMonsters {
 		if lookup.Get(id) != nil {
 			monIDs = append(monIDs, id)
@@ -2681,6 +3077,11 @@ func buildOppFallbackPools(lookup *CardLookup) (all []uint32, monsters []uint32,
 	for _, id := range stapleST {
 		if lookup.Get(id) != nil {
 			stIDs = append(stIDs, id)
+		}
+	}
+	for _, id := range stapleHandTraps {
+		if lookup.Get(id) != nil {
+			htIDs = append(htIDs, id)
 		}
 	}
 
@@ -2724,7 +3125,7 @@ func buildOppFallbackPools(lookup *CardLookup) (all []uint32, monsters []uint32,
 	all = make([]uint32, 0, len(monIDs)+len(stIDs))
 	all = append(all, monIDs...)
 	all = append(all, stIDs...)
-	return all, monIDs, stIDs
+	return all, monIDs, stIDs, htIDs
 }
 
 func softmaxPriors(cands []scoredAction) []float64 {

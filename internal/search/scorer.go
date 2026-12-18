@@ -737,17 +737,41 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 							return -4.0
 						}
 					}
+					// Avoid double-negating the same chain unless the opponent chained a counter-negate on top.
+					topIsOppNegate := topCard != nil && (topCard.RoleMask.Has(carddb.RoleNegate) || topCard.RoleMask.Has(carddb.RoleOmniNegate) ||
+						topCard.Scores[carddb.IdxNegate] >= 0.5 || topCard.Scores[carddb.IdxOmniNegate] >= 0.5)
+					if isNegate && !topIsOppNegate && hasOwnNegateInChain(st, me, lookup) {
+						return -6.0
+					}
 					threat := chokePointThreat(topCard, st)
 					if lookup != nil && lookup.ReplayPriors != nil {
 						threat = math.Max(0, math.Min(2.8, threat+lookup.ReplayPriors.ChokePointThreatBonus(topLink.Code)))
 					}
+					// Urgency boost against board wipes or when opponent already threatens lethal on board.
+					urgent := false
+					if topCard != nil && (topCard.RoleMask.Has(carddb.RoleBoardBreaker) || topCard.Scores[carddb.IdxBoardBreaker] >= 0.6) {
+						threat += 0.65
+						urgent = true
+					}
+					if st != nil && st.Players[me].LP > 0 && oppTotalATK(st, opp, lookup) >= st.Players[me].LP {
+						threat += 0.55
+						urgent = true
+					}
 					isLimitedNegate := cd.RoleMask.Has(carddb.RoleHandTrap) || cd.RoleMask.Has(carddb.RoleOmniNegate) ||
 						cd.Scores[carddb.IdxHandTrap] >= 0.5 || cd.Scores[carddb.IdxOmniNegate] >= 0.5
-					if isLimitedNegate && threat < 0.35 {
+					if isLimitedNegate && !urgent && threat < 0.35 {
 						// Hold limited HandTrap / OmniNegate against low-value or bait effects (below Pass = 2.0).
 						return 0.5 + threat*3.0
 					}
-					return 2.5 + threat*7.5 + cd.Scores[carddb.IdxOmniNegate]*1.5 + cd.Scores[carddb.IdxNegate]*1.0
+					// Disruption economy: spend on-field OPT/narrow negates before single-use hand traps or omni-negates.
+					economyBonus := 0.0
+					if uint32(ch.Loc.Location)&protocol.LocationOnField != 0 {
+						economyBonus += 0.8
+					}
+					if !(cd.RoleMask.Has(carddb.RoleOmniNegate) || cd.Scores[carddb.IdxOmniNegate] >= 0.5) {
+						economyBonus += 0.6
+					}
+					return 2.5 + threat*7.5 + economyBonus + cd.Scores[carddb.IdxNegate]*1.0
 				}
 				if st != nil && st.TurnPlayer == opp && (oppMonsters > 0 || countSZone(st.Players[opp]) > 0) {
 					// On an empty chain, avoid firing Trap disruptions when all opponent monsters are Trap-immune,
@@ -1534,6 +1558,43 @@ func chokePointThreat(card *carddb.CardRecord, st *state.BoardState) float64 {
 		return math.Min(threat, 0.15)
 	}
 	return math.Min(threat, 2.5)
+}
+
+func hasOwnNegateInChain(st *state.BoardState, me uint8, lookup *CardLookup) bool {
+	if st == nil || len(st.CurrentChain) == 0 {
+		return false
+	}
+	for _, link := range st.CurrentChain {
+		if (link.Controller & 0x1) != (me & 0x1) {
+			continue
+		}
+		cd := lookup.Get(link.Code)
+		if cd == nil {
+			continue
+		}
+		if cd.RoleMask.Has(carddb.RoleNegate) || cd.RoleMask.Has(carddb.RoleOmniNegate) || cd.RoleMask.Has(carddb.RoleHandTrap) ||
+			cd.Scores[carddb.IdxNegate] >= 0.5 || cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.Scores[carddb.IdxHandTrap] >= 0.5 {
+			return true
+		}
+	}
+	return false
+}
+
+func oppTotalATK(st *state.BoardState, opp uint8, lookup *CardLookup) int32 {
+	if st == nil {
+		return 0
+	}
+	var total int32
+	for _, m := range st.Players[opp&0x1].MZone {
+		if m == nil || m.Code == 0 || (m.Position&protocol.PosFaceDown) != 0 {
+			continue
+		}
+		atk := effectiveATK(m, lookup)
+		if atk > 0 {
+			total += atk
+		}
+	}
+	return total
 }
 
 func opponentThreatValue(code uint32, con, loc uint8, seq uint32, st *state.BoardState, lookup *CardLookup) float64 {

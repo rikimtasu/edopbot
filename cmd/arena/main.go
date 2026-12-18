@@ -657,7 +657,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("ocgcore.NewEnv: %v", err)
 	}
-	defer env.Close()
 
 	numWorkers := *workers
 	if numWorkers <= 0 {
@@ -670,12 +669,18 @@ func main() {
 		}
 	}
 	var pool *ocgcore.WorkerPool
+	defer func() {
+		if pool != nil && !pool.CloseWithTimeout(5*time.Second) {
+			log.Printf("Warning: ocgcore worker pool timed out during shutdown; skipping env.Close() to avoid use-after-free")
+			return
+		}
+		env.Close()
+	}()
 	if *think > 0 || *thinkA > 0 || *thinkB > 0 {
 		pool, err = ocgcore.NewWorkerPool(env, numWorkers)
 		if err != nil {
 			log.Fatalf("ocgcore.NewWorkerPool: %v", err)
 		}
-		defer pool.CloseWithTimeout(5 * time.Second)
 	}
 
 	var oppProfiles map[string][]uint32

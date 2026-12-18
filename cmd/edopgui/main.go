@@ -86,15 +86,15 @@ func main() {
 
 	banlists, err := deckbuilder.LoadBanlistCatalog(resolvedLFLists)
 	if err != nil {
-		log.Fatalf("LoadBanlistCatalog(%s): %v", resolvedLFLists, err)
+		fatalError("LoadBanlistCatalog(%s): %v", resolvedLFLists, err)
 	}
 	catalog, err := deckbuilder.LoadDeckTypeCatalog(resolvedDeckTypes)
 	if err != nil {
-		log.Fatalf("LoadDeckTypeCatalog(%s): %v", resolvedDeckTypes, err)
+		fatalError("LoadDeckTypeCatalog(%s): %v", resolvedDeckTypes, err)
 	}
 	lookup, err := search.LoadCardLookup(resolvedIndex)
 	if err != nil {
-		log.Fatalf("LoadCardLookup(%s): %v", resolvedIndex, err)
+		fatalError("LoadCardLookup(%s): %v", resolvedIndex, err)
 	}
 	locale := deckbuilder.LoadOfflineLocaleData(
 		resolvedJACDB,
@@ -112,6 +112,16 @@ func main() {
 			pool = p
 			defer pool.Close()
 		}
+	}
+
+	picsDirs := deckoptui.DefaultLocalPicsDirs(resolvedPics, resolvedCDB)
+	artStore, err := deckoptui.NewOfflineArtStore(resolvedArtDB, picsDirs...)
+	if err != nil {
+		log.Printf("Warning: offline art DB unavailable (%v); using indexed pics/ only", err)
+		artStore, _ = deckoptui.NewOfflineArtStore("", picsDirs...)
+	}
+	if artStore != nil {
+		defer artStore.Close()
 	}
 
 	log.Printf("Starting EDOPBot Desktop GUI (MyGo) | %d cards | %d offline JP cards | %d archetypes",
@@ -136,9 +146,10 @@ func main() {
 		Banlists:        banlists,
 		Locale:          locale,
 		Pool:            pool,
+		ArtStore:        artStore,
 		BotRunner:       botRunner,
 	})
 	if err != nil {
-		log.Fatalf("EDOPBot Desktop GUI error: %v", err)
+		fatalError("EDOPBot Desktop GUI error: %v", err)
 	}
 }

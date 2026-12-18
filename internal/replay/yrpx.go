@@ -178,14 +178,16 @@ func decompressLZMA1(props5 []byte, uncompressedSize uint64, compressed []byte) 
 	input = append(input, hdr[:]...)
 	input = append(input, compressed...)
 
+	const maxDecompressedReplayBytes = 64 << 20 // 64 MiB cap against decompression bombs
+
 	// 1. Try system xz binary if available.
 	if xzPath, err := exec.LookPath("xz"); err == nil {
 		cmd := exec.Command(xzPath, "-dc", "--format=lzma")
 		cmd.Stdin = bytes.NewReader(input)
-		var out bytes.Buffer
-		cmd.Stdout = &out
-		if err := cmd.Run(); err == nil && out.Len() > 0 {
-			return out.Bytes(), nil
+		out := &limitedBuffer{max: maxDecompressedReplayBytes}
+		cmd.Stdout = out
+		if err := cmd.Run(); err == nil && out.buf.Len() > 0 {
+			return out.buf.Bytes(), nil
 		}
 	}
 
@@ -195,14 +197,26 @@ func decompressLZMA1(props5 []byte, uncompressedSize uint64, compressed []byte) 
 		if pyPath, err := exec.LookPath(py); err == nil {
 			cmd := exec.Command(pyPath, "-c", pyScript)
 			cmd.Stdin = bytes.NewReader(input)
-			var out bytes.Buffer
-			cmd.Stdout = &out
-			if err := cmd.Run(); err == nil && out.Len() > 0 {
-				return out.Bytes(), nil
+			out := &limitedBuffer{max: maxDecompressedReplayBytes}
+			cmd.Stdout = out
+			if err := cmd.Run(); err == nil && out.buf.Len() > 0 {
+				return out.buf.Bytes(), nil
 			}
 		}
 	}
 	return nil, errors.New("compressed .yrpX requires 'xz' or 'python3'/'python' on PATH for LZMA1 decompression")
+}
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.buf.Len()+len(p) > l.max {
+		return 0, fmt.Errorf("decompressed .yrpX exceeded %d bytes", l.max)
+	}
+	return l.buf.Write(p)
 }
 
 // MineSummary reports the results of mining a replay directory.

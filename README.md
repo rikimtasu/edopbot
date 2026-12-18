@@ -4,6 +4,8 @@
 
 ## Quick Start: Duel the Bot in EDOPro Client
 
+> Prebuilt Windows binaries (`bin/*.exe`) and offline card databases are distributed in GitHub Releases. If you cloned this repository from source, follow **Rebuilding from Source** below first.
+
 1. **Host a LAN room in EDOPro Client**:
    - Launch **EDOPro** -> click **LAN** -> click **Host** (default port `7911`, empty password or choose a password).
 2. **Launch EDOPBot**:
@@ -74,7 +76,7 @@ Supports **TCG**, **OCG**, **Master Duel** (banlist, released card pool, and top
 
 ## Headless Self-Play Arena & EDOPro Replay Miner
 
-Test decks offline at full `ocgcore` speed, export EDOPro-playable `.yrpX` replays, and mine choke points & winning openers into `./data/replay_priors.json` (automatically loaded by ISMCTS in future duels):
+Test decks offline at full `ocgcore` speed, export EDOPro-playable `.yrpX` replays, and mine choke points & winning openers into `./data/replay_priors.json` (automatically loaded by ISMCTS in future duels). Note: mining LZMA-compressed `.yrpX` files requires `xz` or `python3`/`python` on `PATH`.
 
 ```powershell
 # 1v1 headless bot-vs-bot match with .yrpX export + auto replay mining
@@ -91,6 +93,13 @@ Test decks offline at full `ocgcore` speed, export EDOPro-playable `.yrpX` repla
 ```
 
 ## Rebuilding from Source
+
+### Prerequisites
+- **Go** (see `go.mod`) and a **C++17 toolchain** (`g++` + `ar`, plus `sqlite3` dev headers/library; e.g., MSYS2 MinGW-w64 on Windows).
+- **ProjectIgnis assets** (excluded from git via `.gitignore`):
+  - Clone `ProjectIgnis/ygopro-core` (including its `lua/` directory) into `./third_party/ygopro-core`.
+  - Clone `ProjectIgnis/CardScripts` into `./third_party/scripts`.
+  - Place an EDOPro English card database (`cards.cdb`, e.g., from `ProjectIgnis/BabelCDB` or your local EDOPro install) at `./data/cards.cdb`.
 
 ```powershell
 # 1. Build static libocgcore.a (C++17 + C++-compiled Lua 5.4)
@@ -120,6 +129,6 @@ EDOPBot is built on top of and inspired by the work of the open-source Yu-Gi-Oh 
 - **[MyCard / ygopro-database](https://github.com/mycard/ygopro-database)** & **MyCard Arena** — Offline localized Japanese card database (`locales/ja-JP/cards.cdb`), official English/Japanese archetype setcode strings (`strings.conf`), and optional OCG ranked analytics.
 - **[YGOPRODeck](https://ygoprodeck.com)**, **[Yu-Gi-Oh! Meta](https://www.yugiohmeta.com)** & **[Master Duel Meta](https://www.masterduelmeta.com)** — Optional on-demand tournament meta deck-type breakdowns, staple pools, and Master Duel banlist / released card pool data.
 - **[modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite)** — Pure-Go SQLite driver used to read `cards.cdb`, `cards_ja.cdb`, and `card_index.db` offline.
-- **[nordic.nvim](https://github.com/AlexvZyl/nordic.nvim)** by AlexvZyl — MyGo's Nordic palette. **[Google Fonts](https://fonts.google.com/)** — bundled Plus Jakarta Sans, Inter, and JetBrains Mono files served locally.
+- **[nordic.nvim](https://github.com/AlexvZyl/nordic.nvim)** by AlexvZyl — MyGo's Nordic palette. **[Google Fonts](https://fonts.google.com/)** & **Katagami** — bundled Katagami Sans/Mono, Plus Jakarta Sans, Inter, and JetBrains Mono font files served locally under SIL OFL.
 
 *Yu-Gi-Oh! and all card names, images, and related properties are trademarks of Studio Dice / SHUEISHA, TV TOKYO, and KONAMI. This project is an unofficial fan-made tool for educational and offline playtesting purposes.*

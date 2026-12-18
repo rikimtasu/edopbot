@@ -2,7 +2,9 @@ package ocgcore
 
 /*
 #cgo CXXFLAGS: -std=c++17 -O3 -DNDEBUG -fno-rtti -Wall -Wextra -I${SRCDIR}/../../third_party/ygopro-core -I${SRCDIR}/../../third_party/ygopro-core/lua/src
-#cgo LDFLAGS: -L${SRCDIR}/lib -locgcore -Wl,-Bstatic -lsqlite3 -lwinpthread -Wl,-Bdynamic -static-libgcc -static-libstdc++
+#cgo windows LDFLAGS: -L${SRCDIR}/lib -locgcore -Wl,-Bstatic -lsqlite3 -lwinpthread -Wl,-Bdynamic -static-libgcc -static-libstdc++
+#cgo linux LDFLAGS: -L${SRCDIR}/lib -locgcore -lsqlite3 -lpthread -lstdc++ -lm
+#cgo darwin LDFLAGS: -L${SRCDIR}/lib -locgcore -lsqlite3 -lc++ -lm
 #include "shim.h"
 #include <stdlib.h>
 */
@@ -139,7 +141,7 @@ func (e *Env) NewDuel(cfg DuelConfig) (*Duel, error) {
 
 	var deckBuf []C.uint32_t
 	if totalCards > 0 {
-		deckBuf = unsafe.Slice((*C.uint32_t)(unsafe.Pointer(uintptr(raw)+cfgBytes)), totalCards)
+		deckBuf = unsafe.Slice((*C.uint32_t)(unsafe.Add(raw, cfgBytes)), totalCards)
 	}
 	off := 0
 	copyDeck := func(src []uint32) (*C.uint32_t, C.uint32_t) {
@@ -197,7 +199,7 @@ func (e *Env) NewDuelFromState(cfg StateConfig) (*Duel, error) {
 	cCfg.turn_player = C.uint8_t(cfg.TurnPlayer & 0x1)
 
 	if len(cfg.Cards) > 0 {
-		cardsPtr := (*C.ShimPlacedCard)(unsafe.Pointer(uintptr(raw) + cardsOff))
+		cardsPtr := (*C.ShimPlacedCard)(unsafe.Add(raw, cardsOff))
 		cCards := unsafe.Slice(cardsPtr, len(cfg.Cards))
 		for i, pc := range cfg.Cards {
 			cCards[i] = C.ShimPlacedCard{
@@ -294,13 +296,14 @@ func (d *Duel) Replay(responses [][]byte) (StepResult, error) {
 	}
 	defer C.free(raw)
 
-	base := uintptr(raw)
-	ptrTable := unsafe.Slice((**C.uint8_t)(unsafe.Pointer(base)), n)
-	lenTable := unsafe.Slice((*C.uint32_t)(unsafe.Pointer(base+ptrTableSize)), n)
-	dataStart := base + ptrTableSize + lenTableSize
+	ptrBase := (**C.uint8_t)(raw)
+	lenBase := (*C.uint32_t)(unsafe.Add(raw, ptrTableSize))
+	ptrTable := unsafe.Slice(ptrBase, n)
+	lenTable := unsafe.Slice(lenBase, n)
+	dataStart := unsafe.Add(raw, ptrTableSize+lenTableSize)
 	var dataBuf []byte
 	if totalBytes > 0 {
-		dataBuf = unsafe.Slice((*byte)(unsafe.Pointer(dataStart)), totalBytes)
+		dataBuf = unsafe.Slice((*byte)(dataStart), totalBytes)
 	}
 
 	off := 0
@@ -311,14 +314,14 @@ func (d *Duel) Replay(responses [][]byte) (StepResult, error) {
 			continue
 		}
 		copy(dataBuf[off:off+len(r)], r)
-		ptrTable[i] = (*C.uint8_t)(unsafe.Pointer(dataStart + uintptr(off)))
+		ptrTable[i] = (*C.uint8_t)(unsafe.Add(dataStart, off))
 		off += len(r)
 	}
 
 	C.shim_duel_replay(
 		d.ptr,
-		(**C.uint8_t)(unsafe.Pointer(base)),
-		(*C.uint32_t)(unsafe.Pointer(base+ptrTableSize)),
+		ptrBase,
+		lenBase,
 		C.uint32_t(n),
 		&cRes,
 	)

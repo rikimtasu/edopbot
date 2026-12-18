@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -102,6 +101,24 @@ func NewHandler(cfg Config) http.Handler {
 		}
 		return jobCtx, done, true
 	}
+	cancelHeavyJob := func() bool {
+		heavyJobMu.Lock()
+		cancel := activeCancel
+		heavyJobMu.Unlock()
+		if cancel == nil {
+			return false
+		}
+		cancel()
+		return true
+	}
+
+	workDir, _ := os.Getwd()
+	var deckAllowedRoots []string
+	if workDir != "" {
+		deckAllowedRoots = append(deckAllowedRoots, workDir)
+	}
+	artAllowedRoots := append([]string(nil), deckAllowedRoots...)
+	artAllowedRoots = append(artAllowedRoots, DefaultLocalPicsDirs(cfg.PicsDir, cfg.CDBPath)...)
 
 	catalog := cfg.Catalog
 	banlists := cfg.Banlists
@@ -454,6 +471,14 @@ func NewHandler(cfg Config) http.Handler {
 		if dir == "" {
 			dir = "./pics"
 		}
+		if !cfg.NativeDesktop {
+			var verr error
+			dir, verr = confinePathToRoots(dir, artAllowedRoots)
+			if verr != nil {
+				writeJSONErr(w, http.StatusForbidden, verr)
+				return
+			}
+		}
 		imported, skipped, err := artStore.ImportDir(dir)
 		if err != nil {
 			writeJSONErr(w, http.StatusBadRequest, err)
@@ -677,6 +702,14 @@ func NewHandler(cfg Config) http.Handler {
 		if strings.TrimSpace(req.OutDir) == "" {
 			req.OutDir = "./decks/batch"
 		}
+		if !cfg.NativeDesktop {
+			var verr error
+			req.OutDir, verr = confinePathToRoots(req.OutDir, deckAllowedRoots)
+			if verr != nil {
+				writeJSONErr(w, http.StatusForbidden, verr)
+				return
+			}
+		}
 		req.Generations = clampAPIGenerations(req.Generations)
 		if req.SimHands > 64 {
 			req.SimHands = 64
@@ -726,6 +759,14 @@ func NewHandler(cfg Config) http.Handler {
 		if p == "" || !strings.HasSuffix(strings.ToLower(p), ".ydk") {
 			writeJSONErr(w, http.StatusBadRequest, fmt.Errorf("expected a .ydk file path"))
 			return
+		}
+		if !cfg.NativeDesktop {
+			var verr error
+			p, verr = confinePathToRoots(p, deckAllowedRoots)
+			if verr != nil {
+				writeJSONErr(w, http.StatusForbidden, verr)
+				return
+			}
 		}
 		d, err := deckbuilder.LoadYDK(p)
 		if err != nil {
@@ -792,6 +833,14 @@ func NewHandler(cfg Config) http.Handler {
 		}
 		if strings.TrimSpace(req.OutDir) == "" {
 			req.OutDir = "./decks/brewed"
+		}
+		if !cfg.NativeDesktop {
+			var verr error
+			req.OutDir, verr = confinePathToRoots(req.OutDir, deckAllowedRoots)
+			if verr != nil {
+				writeJSONErr(w, http.StatusForbidden, verr)
+				return
+			}
 		}
 		req.Generations = clampAPIGenerations(req.Generations)
 		if req.SimHands < 0 {
@@ -1611,13 +1660,21 @@ func NewHandler(cfg Config) http.Handler {
 		})
 	})
 
+	mux.HandleFunc("/api/cancel", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		writeJSON(w, map[string]any{"canceled": cancelHeavyJob()})
+	})
+
 	if cfg.NativeDesktop {
 		return mux
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
 			u, err := url.Parse(origin)
-			if err != nil || !isLoopbackOrSameHost(u.Host, r.Host) {
+			if err != nil || !isSameOriginHost(u.Host, r.Host) {
 				writeJSONErr(w, http.StatusForbidden, fmt.Errorf("cross-origin request blocked"))
 				return
 			}
@@ -1632,19 +1689,35 @@ func NewHandler(cfg Config) http.Handler {
 	})
 }
 
-func isLoopbackOrSameHost(originHost, reqHost string) bool {
-	if originHost == "" {
+func isSameOriginHost(originHost, reqHost string) bool {
+	if originHost == "" || reqHost == "" {
 		return false
 	}
-	if strings.EqualFold(originHost, reqHost) {
-		return true
+	return strings.EqualFold(originHost, reqHost)
+}
+
+func confinePathToRoots(raw string, allowedRoots []string) (string, error) {
+	absTarget, err := filepath.Abs(filepath.Clean(raw))
+	if err != nil {
+		return "", fmt.Errorf("invalid path: %w", err)
 	}
-	h := originHost
-	if hostOnly, _, err := net.SplitHostPort(originHost); err == nil {
-		h = hostOnly
+	for _, root := range allowedRoots {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		absRoot, err := filepath.Abs(filepath.Clean(root))
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(absRoot, absTarget)
+		if err != nil {
+			continue
+		}
+		if rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." && !filepath.IsAbs(rel)) {
+			return absTarget, nil
+		}
 	}
-	h = strings.ToLower(strings.Trim(h, "[]"))
-	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+	return "", fmt.Errorf("path %q is outside allowed workspace directories in browser mode", raw)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

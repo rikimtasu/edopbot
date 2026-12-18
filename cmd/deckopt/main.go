@@ -163,6 +163,19 @@ func main() {
 		}
 	}
 
+	var artStore *deckoptui.OfflineArtStore
+	if *guiMode || *serveAddr != "" {
+		picsDirs := deckoptui.DefaultLocalPicsDirs(*picsDir, *cdbPath)
+		artStore, err = deckoptui.NewOfflineArtStore(*artDBPath, picsDirs...)
+		if err != nil {
+			log.Printf("Warning: offline art DB unavailable (%v); using indexed pics/ only", err)
+			artStore, _ = deckoptui.NewOfflineArtStore("", picsDirs...)
+		}
+		if artStore != nil {
+			defer artStore.Close()
+		}
+	}
+
 	uiCfg := deckoptui.Config{
 		DefaultDeckPath: *deckPath,
 		DefaultFormat:   *format,
@@ -179,6 +192,7 @@ func main() {
 		Banlists:        banlists,
 		Locale:          locale,
 		Pool:            pool,
+		ArtStore:        artStore,
 	}
 
 	if *guiMode {
@@ -191,8 +205,14 @@ func main() {
 
 	if *serveAddr != "" {
 		handler := deckoptui.NewHandler(uiCfg)
+		srv := &http.Server{
+			Addr:              *serveAddr,
+			Handler:           handler,
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       60 * time.Second,
+		}
 		log.Printf("Serving 100%% Offline Deck Builder & Optimizer UI at http://%s (offline JP cards: %d)", *serveAddr, locale.JACount())
-		if err := http.ListenAndServe(*serveAddr, handler); err != nil {
+		if err := srv.ListenAndServe(); err != nil {
 			log.Fatalf("http server: %v", err)
 		}
 		return

@@ -784,6 +784,8 @@ func loadCardVerificationMaps(cdbPath string, lookup *search.CardLookup) (map[ui
 	return byID, byName, rows.Err()
 }
 
+const maxFetchURLBytes = 128 << 20 // 128 MiB cap for external HTTP responses
+
 func fetchURL(ctx context.Context, client *http.Client, rawURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -798,7 +800,14 @@ func fetchURL(ctx context.Context, client *http.Client, rawURL string) ([]byte, 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d for %s", resp.StatusCode, rawURL)
 	}
-	return io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchURLBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxFetchURLBytes {
+		return nil, fmt.Errorf("response from %s exceeded %d bytes", rawURL, maxFetchURLBytes)
+	}
+	return data, nil
 }
 
 func writeFileAtomic(dst string, data []byte) error {

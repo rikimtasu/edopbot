@@ -227,8 +227,8 @@ func (bs *BoardState) RecordPromptAction(prompt protocol.Prompt, resp []byte) {
 	}
 }
 
-// StateHash computes a lightweight, allocation-free 64-bit FNV-1a hash of the board and tactical
-// information state, including turn-scoped summon count and known hand codes, for cycle detection.
+// StateHash computes an allocation-free 64-bit hash of the board and tactical information state
+// for cycle detection and search-state matching.
 func (bs *BoardState) StateHash() uint64 {
 	if bs == nil {
 		return 0
@@ -238,30 +238,102 @@ func (bs *BoardState) StateHash() uint64 {
 		fnvPrime64  uint64 = 1099511628211
 	)
 	mixU32 := func(h uint64, v uint32) uint64 {
-		h ^= uint64(v & 0xff)
-		h *= fnvPrime64
-		h ^= uint64((v >> 8) & 0xff)
-		h *= fnvPrime64
-		h ^= uint64((v >> 16) & 0xff)
-		h *= fnvPrime64
-		h ^= uint64((v >> 24) & 0xff)
-		h *= fnvPrime64
-		return h
+		return (h ^ uint64(v)) * fnvPrime64
 	}
 	mixU8 := func(h uint64, v uint8) uint64 {
-		h ^= uint64(v)
-		h *= fnvPrime64
+		return (h ^ uint64(v)) * fnvPrime64
+	}
+	mixU64 := func(h uint64, v uint64) uint64 {
+		return (h ^ v) * fnvPrime64
+	}
+	mixCard := func(h uint64, c CardInstance) uint64 {
+		h = mixU64(h, uint64(c.Code)|uint64(c.Alias)<<32)
+		h = mixU64(h, uint64(c.Type)|uint64(c.Level)<<32)
+		h = mixU64(h, uint64(c.Rank)|uint64(c.Link)<<32)
+		h = mixU32(h, c.Attribute)
+		h = mixU64(h, c.Race)
+		h = mixU64(h, uint64(uint32(c.Attack))|uint64(uint32(c.Defense))<<32)
+		h = mixU64(h, uint64(uint32(c.BaseAttack))|uint64(uint32(c.BaseDefense))<<32)
+		h = mixU64(h, uint64(c.Position)|uint64(uint32(c.OverlayCount))<<32)
+		h = mixU64(h, uint64(len(c.Overlays))|uint64(boolByte(c.Public))<<32)
+		for _, code := range c.Overlays {
+			h = mixU32(h, code)
+		}
 		return h
+	}
+	mixCards := func(h uint64, cards []CardInstance) uint64 {
+		h = mixU32(h, uint32(len(cards)))
+		for _, c := range cards {
+			h = mixCard(h, c)
+		}
+		return h
+	}
+	mapEntryHash := func(key uint32, value uint32) uint64 {
+		z := uint64(key) ^ (uint64(value) + 0x9e3779b97f4a7c15)
+		z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+		z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+		return z ^ (z >> 31)
 	}
 
 	h := fnvOffset64
+	h = mixU8(h, bs.SelfPlayer)
 	h = mixU32(h, uint32(bs.Turn))
 	h = mixU8(h, bs.TurnPlayer)
 	h = mixU32(h, uint32(bs.Phase))
+	h = mixU32(h, uint32(bs.ActiveAttackerSeq))
 	h = mixU8(h, boolByte(bs.OppNormalSummoned))
 	h = mixU32(h, uint32(bs.OppExtraSummons))
 	h = mixU32(h, uint32(bs.SelfBoardBreakersUsed))
+	h = mixU32(h, uint32(bs.OpponentInterruptionCount))
+	h = mixU32(h, uint32(bs.SelfActionsThisTurn))
 	h = mixU32(h, uint32(bs.SelfSummonsThisTurn))
+	h = mixU8(h, bs.LastHintType)
+	h = mixU32(h, bs.LastHintCardCode)
+	for _, hint := range bs.LastSelectHint {
+		h = mixU64(h, hint)
+	}
+	h = mixU8(h, uint8(bs.Winner))
+	h = mixU8(h, bs.WinReason)
+
+	var attackedXOR, attackedSum uint64
+	attackedCount := uint32(0)
+	for key, attacked := range bs.AttackedThisTurn {
+		if !attacked {
+			continue
+		}
+		entry := mapEntryHash(key, 1)
+		attackedXOR ^= entry
+		attackedSum += entry
+		attackedCount++
+	}
+	h = mixU32(h, attackedCount)
+	h = mixU64(h, attackedXOR)
+	h = mixU64(h, attackedSum)
+
+	var activatedXOR, activatedSum uint64
+	activatedCount := uint32(0)
+	for code, count := range bs.ActivatedThisTurn {
+		if count == 0 {
+			continue
+		}
+		entry := mapEntryHash(code, uint32(count))
+		activatedXOR ^= entry
+		activatedSum += entry
+		activatedCount++
+	}
+	h = mixU32(h, activatedCount)
+	h = mixU64(h, activatedXOR)
+	h = mixU64(h, activatedSum)
+
+	h = mixU32(h, uint32(len(bs.CurrentChain)))
+	for _, link := range bs.CurrentChain {
+		h = mixU32(h, link.Code)
+		h = mixU8(h, link.Controller)
+		h = mixU8(h, link.Location)
+		h = mixU32(h, link.Sequence)
+		h = mixU64(h, link.Desc)
+	}
+
 	for p := 0; p < 2; p++ {
 		h = mixU32(h, uint32(len(bs.OppKnownHand[p])))
 		for _, code := range bs.OppKnownHand[p] {
@@ -276,7 +348,7 @@ func (bs *BoardState) StateHash() uint64 {
 
 		h = mixU32(h, uint32(len(ps.Hand)))
 		for _, c := range ps.Hand {
-			h = mixU32(h, c.Code)
+			h = mixCard(h, c)
 		}
 
 		for _, c := range ps.MZone {
@@ -285,8 +357,7 @@ func (bs *BoardState) StateHash() uint64 {
 				continue
 			}
 			h = mixU8(h, 1)
-			h = mixU32(h, c.Code)
-			h = mixU32(h, c.Position)
+			h = mixCard(h, *c)
 		}
 
 		for _, c := range ps.SZone {
@@ -295,21 +366,18 @@ func (bs *BoardState) StateHash() uint64 {
 				continue
 			}
 			h = mixU8(h, 1)
-			h = mixU32(h, c.Code)
-			h = mixU32(h, c.Position)
+			h = mixCard(h, *c)
 		}
 
-		h = mixU32(h, uint32(len(ps.Grave)))
-		for _, c := range ps.Grave {
-			h = mixU32(h, c.Code)
-		}
-
-		h = mixU32(h, uint32(len(ps.Removed)))
-		for _, c := range ps.Removed {
-			h = mixU32(h, c.Code)
-		}
+		h = mixCards(h, ps.Grave)
+		h = mixCards(h, ps.Removed)
+		h = mixCards(h, ps.Extra)
 	}
-	return h
+	h ^= h >> 30
+	h *= 0xbf58476d1ce4e5b9
+	h ^= h >> 27
+	h *= 0x94d049bb133111eb
+	return h ^ (h >> 31)
 }
 
 // ApplyBatch decodes a concatenated OCG_DuelGetMessage buffer and applies all frames.

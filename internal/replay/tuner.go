@@ -81,6 +81,8 @@ func ExtractEvalSamplesFromPackets(packets []Packet, lookup *search.CardLookup, 
 	var chosen []snapshot
 	if len(snaps) <= maxSnaps {
 		chosen = snaps
+	} else if maxSnaps == 1 {
+		chosen = []snapshot{snaps[len(snaps)/2]}
 	} else {
 		chosen = make([]snapshot, 0, maxSnaps)
 		for i := 0; i < maxSnaps; i++ {
@@ -144,13 +146,19 @@ func ExtractEvalSamplesFromDir(dir string, lookup *search.CardLookup, maxPerGame
 	if !info.IsDir() {
 		walkFile(dir)
 	} else {
-		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, werr error) error {
-			if werr != nil || d.IsDir() {
+		walkErr := filepath.WalkDir(dir, func(path string, d fs.DirEntry, werr error) error {
+			if werr != nil {
+				return werr
+			}
+			if d.IsDir() {
 				return nil
 			}
 			walkFile(path)
 			return nil
 		})
+		if walkErr != nil {
+			return nil, sum, fmt.Errorf("walk %s: %w", dir, walkErr)
+		}
 	}
 	sum.Samples = len(samples)
 	return samples, sum, nil

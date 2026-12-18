@@ -85,20 +85,26 @@ func BuildSynergyEdges(cards []CardRecord) []SynergyEdge {
 }
 
 // WriteIndexDB writes cards, card_effects, listed_names, listed_series, and synergy_edges to outPath.
-func WriteIndexDB(outPath string, cards []CardRecord, edges []SynergyEdge) error {
+func WriteIndexDB(outPath string, cards []CardRecord, edges []SynergyEdge) (retErr error) {
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		return fmt.Errorf("carddb: mkdir %s: %w", filepath.Dir(outPath), err)
 	}
 	// Remove previous DB + WAL/SHM to ensure a clean rebuild.
-	_ = os.Remove(outPath)
-	_ = os.Remove(outPath + "-wal")
-	_ = os.Remove(outPath + "-shm")
+	for _, stalePath := range []string{outPath, outPath + "-wal", outPath + "-shm"} {
+		if err := os.Remove(stalePath); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("carddb: remove previous database artifact %s: %w", stalePath, err)
+		}
+	}
 
 	db, err := sql.Open("sqlite", outPath)
 	if err != nil {
 		return fmt.Errorf("carddb: open output db: %w", err)
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil && retErr == nil {
+			retErr = fmt.Errorf("carddb: close output db: %w", err)
+		}
+	}()
 
 	const schema = `
 PRAGMA journal_mode = WAL;
@@ -229,12 +235,15 @@ INSERT INTO card_effects (
 
 	for i := range cards {
 		c := &cards[i]
-		procsJSON, _ := json.Marshal(c.Analysis.SummonProcs)
+		procsJSON, err := json.Marshal(c.Analysis.SummonProcs)
+		if err != nil {
+			return fmt.Errorf("marshal summon procedures for card %d: %w", c.ID, err)
+		}
 		viaAlias := 0
 		if c.Analysis.ViaAlias {
 			viaAlias = 1
 		}
-		_, err := stmtCard.Exec(
+		_, err = stmtCard.Exec(
 			c.ID, c.OT, c.Alias,
 			c.Setcodes[0], c.Setcodes[1], c.Setcodes[2], c.Setcodes[3],
 			c.Type, c.ATK, c.DEF, c.Level, c.LScale, c.RScale, c.LinkMarker,
@@ -286,7 +295,9 @@ INSERT INTO card_effects (
 	}
 	// Checkpoint and switch to DELETE journal mode so card_index.db is a single self-contained
 	// read-only file that unlimited concurrent readers on Windows can open without WAL lock contention.
-	_, _ = db.Exec(`PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;`)
+	if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;`); err != nil {
+		return fmt.Errorf("carddb: finalize output database: %w", err)
+	}
 	return nil
 }
 
@@ -309,6 +320,80 @@ func (idx *IndexDB) Close() error {
 		return nil
 	}
 	return idx.db.Close()
+}
+
+func visitRows(db *sql.DB, query string, visit func(*sql.Rows) error, args ...any) (err error) {
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := rows.Close(); err == nil && closeErr != nil {
+			err = closeErr
+		}
+	}()
+	for rows.Next() {
+		if err := visit(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+func loadCardDetails(db *sql.DB, cards map[uint32]*CardRecord, cardID *uint32) error {
+	where := ""
+	var args []any
+	if cardID != nil {
+		where = " WHERE card_id = ?"
+		args = []any{*cardID}
+	}
+
+	if err := visitRows(db, `SELECT card_id, var_name, cloned_from, type_expr, code_expr, category_expr,
+       property_expr, range_expr, target_range, count_limit, locks_extra_deck
+FROM card_effects`+where+` ORDER BY card_id, eff_index;`, func(rows *sql.Rows) error {
+		var cid uint32
+		var ef ParsedEffect
+		var locks int
+		if err := rows.Scan(&cid, &ef.VarName, &ef.ClonedFrom, &ef.TypeExpr, &ef.CodeExpr, &ef.CategoryExpr,
+			&ef.PropertyExpr, &ef.RangeExpr, &ef.TargetRange, &ef.CountLimit, &locks); err != nil {
+			return err
+		}
+		if c := cards[cid]; c != nil {
+			ef.LocksExtraDeck = locks != 0
+			c.Analysis.Effects = append(c.Analysis.Effects, ef)
+		}
+		return nil
+	}, args...); err != nil {
+		return fmt.Errorf("carddb: load card effects: %w", err)
+	}
+
+	if err := visitRows(db, `SELECT card_id, listed_id FROM card_listed_names`+where+` ORDER BY card_id, listed_id;`, func(rows *sql.Rows) error {
+		var cid, lid uint32
+		if err := rows.Scan(&cid, &lid); err != nil {
+			return err
+		}
+		if c := cards[cid]; c != nil {
+			c.Analysis.ListedNames = append(c.Analysis.ListedNames, lid)
+		}
+		return nil
+	}, args...); err != nil {
+		return fmt.Errorf("carddb: load listed names: %w", err)
+	}
+
+	if err := visitRows(db, `SELECT card_id, setcode FROM card_listed_series`+where+` ORDER BY card_id, setcode;`, func(rows *sql.Rows) error {
+		var cid uint32
+		var sc uint16
+		if err := rows.Scan(&cid, &sc); err != nil {
+			return err
+		}
+		if c := cards[cid]; c != nil {
+			c.Analysis.ListedSeries = append(c.Analysis.ListedSeries, sc)
+		}
+		return nil
+	}, args...); err != nil {
+		return fmt.Errorf("carddb: load listed series: %w", err)
+	}
+	return nil
 }
 
 func (idx *IndexDB) GetCard(id uint32) (*CardRecord, error) {
@@ -346,40 +431,12 @@ FROM cards WHERE id = ?;`, id)
 	c.Analysis.ViaAlias = viaAlias != 0
 	c.Analysis.HasScript = c.Analysis.ScriptPath != ""
 	if procsJSON != "" && procsJSON != "null" {
-		_ = json.Unmarshal([]byte(procsJSON), &c.Analysis.SummonProcs)
-	}
-	if effRows, eerr := idx.db.Query(`
-SELECT var_name, cloned_from, type_expr, code_expr, category_expr,
-       property_expr, range_expr, target_range, count_limit, locks_extra_deck
-FROM card_effects WHERE card_id = ? ORDER BY eff_index;`, id); eerr == nil {
-		for effRows.Next() {
-			var ef ParsedEffect
-			var locks int
-			if err := effRows.Scan(&ef.VarName, &ef.ClonedFrom, &ef.TypeExpr, &ef.CodeExpr, &ef.CategoryExpr,
-				&ef.PropertyExpr, &ef.RangeExpr, &ef.TargetRange, &ef.CountLimit, &locks); err == nil {
-				ef.LocksExtraDeck = locks != 0
-				c.Analysis.Effects = append(c.Analysis.Effects, ef)
-			}
+		if err := json.Unmarshal([]byte(procsJSON), &c.Analysis.SummonProcs); err != nil {
+			return nil, fmt.Errorf("carddb: decode summon procedures for card %d: %w", id, err)
 		}
-		_ = effRows.Close()
 	}
-	if nameRows, nerr := idx.db.Query(`SELECT listed_id FROM card_listed_names WHERE card_id = ?;`, id); nerr == nil {
-		for nameRows.Next() {
-			var lid uint32
-			if err := nameRows.Scan(&lid); err == nil {
-				c.Analysis.ListedNames = append(c.Analysis.ListedNames, lid)
-			}
-		}
-		_ = nameRows.Close()
-	}
-	if serRows, serr := idx.db.Query(`SELECT setcode FROM card_listed_series WHERE card_id = ?;`, id); serr == nil {
-		for serRows.Next() {
-			var sc uint16
-			if err := serRows.Scan(&sc); err == nil {
-				c.Analysis.ListedSeries = append(c.Analysis.ListedSeries, sc)
-			}
-		}
-		_ = serRows.Close()
+	if err := loadCardDetails(idx.db, map[uint32]*CardRecord{id: &c}, &id); err != nil {
+		return nil, err
 	}
 	return &c, nil
 }
@@ -443,54 +500,20 @@ FROM cards;`)
 		c.Analysis.ViaAlias = viaAlias != 0
 		c.Analysis.HasScript = c.Analysis.ScriptPath != ""
 		if procsJSON != "" && procsJSON != "null" {
-			_ = json.Unmarshal([]byte(procsJSON), &c.Analysis.SummonProcs)
+			if err := json.Unmarshal([]byte(procsJSON), &c.Analysis.SummonProcs); err != nil {
+				return nil, fmt.Errorf("carddb: decode summon procedures for card %d: %w", c.ID, err)
+			}
 		}
 		out[c.ID] = c
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-
-	if effRows, eerr := idx.db.Query(`
-SELECT card_id, var_name, cloned_from, type_expr, code_expr, category_expr,
-       property_expr, range_expr, target_range, count_limit, locks_extra_deck
-FROM card_effects ORDER BY card_id, eff_index;`); eerr == nil {
-		for effRows.Next() {
-			var cid uint32
-			var ef ParsedEffect
-			var locks int
-			if err := effRows.Scan(&cid, &ef.VarName, &ef.ClonedFrom, &ef.TypeExpr, &ef.CodeExpr, &ef.CategoryExpr,
-				&ef.PropertyExpr, &ef.RangeExpr, &ef.TargetRange, &ef.CountLimit, &locks); err == nil {
-				if c := out[cid]; c != nil {
-					ef.LocksExtraDeck = locks != 0
-					c.Analysis.Effects = append(c.Analysis.Effects, ef)
-				}
-			}
-		}
-		_ = effRows.Close()
+	if err := rows.Close(); err != nil {
+		return nil, err
 	}
-	if nameRows, nerr := idx.db.Query(`SELECT card_id, listed_id FROM card_listed_names;`); nerr == nil {
-		for nameRows.Next() {
-			var cid, lid uint32
-			if err := nameRows.Scan(&cid, &lid); err == nil {
-				if c := out[cid]; c != nil {
-					c.Analysis.ListedNames = append(c.Analysis.ListedNames, lid)
-				}
-			}
-		}
-		_ = nameRows.Close()
-	}
-	if serRows, serr := idx.db.Query(`SELECT card_id, setcode FROM card_listed_series;`); serr == nil {
-		for serRows.Next() {
-			var cid uint32
-			var sc uint16
-			if err := serRows.Scan(&cid, &sc); err == nil {
-				if c := out[cid]; c != nil {
-					c.Analysis.ListedSeries = append(c.Analysis.ListedSeries, sc)
-				}
-			}
-		}
-		_ = serRows.Close()
+	if err := loadCardDetails(idx.db, out, nil); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

@@ -3,6 +3,7 @@ package deckbuilder
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,18 +20,18 @@ import (
 
 // BrewConfig controls off-meta hybrid discovery and "build around one card" deck brewing.
 type BrewConfig struct {
-	SeedCard        string  `json:"seed_card,omitempty"`    // optional card name or ID to build around
-	Count           int     `json:"count"`                  // number of brewed decks to return (default 5)
-	Format          string  `json:"format"`                 // tcg, ocg, md, none
-	OutDir          string  `json:"out_dir,omitempty"`      // optional folder to write .ydk files + brew_manifest.json
-	TargetMainSize  int     `json:"target_main_size"`       // default 40
-	TargetSideSize  int     `json:"target_side_size"`       // default 15 (0 for MD)
-	ExcludeMeta     bool    `json:"exclude_meta"`           // exclude popular deck_types.json meta names in hybrid mode
-	Optimize        bool    `json:"optimize"`               // run GA ratio polish on brewed shells
-	Generations     int     `json:"generations"`            // GA generations (default 25)
-	SimHands        int     `json:"sim_hands"`              // Turn-1 ocgcore sim hands for dead-card surgery (0 to skip)
-	OppHandTrapRate float64 `json:"opp_ht_rate,omitempty"`  // opponent hand-trap rate during Turn-1 sim
-	Seed            uint64  `json:"seed"`                   // deterministic RNG seed
+	SeedCard        string  `json:"seed_card,omitempty"`   // optional card name or ID to build around
+	Count           int     `json:"count"`                 // number of brewed decks to return (default 5)
+	Format          string  `json:"format"`                // tcg, ocg, md, none
+	OutDir          string  `json:"out_dir,omitempty"`     // optional folder to write .ydk files + brew_manifest.json
+	TargetMainSize  int     `json:"target_main_size"`      // default 40
+	TargetSideSize  int     `json:"target_side_size"`      // default 15 (0 for MD)
+	ExcludeMeta     bool    `json:"exclude_meta"`          // exclude popular deck_types.json meta names in hybrid mode
+	Optimize        bool    `json:"optimize"`              // run GA ratio polish on brewed shells
+	Generations     int     `json:"generations"`           // GA generations (default 25)
+	SimHands        int     `json:"sim_hands"`             // Turn-1 ocgcore sim hands for dead-card surgery (0 to skip)
+	OppHandTrapRate float64 `json:"opp_ht_rate,omitempty"` // opponent hand-trap rate during Turn-1 sim
+	Seed            uint64  `json:"seed"`                  // deterministic RNG seed
 }
 
 // BrewedDeck captures one discovered off-meta or seed-card deck and its evaluation metrics.
@@ -38,6 +39,7 @@ type BrewedDeck struct {
 	Name          string   `json:"name"`
 	Mode          string   `json:"mode"`
 	OutPath       string   `json:"out_path,omitempty"`
+	Error         string   `json:"error,omitempty"`
 	Packages      []string `json:"packages,omitempty"`
 	BridgeReasons []string `json:"bridge_reasons,omitempty"`
 	SurgerySwaps  []string `json:"surgery_swaps,omitempty"`
@@ -204,11 +206,11 @@ func BrewDecks(
 
 		if cfg.Optimize {
 			optRes, oerr := OptimizeRatios(ctx, d, nil, lookup, OptConfig{
-				TargetMainSize: cfg.TargetMainSize,
-				Generations:    cfg.Generations,
-				Seed:           cfg.Seed + uint64(i+1)*997,
-				Banlist:        bl,
-				AllowSynergySwaps:   true,
+				TargetMainSize:    cfg.TargetMainSize,
+				Generations:       cfg.Generations,
+				Seed:              cfg.Seed + uint64(i+1)*997,
+				Banlist:           bl,
+				AllowSynergySwaps: true,
 			})
 			if oerr == nil && optRes.AfterDeck != nil {
 				d = optRes.AfterDeck
@@ -241,6 +243,7 @@ func BrewDecks(
 
 	// Stage 3: Save .ydk files + brew_manifest.json if OutDir is set.
 	outDir := strings.TrimSpace(cfg.OutDir)
+	var outputErr error
 	if outDir != "" {
 		if err := os.MkdirAll(outDir, 0o755); err != nil {
 			return BrewResult{}, fmt.Errorf("mkdir %s: %w", outDir, err)
@@ -256,6 +259,9 @@ func BrewDecks(
 			candidates[i].Deck.Name = candidates[i].Name
 			if err := SaveYDK(p, candidates[i].Deck); err == nil {
 				candidates[i].OutPath = p
+			} else {
+				candidates[i].Error = err.Error()
+				outputErr = errors.Join(outputErr, fmt.Errorf("save brewed deck %q: %w", p, err))
 			}
 		}
 	}
@@ -269,9 +275,15 @@ func BrewDecks(
 		Decks:    candidates,
 	}
 	if outDir != "" {
-		if raw, err := json.MarshalIndent(res, "", "  "); err == nil {
-			_ = os.WriteFile(filepath.Join(outDir, "brew_manifest.json"), raw, 0o644)
+		raw, err := json.MarshalIndent(res, "", "  ")
+		if err != nil {
+			outputErr = errors.Join(outputErr, fmt.Errorf("marshal brew manifest: %w", err))
+		} else if err := writeFileAtomic(filepath.Join(outDir, "brew_manifest.json"), raw); err != nil {
+			outputErr = errors.Join(outputErr, fmt.Errorf("write brew manifest: %w", err))
 		}
+	}
+	if outputErr != nil {
+		return res, outputErr
 	}
 	return res, nil
 }
@@ -585,10 +597,10 @@ func fillBrewExtra(d *Deck, lookup *search.CardLookup, bl *Banlist, maxExtra int
 	}
 
 	type extraCand struct {
-		cd       *carddb.CardRecord
-		score    float64
-		native   bool
-		maxCopy  int
+		cd      *carddb.CardRecord
+		score   float64
+		native  bool
+		maxCopy int
 	}
 	var nativePool, genericPool []extraCand
 	for _, cd := range lookup.Cards {

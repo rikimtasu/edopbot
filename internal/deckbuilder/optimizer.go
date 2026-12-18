@@ -2,6 +2,7 @@ package deckbuilder
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"math/rand"
 	"sort"
@@ -104,6 +105,15 @@ func EvaluateDeckFitness(rep DeckReport) float64 {
 // OptimizeRatios runs a seeded Genetic Algorithm + steepest-ascent local hill-climbing pass over the
 // unique card pool in base.Main, adjusting copy counts in [0..3] to maximize consistency and synergy.
 func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, lookup *search.CardLookup, cfg OptConfig) (OptResult, error) {
+	if base == nil {
+		return OptResult{}, fmt.Errorf("optimizer: base deck is required")
+	}
+	if lookup == nil {
+		return OptResult{}, fmt.Errorf("optimizer: card lookup is required")
+	}
+	if len(base.Main) == 0 {
+		return OptResult{}, fmt.Errorf("optimizer: base deck Main Deck is empty")
+	}
 	if cfg.TargetMainSize < 40 || cfg.TargetMainSize > 60 {
 		cfg.TargetMainSize = 40
 	}
@@ -249,6 +259,9 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 
 	// Cap TargetMainSize if legal pool cannot fill it
 	maxPossible := calcMaxPossible()
+	if numUnique == 0 || maxPossible == 0 {
+		return OptResult{}, fmt.Errorf("optimizer: no legal Main Deck cards available")
+	}
 	targetSize := cfg.TargetMainSize
 	if targetSize > maxPossible {
 		targetSize = maxPossible

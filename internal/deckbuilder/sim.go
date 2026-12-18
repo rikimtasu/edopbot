@@ -178,7 +178,9 @@ func SimulateTurn1(ctx context.Context, d *Deck, pool *ocgcore.WorkerPool, looku
 		if err != nil {
 			return err
 		}
-		_ = bs.ApplyBatch(res.Messages)
+		if err := bs.ApplyBatch(res.Messages); err != nil {
+			return err
+		}
 
 		for step := 0; step < cfg.MaxDecisions; step++ {
 			if jCtx.Err() != nil {
@@ -277,10 +279,14 @@ func SimulateTurn1(ctx context.Context, d *Deck, pool *ocgcore.WorkerPool, looku
 			if err != nil {
 				break
 			}
-			_ = bs.ApplyBatch(res.Messages)
+			if err := bs.ApplyBatch(res.Messages); err != nil {
+				return err
+			}
 		}
 
-		_ = bs.SyncFromDuel(duel)
+		if err := bs.SyncFromDuel(duel); err != nil {
+			return err
+		}
 		p0 := &bs.Players[0]
 		for _, m := range p0.MZone {
 			if m == nil {
@@ -646,8 +652,12 @@ func SimulateSingleHandTrace(
 		if serr != nil {
 			return serr
 		}
-		_ = bs.ApplyBatch(res.Messages)
-		_ = bs.SyncFromDuel(duel)
+		if err := bs.ApplyBatch(res.Messages); err != nil {
+			return err
+		}
+		if err := bs.SyncFromDuel(duel); err != nil {
+			return err
+		}
 
 		seenIdle := make(map[string]int)
 		actionsTaken := 0
@@ -717,9 +727,13 @@ func SimulateSingleHandTrace(
 			if serr != nil {
 				break
 			}
-			_ = bs.ApplyBatch(res.Messages)
+			if err := bs.ApplyBatch(res.Messages); err != nil {
+				return err
+			}
 			if recStep != nil {
-				_ = bs.SyncFromDuel(duel)
+				if err := bs.SyncFromDuel(duel); err != nil {
+					return err
+				}
 				mCnt, sCnt := 0, 0
 				for _, m := range bs.Players[0].MZone {
 					if m != nil {
@@ -743,7 +757,9 @@ func SimulateSingleHandTrace(
 			}
 		}
 
-		_ = bs.SyncFromDuel(duel)
+		if err := bs.SyncFromDuel(duel); err != nil {
+			return err
+		}
 		p0 := &bs.Players[0]
 		eb := &EndBoardSummary{
 			MZone:         []CardRef{},

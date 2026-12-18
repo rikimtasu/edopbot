@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 var luaSources = []string{
@@ -60,9 +63,10 @@ var ocgSources = []string{
 }
 
 type compileTask struct {
-	src  string
-	obj  string
-	args []string
+	src               string
+	obj               string
+	args              []string
+	dependencyModTime time.Time
 }
 
 func main() {
@@ -78,6 +82,15 @@ func main() {
 	libDir := filepath.Join(root, "internal", "ocgcore", "lib")
 	objDir := filepath.Join(libDir, "obj")
 	outLib := filepath.Join(libDir, "libocgcore.a")
+
+	luaDependencyModTime, err := newestHeaderModTime(luaSrcDir, luaCustomize)
+	if err != nil {
+		fatalf("scan Lua headers: %v", err)
+	}
+	ocgDependencyModTime, err := newestHeaderModTime(ygoproDir, luaSrcDir)
+	if err != nil {
+		fatalf("scan ocgcore headers: %v", err)
+	}
 
 	if err := os.MkdirAll(objDir, 0o755); err != nil {
 		fatalf("mkdir objDir: %v", err)
@@ -100,8 +113,9 @@ func main() {
 		obj := filepath.Join(objDir, "lua_"+name+".o")
 		objs = append(objs, obj)
 		tasks = append(tasks, compileTask{
-			src: src,
-			obj: obj,
+			src:               src,
+			obj:               obj,
+			dependencyModTime: luaDependencyModTime,
 			args: []string{
 				"-x", "c++",
 				"-std=c++17",
@@ -121,8 +135,9 @@ func main() {
 		obj := filepath.Join(objDir, "ocg_"+name+".o")
 		objs = append(objs, obj)
 		tasks = append(tasks, compileTask{
-			src: src,
-			obj: obj,
+			src:               src,
+			obj:               obj,
+			dependencyModTime: ocgDependencyModTime,
 			args: []string{
 				"-std=c++17",
 				"-O3",
@@ -162,7 +177,7 @@ func main() {
 				if failed.Load() {
 					return
 				}
-				if !needsRebuild(t.src, t.obj) {
+				if !needsRebuild(t.src, t.obj, t.dependencyModTime) {
 					continue
 				}
 				cmd := exec.Command(cxx, t.args...)
@@ -187,7 +202,9 @@ func main() {
 		fatalf("%v", firstErr)
 	}
 
-	_ = os.Remove(outLib)
+	if err := os.Remove(outLib); err != nil && !os.IsNotExist(err) {
+		fatalf("remove old archive %s: %v", outLib, err)
+	}
 	arArgs := append([]string{"rcs", outLib}, objs...)
 	cmd := exec.Command(ar, arArgs...)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -201,7 +218,7 @@ func main() {
 	fmt.Printf("Built %s (%d bytes, %d objects)\n", outLib, info.Size(), len(objs))
 }
 
-func needsRebuild(src, obj string) bool {
+func needsRebuild(src, obj string, dependencyModTime time.Time) bool {
 	sInfo, err := os.Stat(src)
 	if err != nil {
 		return true
@@ -210,7 +227,44 @@ func needsRebuild(src, obj string) bool {
 	if err != nil {
 		return true
 	}
-	return sInfo.ModTime().After(oInfo.ModTime())
+	return sInfo.ModTime().After(oInfo.ModTime()) || dependencyModTime.After(oInfo.ModTime())
+}
+
+func newestHeaderModTime(roots ...string) (time.Time, error) {
+	var newest time.Time
+	for _, root := range roots {
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.IsDir() {
+				// Directory timestamps catch header additions, removals, and renames.
+				info, err := entry.Info()
+				if err != nil {
+					return err
+				}
+				if info.ModTime().After(newest) {
+					newest = info.ModTime()
+				}
+				return nil
+			}
+			switch strings.ToLower(filepath.Ext(path)) {
+			case ".h", ".hh", ".hpp", ".hxx", ".inc", ".inl":
+				info, err := entry.Info()
+				if err != nil {
+					return err
+				}
+				if info.ModTime().After(newest) {
+					newest = info.ModTime()
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return time.Time{}, fmt.Errorf("%s: %w", root, err)
+		}
+	}
+	return newest, nil
 }
 
 func fatalf(format string, args ...any) {

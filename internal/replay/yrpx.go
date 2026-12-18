@@ -121,7 +121,6 @@ func ReadYRPXPackets(raw []byte) ([]Packet, Header, error) {
 	return packets, h, nil
 }
 
-
 // skipYRPXPreamble advances past EDOPro's ParseNames() + ParseParams() preamble
 // at the start of a .yrpX payload. Returns 0 if the buffer looks like a raw packet stream.
 func skipYRPXPreamble(payload []byte, flag uint32) int {
@@ -470,9 +469,16 @@ func (m *Miner) Build(minSamples int) *search.ReplayPriors {
 func MineDirectory(dir string, base *search.ReplayPriors, minSamples int) (*search.ReplayPriors, MineSummary, error) {
 	miner := NewMiner(base)
 	var sum MineSummary
+	if _, err := os.Stat(dir); err != nil {
+		return nil, sum, fmt.Errorf("stat %s: %w", dir, err)
+	}
 
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if filepath.Clean(path) == filepath.Clean(dir) {
+				return err
+			}
+			sum.SkippedErrors++
 			return nil
 		}
 		if d.IsDir() {
@@ -574,4 +580,3 @@ func TopOpeners(p *search.ReplayPriors, n int) []search.OpenerPrior {
 	}
 	return list
 }
-

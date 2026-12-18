@@ -220,7 +220,17 @@ func loadOrBuildDeck(
 	if strings.TrimSpace(format) != "" && banlists != nil {
 		bl := banlists.Get(format)
 		if issues := deckbuilder.ValidateWithBanlist(deck, lookup, bl); len(issues) > 0 {
-			deck, _ = deckbuilder.RepairDeckForBanlist(deck, lookup, bl)
+			repaired, adjustments := deckbuilder.RepairDeckForBanlist(deck, lookup, bl)
+			if repaired == nil {
+				return "", nil, fmt.Errorf("%s: could not repair deck for %s", label, bl.Name)
+			}
+			if remaining := deckbuilder.ValidateWithBanlist(repaired, lookup, bl); len(remaining) > 0 {
+				return "", nil, fmt.Errorf("%s: deck remains invalid for %s after repair: %s", label, bl.Name, strings.Join(remaining, "; "))
+			}
+			for _, adjustment := range adjustments {
+				log.Printf("%s: %s", label, adjustment)
+			}
+			deck = repaired
 		}
 	}
 	base := strings.TrimSuffix(filepath.Base(deckPath), filepath.Ext(deckPath))
@@ -514,7 +524,7 @@ func playMatch(
 					break
 				}
 			}
-            var steppedOut bool
+			var steppedOut bool
 			res, err, steppedOut = duel.Step(gameCtx)
 			if steppedOut || err != nil {
 				break
@@ -634,8 +644,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("LoadCardLookup(%q): %v", *indexPath, err)
 	}
-	catalog, _ := deckbuilder.LoadDeckTypeCatalog(*deckTypesPath)
-	banlists, _ := deckbuilder.LoadBanlistCatalog(*lflistsDir)
+	catalog, err := deckbuilder.LoadDeckTypeCatalog(*deckTypesPath)
+	if err != nil {
+		log.Fatalf("LoadDeckTypeCatalog(%q): %v", *deckTypesPath, err)
+	}
+	banlists, err := deckbuilder.LoadBanlistCatalog(*lflistsDir)
+	if err != nil {
+		log.Fatalf("LoadBanlistCatalog(%q): %v", *lflistsDir, err)
+	}
 
 	env, err := ocgcore.NewEnv(*cdbPath, *scriptsDir)
 	if err != nil {

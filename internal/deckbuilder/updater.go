@@ -26,41 +26,41 @@ import (
 // banlists (TCG, OCG, Master Duel), Master Duel released cards, and TCG/OCG/MD
 // meta deck-type breakdowns. Never invoked automatically during offline runtime.
 type UpdateMetaConfig struct {
-	CDBPath          string             // Path to cards.cdb (optional if Lookup is provided)
-	Lookup           *search.CardLookup // Optional already-loaded card index fallback
-	LFListsDir       string             // Output directory for *.lflist.conf (default "./data/lflists")
-	DeckTypesPath    string             // Output path for deck_types.json (default "./data/deck_types.json")
-	MDReleasedPath   string             // Output path for md_released.json (default "<dir of DeckTypesPath>/md_released.json")
-	ExtraAssetRoot   string             // Optional second mirror root (e.g. "./internal/deckbuilder/assets")
-	MaxYMDecks       int                // Default 160
-	MaxMDDecks       int                // Default 120
-	MinPlayRate      float64            // Default 15.0 (%)
-	HTTPClient       *http.Client       // Optional custom HTTP client
-	TCGListURL       string             // Optional override (default ProjectIgnis/LFLists 0TCG)
-	OCGListURL       string             // Optional override (default ProjectIgnis/LFLists OCG)
-	YugiohMetaBase      string          // Optional override (default "https://www.yugiohmeta.com")
-	MasterDuelBase      string          // Optional override (default "https://www.masterduelmeta.com")
-	YGOPRODeckBase      string          // Optional override (default "https://ygoprodeck.com" when live)
-	YGOPRODeckPages     int             // Pages of 20 tournament decks per format (default 5 = up to 100 TCG + 100 OCG)
-	MyCardAnalyticsBase string          // Optional override (default "https://sapi.moecube.com:444" when live)
-	ROTKBase            string          // Optional override (default "https://roadoftheking.com" when live)
-	ROTKReportURLs      []string        // Optional explicit Road of the King report/tag URL(s) or local saved .html path(s)
-	ROTKMaxReports      int             // Max recent OCG Metagame Weekly posts to fetch (default 1 = latest post only)
-	JACDBPath           string          // Optional output path for offline Japanese cards.cdb (default "<dir of DeckTypesPath>/cards_ja.cdb")
-	JACDBURL         string             // Optional override for Japanese cards.cdb
-	StringsENURL     string             // Optional override for English strings.conf
-	StringsJAURL     string             // Optional override for Japanese strings.conf
+	CDBPath             string             // Path to cards.cdb (optional if Lookup is provided)
+	Lookup              *search.CardLookup // Optional already-loaded card index fallback
+	LFListsDir          string             // Output directory for *.lflist.conf (default "./data/lflists")
+	DeckTypesPath       string             // Output path for deck_types.json (default "./data/deck_types.json")
+	MDReleasedPath      string             // Output path for md_released.json (default "<dir of DeckTypesPath>/md_released.json")
+	ExtraAssetRoot      string             // Optional second mirror root (e.g. "./internal/deckbuilder/assets")
+	MaxYMDecks          int                // Default 160
+	MaxMDDecks          int                // Default 120
+	MinPlayRate         float64            // Default 15.0 (%)
+	HTTPClient          *http.Client       // Optional custom HTTP client
+	TCGListURL          string             // Optional override (default ProjectIgnis/LFLists 0TCG)
+	OCGListURL          string             // Optional override (default ProjectIgnis/LFLists OCG)
+	YugiohMetaBase      string             // Optional override (default "https://www.yugiohmeta.com")
+	MasterDuelBase      string             // Optional override (default "https://www.masterduelmeta.com")
+	YGOPRODeckBase      string             // Optional override (default "https://ygoprodeck.com" when live)
+	YGOPRODeckPages     int                // Pages of 20 tournament decks per format (default 5 = up to 100 TCG + 100 OCG)
+	MyCardAnalyticsBase string             // Optional override (default "https://sapi.moecube.com:444" when live)
+	ROTKBase            string             // Optional override (default "https://roadoftheking.com" when live)
+	ROTKReportURLs      []string           // Optional explicit Road of the King report/tag URL(s) or local saved .html path(s)
+	ROTKMaxReports      int                // Max recent OCG Metagame Weekly posts to fetch (default 1 = latest post only)
+	JACDBPath           string             // Optional output path for offline Japanese cards.cdb (default "<dir of DeckTypesPath>/cards_ja.cdb")
+	JACDBURL            string             // Optional override for Japanese cards.cdb
+	StringsENURL        string             // Optional override for English strings.conf
+	StringsJAURL        string             // Optional override for Japanese strings.conf
 }
 
 // UpdateMetaResult summarizes what was updated on disk.
 type UpdateMetaResult struct {
-	UpdatedAt      string `json:"updated_at"`
-	TCGBanlist     string `json:"tcg_banlist"`
-	OCGBanlist     string `json:"ocg_banlist"`
-	MDBanlist      string `json:"md_banlist"`
-	MDForbidden    int    `json:"md_forbidden"`
-	MDLimited      int    `json:"md_limited"`
-	MDSemiLimited  int    `json:"md_semi_limited"`
+	UpdatedAt          string `json:"updated_at"`
+	TCGBanlist         string `json:"tcg_banlist"`
+	OCGBanlist         string `json:"ocg_banlist"`
+	MDBanlist          string `json:"md_banlist"`
+	MDForbidden        int    `json:"md_forbidden"`
+	MDLimited          int    `json:"md_limited"`
+	MDSemiLimited      int    `json:"md_semi_limited"`
 	MDReleased         int    `json:"md_released"`
 	DeckTypesCount     int    `json:"deck_types_count"`
 	YGOPRODeckTCGDecks int    `json:"ygoprodeck_tcg_decks,omitempty"`
@@ -174,8 +174,12 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 		return UpdateMetaResult{}, err
 	}
 	if cfg.ExtraAssetRoot != "" {
-		_ = writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "lflists", "0TCG.lflist.conf"), tcgRaw)
-		_ = writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "lflists", "OCG.lflist.conf"), ocgRaw)
+		if err := writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "lflists", "0TCG.lflist.conf"), tcgRaw); err != nil {
+			return UpdateMetaResult{}, fmt.Errorf("update-meta: write mirrored TCG banlist: %w", err)
+		}
+		if err := writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "lflists", "OCG.lflist.conf"), ocgRaw); err != nil {
+			return UpdateMetaResult{}, fmt.Errorf("update-meta: write mirrored OCG banlist: %w", err)
+		}
 	}
 
 	// 2. Fetch Master Duel card pool + banlist from masterduelmeta.com.
@@ -310,8 +314,12 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 		return UpdateMetaResult{}, err
 	}
 	if cfg.ExtraAssetRoot != "" {
-		_ = writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "lflists", "MasterDuel.lflist.conf"), mdLFRaw)
-		_ = writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "md_released.json"), mdRelBytes)
+		if err := writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "lflists", "MasterDuel.lflist.conf"), mdLFRaw); err != nil {
+			return UpdateMetaResult{}, fmt.Errorf("update-meta: write mirrored Master Duel banlist: %w", err)
+		}
+		if err := writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "md_released.json"), mdRelBytes); err != nil {
+			return UpdateMetaResult{}, fmt.Errorf("update-meta: write mirrored Master Duel released-card list: %w", err)
+		}
 	}
 
 	// 3. Fetch TCG/OCG deck types from yugiohmeta.com.
@@ -661,7 +669,9 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 		return UpdateMetaResult{}, err
 	}
 	if cfg.ExtraAssetRoot != "" {
-		_ = writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "deck_types.json"), catBytes)
+		if err := writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "deck_types.json"), catBytes); err != nil {
+			return UpdateMetaResult{}, fmt.Errorf("update-meta: write mirrored deck-type catalog: %w", err)
+		}
 	}
 
 	// 5. Optionally refresh offline Japanese SQLite card DB + EN/JA setcode strings.conf
@@ -707,13 +717,13 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 	}
 
 	return UpdateMetaResult{
-		UpdatedAt:      today.Format("2006-01-02"),
-		TCGBanlist:     tcgName,
-		OCGBanlist:     ocgName,
-		MDBanlist:      mdTag,
-		MDForbidden:    len(mdForb),
-		MDLimited:      len(mdLim1),
-		MDSemiLimited:  len(mdLim2),
+		UpdatedAt:          today.Format("2006-01-02"),
+		TCGBanlist:         tcgName,
+		OCGBanlist:         ocgName,
+		MDBanlist:          mdTag,
+		MDForbidden:        len(mdForb),
+		MDLimited:          len(mdLim1),
+		MDSemiLimited:      len(mdLim2),
 		MDReleased:         len(mdReleasedList),
 		DeckTypesCount:     len(catOut.DeckTypes),
 		YGOPRODeckTCGDecks: ygpTCGDecks,

@@ -97,14 +97,18 @@ func (e *Engine) runMainPhaseBeamSearch(
 		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 			return 0, 0, nil, nil, nil, false, false
 		}
-		_ = simState.ApplyBatch(res.Messages)
+		if err := simState.ApplyBatch(res.Messages); err != nil {
+			return 0, 0, nil, nil, nil, false, false
+		}
 
 		curIdle, nextRes, stepped := stepShadowUntilIdle(ctx, duel, simState, res, decl)
 		if !stepped || curIdle == nil {
 			return 0, 0, nil, nil, nil, false, false
 		}
 		res = nextRes
-		_ = simState.SyncFromDuel(duel)
+		if err := simState.SyncFromDuel(duel); err != nil {
+			return 0, 0, nil, nil, nil, false, false
+		}
 
 		// Replay each idle action in idleKeys, auto-resolving intermediate sub-prompts.
 		for stepIdx, wantKey := range idleKeys {
@@ -152,7 +156,9 @@ func (e *Engine) runMainPhaseBeamSearch(
 			if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 				return 0, 0, nil, nil, nil, false, false
 			}
-			_ = simState.ApplyBatch(res.Messages)
+			if err := simState.ApplyBatch(res.Messages); err != nil {
+				return 0, 0, nil, nil, nil, false, false
+			}
 
 			// Auto-resolve intermediate prompts (targeting, chain windows, positions, searches)
 			// until we reach the next own Main Phase SelectIdleCmdPrompt or duel end.
@@ -204,7 +210,9 @@ func (e *Engine) runMainPhaseBeamSearch(
 				if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 					return 0, 0, nil, nil, nil, false, false
 				}
-				_ = simState.ApplyBatch(res.Messages)
+				if err := simState.ApplyBatch(res.Messages); err != nil {
+					return 0, 0, nil, nil, nil, false, false
+				}
 			}
 			if curIdle == nil {
 				// Did not return to our own Main Phase idle prompt within 24 sub-steps;
@@ -212,12 +220,16 @@ func (e *Engine) runMainPhaseBeamSearch(
 				if len(simState.CurrentChain) > 0 {
 					return 0, 0, nil, nil, nil, false, false
 				}
-				_ = simState.SyncFromDuel(duel)
+				if err := simState.SyncFromDuel(duel); err != nil {
+					return 0, 0, nil, nil, nil, false, false
+				}
 				return ScoreBoard(simState, rootPerspective, e.lookup), simState.StateHash(), nil, actionKeys, steps, true, true
 			}
 		}
 
-		_ = simState.SyncFromDuel(duel)
+		if err := simState.SyncFromDuel(duel); err != nil {
+			return 0, 0, nil, nil, nil, false, false
+		}
 		sc := ScoreBoard(simState, rootPerspective, e.lookup)
 		sh := simState.StateHash()
 

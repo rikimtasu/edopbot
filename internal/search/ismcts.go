@@ -1032,7 +1032,9 @@ func stepShadowUntilIdle(
 		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 			return nil, res, false
 		}
-		_ = simState.ApplyBatch(res.Messages)
+		if err := simState.ApplyBatch(res.Messages); err != nil {
+			return nil, res, false
+		}
 	}
 	return nil, res, false
 }
@@ -1070,7 +1072,9 @@ func stepShadowUntilBattle(
 		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 			return nil, res, false
 		}
-		_ = simState.ApplyBatch(res.Messages)
+		if err := simState.ApplyBatch(res.Messages); err != nil {
+			return nil, res, false
+		}
 	}
 	return nil, res, false
 }
@@ -1212,10 +1216,12 @@ func (e *Engine) runTreeEpisodeWithInferred(
 		}
 		if st != nil {
 			simState = st.Clone()
-		} else {
-			_ = simState.ApplyBatch(res.Messages)
+		} else if err := simState.ApplyBatch(res.Messages); err != nil {
+			return false
 		}
-		_ = simState.SyncFromDuel(duel)
+		if err := simState.SyncFromDuel(duel); err != nil {
+			return false
+		}
 		depth0Edges = rootEdges
 	} else {
 		var (
@@ -1243,7 +1249,9 @@ func (e *Engine) runTreeEpisodeWithInferred(
 		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 			return false
 		}
-		_ = simState.ApplyBatch(res.Messages)
+		if err := simState.ApplyBatch(res.Messages); err != nil {
+			return false
+		}
 
 		// Step past any optional Draw/Standby prompts until reaching Main Phase 1 SelectIdleCmdPrompt.
 		shadowIdle, nextRes, ok := stepShadowUntilIdle(ctx, duel, simState, res, decl)
@@ -1253,7 +1261,9 @@ func (e *Engine) runTreeEpisodeWithInferred(
 		res = nextRes
 
 		if idlePrompt != nil {
-			_ = simState.SyncFromDuel(duel)
+			if err := simState.SyncFromDuel(duel); err != nil {
+				return false
+			}
 
 			// Map root live edges onto this shadow determinization's valid responses.
 			depth0Edges = make([]legalEdge, 0, len(rootEdges))
@@ -1279,14 +1289,18 @@ func (e *Engine) runTreeEpisodeWithInferred(
 			if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 				return false
 			}
-			_ = simState.ApplyBatch(res.Messages)
+			if err := simState.ApplyBatch(res.Messages); err != nil {
+				return false
+			}
 
 			shadowBattle, battleRes, ok := stepShadowUntilBattle(ctx, duel, simState, res, decl)
 			if !ok || shadowBattle == nil {
 				return false
 			}
 			res = battleRes
-			_ = simState.SyncFromDuel(duel)
+			if err := simState.SyncFromDuel(duel); err != nil {
+				return false
+			}
 
 			depth0Edges = make([]legalEdge, 0, len(rootEdges))
 			for _, re := range rootEdges {
@@ -1461,9 +1475,15 @@ func (e *Engine) runTreeEpisodeWithInferred(
 			recordFailure = true
 			return true
 		}
-		_ = simState.ApplyBatch(res.Messages)
+		if err := simState.ApplyBatch(res.Messages); err != nil {
+			recordFailure = true
+			return true
+		}
 		if !useReplay && depth == 0 && res.Status == ocgcore.StatusAwaiting {
-			_ = simState.SyncFromDuel(duel)
+			if err := simState.SyncFromDuel(duel); err != nil {
+				recordFailure = true
+				return true
+			}
 		}
 
 		if expanded {
@@ -1812,7 +1832,9 @@ func (e *Engine) runRolloutWithDepthAndNST(
 		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 			return 0, false, true, selfMoves
 		}
-		_ = simState.ApplyBatch(res.Messages)
+		if err := simState.ApplyBatch(res.Messages); err != nil {
+			return 0, false, true, selfMoves
+		}
 	}
 
 	const maxChainGracePlies = 8
@@ -1837,7 +1859,9 @@ func (e *Engine) runRolloutWithDepthAndNST(
 		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 			return 0, false, true, selfMoves
 		}
-		_ = simState.ApplyBatch(res.Messages)
+		if err := simState.ApplyBatch(res.Messages); err != nil {
+			return 0, false, true, selfMoves
+		}
 	}
 
 	if res.Status == ocgcore.StatusEnd {
@@ -1855,7 +1879,9 @@ func (e *Engine) runRolloutWithDepthAndNST(
 		return 0, false, false, selfMoves
 	}
 	if duel != nil {
-		_ = simState.SyncFromDuel(duel)
+		if err := simState.SyncFromDuel(duel); err != nil {
+			return 0, false, true, selfMoves
+		}
 	}
 	return ScoreBoard(simState, perspective, e.lookup), true, false, selfMoves
 }

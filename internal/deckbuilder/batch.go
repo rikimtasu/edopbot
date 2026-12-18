@@ -281,8 +281,12 @@ func BatchBuildDecks(
 	}
 
 	// Write batch_manifest.json alongside the .ydk files.
-	if raw, merr := json.MarshalIndent(out, "", "  "); merr == nil {
-		_ = writeFileAtomic(filepath.Join(cfg.OutDir, "batch_manifest.json"), raw)
+	raw, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return out, fmt.Errorf("marshal batch manifest: %w", err)
+	}
+	if err := writeFileAtomic(filepath.Join(cfg.OutDir, "batch_manifest.json"), raw); err != nil {
+		return out, fmt.Errorf("write batch manifest: %w", err)
 	}
 	return out, nil
 }

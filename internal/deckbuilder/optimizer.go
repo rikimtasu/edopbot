@@ -17,12 +17,12 @@ import (
 
 // OptConfig controls the seeded GA + Hill-Climbing ratio optimizer.
 type OptConfig struct {
-	TargetMainSize       int      // defaults to 40 (clamped to [40, 60])
-	PopulationSize       int      // defaults to 40
-	Generations          int      // defaults to 35
-	SimHands             int      // if > 0 and pool != nil, evaluates top finalists with headless Turn-1 sim
-	SimFinalists         int      // defaults to 6 (used when SimHands > 0 && pool != nil)
-	OppHandTrapRate      float64  // optional opponent hand-trap rate passed to SimulateTurn1 (0.0..1.0)
+	TargetMainSize       int            // defaults to 40 (clamped to [40, 60])
+	PopulationSize       int            // defaults to 40
+	Generations          int            // defaults to 35
+	SimHands             int            // if > 0 and pool != nil, evaluates top finalists with headless Turn-1 sim
+	SimFinalists         int            // defaults to 6 (used when SimHands > 0 && pool != nil)
+	OppHandTrapRate      float64        // optional opponent hand-trap rate passed to SimulateTurn1 (0.0..1.0)
 	AllowSynergySwaps    bool           // expand candidate pool with synergy-backed Main Deck cards
 	MaxSynergyCandidates int            // defaults to 12 when AllowSynergySwaps is true
 	MinCopies            map[uint32]int // optional per-card minimum copy floor (e.g. preserved manual seed cards)
@@ -573,12 +573,12 @@ func OptimizeRatios(ctx context.Context, base *Deck, pool *ocgcore.WorkerPool, l
 
 	// Stage 2: Two-stage evaluation with headless Turn-1 simulation when SimHands > 0 && pool != nil.
 	var (
-		afterDeck     *Deck
-		afterRep      DeckReport
-		afterFit      float64
-		outBeforeFit  = beforeFit
-		beforeSimPtr  *Turn1Report
-		afterSimPtr   *Turn1Report
+		afterDeck    *Deck
+		afterRep     DeckReport
+		afterFit     float64
+		outBeforeFit = beforeFit
+		beforeSimPtr *Turn1Report
+		afterSimPtr  *Turn1Report
 	)
 
 	if cfg.SimHands > 0 && pool != nil {

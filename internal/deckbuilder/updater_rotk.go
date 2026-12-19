@@ -63,8 +63,8 @@ var (
 	rotkSpaceRe        = regexp.MustCompile(`\s+`)
 
 	// Extract post links from a WordPress tag archive page (/tag/ocg-metagame-weekly/).
-	rotkEntryLinkRe = regexp.MustCompile(`(?is)<h[1-3][^>]*class="[^"]*entry-title[^"]*"[^>]*>\s*<a[^>]*href="([^"]+)"`)
-	rotkArticleRe   = regexp.MustCompile(`(?is)<article[^>]*>.*?<a[^>]*href="(https?://[^"]+)"`)
+	rotkEntryLinkRe    = regexp.MustCompile(`(?is)<h[1-3][^>]*class="[^"]*entry-title[^"]*"[^>]*>\s*<a[^>]*href="([^"]+)"`)
+	rotkArticleRe      = regexp.MustCompile(`(?is)<article[^>]*>.*?<a[^>]*href="(https?://[^"]+)"`)
 	rotkMetagameHrefRe = regexp.MustCompile(`(?is)href="(https?://[^"]*(?:ocg-[^"]*metagame-report[^"]*|metagame-report[^"]*))"`)
 
 	// Leading count patterns:

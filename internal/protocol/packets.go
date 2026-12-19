@@ -221,6 +221,19 @@ func EncodeUTF16Fixed(s string, n int) []byte {
 	return out
 }
 
+// EncodeChat encodes a CTOS_CHAT message as a null-terminated UTF-16LE payload (max 256 UTF-16 units).
+func EncodeChat(msg string) []byte {
+	u16 := utf16.Encode([]rune(msg))
+	if len(u16) > 255 {
+		u16 = u16[:255]
+	}
+	out := make([]byte, (len(u16)+1)*2)
+	for i, v := range u16 {
+		binary.LittleEndian.PutUint16(out[i*2:i*2+2], v)
+	}
+	return out
+}
+
 // DecodeUTF16Fixed decodes a null-terminated UTF-16LE byte slice.
 func DecodeUTF16Fixed(b []byte) string {
 	n := len(b) / 2

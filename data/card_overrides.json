@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "cards": {
+    "14558127": {
+      "name": "Ash Blossom & Joyous Spring",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.5,
+      "note": "Hold for opponent deck search, summon, or mill chain link"
+    },
+    "24224830": {
+      "name": "Called by the Grave",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.5,
+      "note": "Prefer chaining to opponent GY trigger or hand trap"
+    },
+    "65681983": {
+      "name": "Crossout Designator",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.5,
+      "note": "Hold to counter opponent hand trap or key chain link"
+    },
+    "10045474": {
+      "name": "Infinite Impermanence",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.0,
+      "note": "Hold for opponent monster effect or choke point"
+    },
+    "97268402": {
+      "name": "Effect Veiler",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.0,
+      "note": "Hold for opponent Main Phase monster effect"
+    },
+    "73642296": {
+      "name": "Ghost Belle & Haunted Mansion",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.0,
+      "note": "Hold for opponent GY revival or banish effect"
+    },
+    "59438930": {
+      "name": "Ghost Ogre & Snow Rabbit",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.0,
+      "note": "Hold for opponent face-up continuous/field/monster activation"
+    },
+    "23434538": {
+      "name": "Maxx \"C\"",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.0,
+      "note": "Highest priority to negate immediately before it resolves"
+    },
+    "91800273": {
+      "name": "Dimension Shifter",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.0,
+      "note": "Lingering banish floodgate; negate immediately"
+    },
+    "34267821": {
+      "name": "Artifact Lancea",
+      "must_negate_before_effect": true,
+      "threat_bonus": 3.0,
+      "note": "Lingering banish lock; high negate priority"
+    },
+    "94145021": {
+      "name": "Droll & Lock Bird",
+      "must_negate_before_effect": true,
+      "threat_bonus": 3.5,
+      "note": "Lingering search lock; negate immediately"
+    },
+    "21044178": {
+      "name": "Abyss Dweller",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.0,
+      "note": "Disable before it activates its lingering GY lock"
+    },
+    "94977269": {
+      "name": "El Shaddoll Winda",
+      "must_negate_before_effect": true,
+      "threat_bonus": 5.0,
+      "note": "Special Summon floodgate; highest removal/negate priority"
+    },
+    "82732705": {
+      "name": "Skill Drain",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.5,
+      "note": "Global monster negate floodgate"
+    },
+    "58921041": {
+      "name": "Anti-Spell Fragrance",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.0,
+      "note": "Spell activation lock floodgate"
+    },
+    "30241314": {
+      "name": "Macro Cosmos",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.0,
+      "note": "Global banish redirect floodgate"
+    },
+    "10000080": {
+      "name": "The Winged Dragon of Ra - Sphere Mode",
+      "avoid_targeting": true,
+      "note": "Cannot be targeted or attacked"
+    },
+    "49238328": {
+      "name": "Pot of Extravagance",
+      "idle_priority_bonus": 3.0,
+      "note": "Must be activated at the start of Main Phase 1 before other draws/searches"
+    },
+    "84211599": {
+      "name": "Pot of Prosperity",
+      "idle_priority_bonus": 2.5,
+      "note": "Fire early in Main Phase 1 to sculpt the line"
+    },
+    "73628505": {
+      "name": "Terraforming",
+      "idle_priority_bonus": 2.0,
+      "note": "Search Field Spell before committing Normal Summon or banish-draw"
+    },
+    "32807846": {
+      "name": "Reinforcement of the Army",
+      "idle_priority_bonus": 2.0,
+      "note": "Search starter before committing draw/banish effects"
+    },
+    "35261759": {
+      "name": "Pot of Desires",
+      "prefer_after": [73628505, 32807846, 81439173],
+      "note": "Resolve deck searches and Foolish Burial before banishing 10"
+    }
+  }
+}

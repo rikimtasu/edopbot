@@ -12,24 +12,28 @@ import (
 
 // ClientConfig configures a live EDOPro TCP client session.
 type ClientConfig struct {
-	Protocol    ProtocolDialect
-	ProVersion  uint16 // Classic YGOPro legacy PRO_VERSION; 0 selects the dialect default.
-	Verbose     bool
-	Host        string
-	Port        int
-	Name        string
-	Pass        string
-	RoomName    string
-	Mode        string // "join" (default) or "create"
-	GameID      uint32
-	MainDeck    []uint32
-	ExtraDeck   []uint32
-	SideDeck    []uint32
-	HandChoice  uint8 // 1=scissors, 2=rock, 3=paper; 0 defaults to 2
-	PreferFirst bool
-	AutoRematch bool
-	WaitForHost bool
-	Version     ClientVersion
+	Protocol     ProtocolDialect
+	ProVersion   uint16 // Classic YGOPro legacy PRO_VERSION; 0 selects the dialect default.
+	Verbose      bool
+	Host         string
+	Port         int
+	Name         string
+	Pass         string
+	RoomName     string
+	Mode         string // "join" (default) or "create"
+	GameID       uint32
+	MainDeck     []uint32
+	ExtraDeck    []uint32
+	SideDeck     []uint32
+	HandChoice   uint8 // 1=scissors, 2=rock, 3=paper; 0 defaults to 2
+	PreferFirst  bool
+	AutoRematch  bool
+	WaitForHost  bool
+	Match        bool          // When Mode=="create", create a Best-of-3 Match room instead of Single
+	ChatGreeting string        // Optional CTOS_CHAT greeting sent once upon joining the room
+	ChatDuelEnd  string        // Optional CTOS_CHAT message sent on STOC_DUEL_END (e.g. "GG!")
+	LobbyTimeout time.Duration // Optional idle timeout in lobby before duel starts
+	Version      ClientVersion
 }
 
 // ClientHandlers receives lifecycle and duel events from Client.Run.
@@ -198,9 +202,17 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 	if c.cfg.Mode == "create" {
 		var payload []byte
 		if c.cfg.Protocol == DialectYGOPro {
-			payload = EncodeCreateGameClassic(DefaultClassicHostInfo(), c.cfg.RoomName, c.cfg.Pass)
+			chi := DefaultClassicHostInfo()
+			if c.cfg.Match {
+				chi.Mode = 1 // Match (Bo3)
+			}
+			payload = EncodeCreateGameClassic(chi, c.cfg.RoomName, c.cfg.Pass)
 		} else {
 			hi := DefaultHostInfo(ver)
+			if c.cfg.Match {
+				hi.Mode = 1
+				hi.BestOf = 3
+			}
 			payload = EncodeCreateGame(hi, c.cfg.RoomName, c.cfg.Pass, "EDOPBot")
 		}
 		if err := WriteFrame(conn, CTOSCreateGame, payload); err != nil {
@@ -228,6 +240,7 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 		sentDeck         bool
 		requestedDuelist bool
 		startSent        bool
+		greeted          bool
 		readyPlayers     = make(map[uint8]bool)
 		catchingUp       bool
 		inDuel           bool
@@ -331,8 +344,14 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 				return runOnceOutcome{}, ctx.Err()
 			}
 			var netErr net.Error
-			if !joinedRoom && errors.As(err, &netErr) && netErr.Timeout() {
-				return runOnceOutcome{roomNotReady: true}, nil
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				if !joinedRoom {
+					return runOnceOutcome{roomNotReady: true}, nil
+				}
+				if !inDuel && c.cfg.LobbyTimeout > 0 {
+					c.logf("Lobby idle timeout (%v) reached before duel start; disconnecting", c.cfg.LobbyTimeout)
+					return runOnceOutcome{}, nil
+				}
 			}
 			if errors.Is(err, io.EOF) {
 				c.logf("Disconnected by host (EOF)")
@@ -344,13 +363,21 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 		switch proto {
 		case STOCJoinGame:
 			joinedRoom = true
-			_ = conn.SetReadDeadline(time.Time{})
+			if c.cfg.LobbyTimeout > 0 {
+				_ = conn.SetReadDeadline(time.Now().Add(c.cfg.LobbyTimeout))
+			} else {
+				_ = conn.SetReadDeadline(time.Time{})
+			}
 			if c.cfg.Protocol == DialectYGOPro {
 				if hi, decErr := DecodeClassicHostInfo(payload); decErr == nil {
 					c.logf("Joined classic room (LP=%d, Hand=%d)", hi.StartLP, hi.StartHand)
 				}
 			} else if hi, decErr := DecodeHostInfo(payload); decErr == nil {
 				c.logf("Joined room (LP=%d, Hand=%d, BestOf=%d, %s)", hi.StartLP, hi.StartHand, hi.BestOf, hi.Version.String())
+			}
+			if !greeted && c.cfg.ChatGreeting != "" {
+				greeted = true
+				_ = WriteFrame(conn, CTOSChat, EncodeChat(c.cfg.ChatGreeting))
 			}
 
 		case STOCTypeChange:
@@ -506,6 +533,7 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 			siding = false
 			lastPrompt = nil
 			triedWireResps = nil
+			_ = conn.SetReadDeadline(time.Time{})
 			c.logf("Duel started")
 			if c.handlers.OnDuelStart != nil {
 				c.handlers.OnDuelStart()
@@ -515,6 +543,9 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 			inDuel = false
 			startSent = false
 			c.logf("Duel ended")
+			if c.cfg.ChatDuelEnd != "" {
+				_ = WriteFrame(conn, CTOSChat, EncodeChat(c.cfg.ChatDuelEnd))
+			}
 			if c.handlers.OnDuelEnd != nil {
 				c.handlers.OnDuelEnd()
 			}

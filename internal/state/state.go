@@ -47,6 +47,7 @@ type ChainLink struct {
 	Location   uint8
 	Sequence   uint32
 	Desc       uint64
+	Negated    bool
 }
 
 // BoardState tracks visible duel state from either live EDOPro TCP messages or headless ocgcore.
@@ -57,6 +58,7 @@ type BoardState struct {
 	Phase                     uint16
 	Players                   [2]PlayerState
 	CurrentChain              []ChainLink
+	ResolvingChainIndex       int             // 1-based index of currently resolving chain link (0 = not resolving)
 	AttackedThisTurn          map[uint32]bool // keyed by (uint32(controller)<<8) | uint32(seq)
 	ActiveAttackerSeq         int             // MZone sequence of the currently declaring attacker, or -1
 	OppNormalSummoned         bool
@@ -93,6 +95,7 @@ func (bs *BoardState) Reset() {
 	bs.TurnPlayer = 0
 	bs.Phase = 0
 	bs.CurrentChain = nil
+	bs.ResolvingChainIndex = 0
 	clear(bs.AttackedThisTurn)
 	bs.ActiveAttackerSeq = -1
 	bs.OppNormalSummoned = false
@@ -155,6 +158,7 @@ func (bs *BoardState) Clone() *BoardState {
 		LastSelectHint:            bs.LastSelectHint,
 		Winner:                    bs.Winner,
 		WinReason:                 bs.WinReason,
+		ResolvingChainIndex:       bs.ResolvingChainIndex,
 	}
 	if len(bs.CurrentChain) > 0 {
 		cp.CurrentChain = append([]ChainLink(nil), bs.CurrentChain...)
@@ -944,13 +948,35 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			}
 		}
 
+	case protocol.MsgChainSolving:
+		if len(b) >= 1 {
+			bs.ResolvingChainIndex = int(b[0])
+		}
+	case protocol.MsgChainNegated, protocol.MsgChainDisabled:
+		if len(b) >= 1 {
+			idx := int(b[0]) - 1
+			if idx >= 0 && idx < len(bs.CurrentChain) {
+				bs.CurrentChain[idx].Negated = true
+			}
+		}
 	case protocol.MsgChainEnd:
+		bs.ResolvingChainIndex = 0
 		bs.CurrentChain = bs.CurrentChain[:0]
 	case protocol.MsgChainSolved:
+		bs.ResolvingChainIndex = 0
 		if len(bs.CurrentChain) > 0 {
 			bs.CurrentChain = bs.CurrentChain[:len(bs.CurrentChain)-1]
 		}
 	}
+}
+
+// ResolvingLink returns the ChainLink currently being resolved (from MsgChainSolving),
+// or nil if no chain link is actively resolving.
+func (bs *BoardState) ResolvingLink() *ChainLink {
+	if bs == nil || bs.ResolvingChainIndex < 1 || bs.ResolvingChainIndex > len(bs.CurrentChain) {
+		return nil
+	}
+	return &bs.CurrentChain[bs.ResolvingChainIndex-1]
 }
 
 func boolByte(v bool) uint8 {

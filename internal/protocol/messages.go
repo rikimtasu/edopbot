@@ -197,7 +197,7 @@ type AttackableCard struct {
 }
 
 type SelectBattleCmdPrompt struct {
-	PlayerID    uint8
+	PlayerID     uint8
 	Activatables []ActivatableCard
 	Attackables  []AttackableCard
 	CanM2        bool

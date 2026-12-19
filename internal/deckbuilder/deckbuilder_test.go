@@ -71,27 +71,27 @@ func TestTurn1SimAndGAOptimizer(t *testing.T) {
 			89631139, 89631139, 89631139, // 3x Blue-Eyes (bricks)
 			74677422, 74677422, 74677422, // 3x Red-Eyes (bricks)
 			46986414, 46986414, 46986414, // 3x Dark Magician (bricks)
-			32807846,                     // 1x ROTA (Starter)
-			73628505,                     // 1x Terraforming (Starter)
-			55144522,                     // 1x Pot of Greed (Draw)
-			70368879,                     // 1x Upstart Goblin (Draw)
-			35261759,                     // 1x Pot of Desires (Draw)
-			83764718,                     // 1x Monster Reborn (Extender)
-			70095154,                     // 1x Cyber Dragon (Extender)
-			14558127,                     // 1x Ash Blossom (HandTrap)
-			10045474,                     // 1x Infinite Impermanence (HandTrap)
-			97268402,                     // 1x Effect Veiler (HandTrap)
-			12580477,                     // 1x Raigeki (Breaker)
-			18144506,                     // 1x Feather Duster (Breaker)
-			82732705, 82732705,           // 2x Skill Drain
-			41420027, 41420027,           // 2x Solemn Judgment
-			1362589, 1362589, 1362589,    // 3x Photon Crusher
-			423705, 423705, 423705,       // 3x Gearfried
-			1557341, 1557341, 1557341,    // 3x Rose, Warrior of Revenge
+			32807846,           // 1x ROTA (Starter)
+			73628505,           // 1x Terraforming (Starter)
+			55144522,           // 1x Pot of Greed (Draw)
+			70368879,           // 1x Upstart Goblin (Draw)
+			35261759,           // 1x Pot of Desires (Draw)
+			83764718,           // 1x Monster Reborn (Extender)
+			70095154,           // 1x Cyber Dragon (Extender)
+			14558127,           // 1x Ash Blossom (HandTrap)
+			10045474,           // 1x Infinite Impermanence (HandTrap)
+			97268402,           // 1x Effect Veiler (HandTrap)
+			12580477,           // 1x Raigeki (Breaker)
+			18144506,           // 1x Feather Duster (Breaker)
+			82732705, 82732705, // 2x Skill Drain
+			41420027, 41420027, // 2x Solemn Judgment
+			1362589, 1362589, 1362589, // 3x Photon Crusher
+			423705, 423705, 423705, // 3x Gearfried
+			1557341, 1557341, 1557341, // 3x Rose, Warrior of Revenge
 			63977008, 63977008, 63977008, // 3x Junk Synchron
-			59438930,                     // 1x Ghost Ogre
-			81439173,                     // 1x Foolish Burial
-			8267140, 8267140,             // 2x Cosmic Cyclone
+			59438930,         // 1x Ghost Ogre
+			81439173,         // 1x Foolish Burial
+			8267140, 8267140, // 2x Cosmic Cyclone
 			53582587, 94192409, 44095762, // 3 traps
 		},
 		Extra: []uint32{84013237, 44508094, 84815190, 65741786, 38342335},
@@ -315,25 +315,25 @@ func TestOptimizeRatiosTwoStageSimDeterministic(t *testing.T) {
 			89631139, 89631139, 89631139, // 3x Blue-Eyes (bricks)
 			74677422, 74677422, 74677422, // 3x Red-Eyes (bricks)
 			46986414, 46986414, 46986414, // 3x Dark Magician (bricks)
-			32807846,                     // 1x ROTA
-			55144522,                     // 1x Pot of Greed
-			70368879,                     // 1x Upstart Goblin
-			83764718,                     // 1x Monster Reborn
-			14558127,                     // 1x Ash Blossom
-			10045474,                     // 1x Infinite Impermanence
-			97268402,                     // 1x Effect Veiler
-			12580477,                     // 1x Raigeki
-			18144506,                     // 1x Feather Duster
-			82732705, 82732705,           // 2x Skill Drain
-			41420027, 41420027,           // 2x Solemn Judgment
-			1362589, 1362589, 1362589,    // 3x Photon Crusher
-			423705, 423705, 423705,       // 3x Gearfried
-			1557341, 1557341, 1557341,    // 3x Rose
+			32807846,           // 1x ROTA
+			55144522,           // 1x Pot of Greed
+			70368879,           // 1x Upstart Goblin
+			83764718,           // 1x Monster Reborn
+			14558127,           // 1x Ash Blossom
+			10045474,           // 1x Infinite Impermanence
+			97268402,           // 1x Effect Veiler
+			12580477,           // 1x Raigeki
+			18144506,           // 1x Feather Duster
+			82732705, 82732705, // 2x Skill Drain
+			41420027, 41420027, // 2x Solemn Judgment
+			1362589, 1362589, 1362589, // 3x Photon Crusher
+			423705, 423705, 423705, // 3x Gearfried
+			1557341, 1557341, 1557341, // 3x Rose
 			63977008, 63977008, 63977008, // 3x Junk Synchron
-			59438930,                     // 1x Ghost Ogre
-			81439173,                     // 1x Foolish Burial
-			8267140, 8267140,             // 2x Cosmic Cyclone
-			53582587, 94192409,           // 2 traps
+			59438930,         // 1x Ghost Ogre
+			81439173,         // 1x Foolish Burial
+			8267140, 8267140, // 2x Cosmic Cyclone
+			53582587, 94192409, // 2 traps
 		},
 		Extra: []uint32{84013237, 44508094, 84815190, 65741786},
 	}
@@ -437,7 +437,7 @@ func TestExtraDeckAuditAndLockConflicts(t *testing.T) {
 
 	// Now add Number 39: Utopia (Rank 4 Xyz) and Rose, Warrior of Revenge (Lv4 FIRE Tuner):
 	// AA-ZEUS, Stardust Dragon, and Hiita must all become summonable!
-	deck.Main = append(deck.Main, 1557341)  // Rose, Warrior of Revenge (Lv4 FIRE Tuner)
+	deck.Main = append(deck.Main, 1557341)    // Rose, Warrior of Revenge (Lv4 FIRE Tuner)
 	deck.Extra = append(deck.Extra, 84013237) // Number 39: Utopia (Rank 4 Xyz)
 	audit2 := AuditExtraDeck(deck, lookup)
 	byCode2 := make(map[uint32]ExtraDeckAuditEntry, len(audit2.Entries))

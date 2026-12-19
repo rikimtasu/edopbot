@@ -2,11 +2,12 @@
 
 100% offline, non-LLM, non-neural-net, deck-agnostic standalone EDOPro bot, native desktop GUI deck builder, off-meta brewer, headless self-play arena, and GA ratio optimizer in Go.
 
-## Highlights (v1.6.2)
+## Highlights (v1.7.0)
 
-- **Deck-Agnostic Search Engine**: Shadow-state MO-ISMCTS (Smooth-UCT, LGRF, GRAVE, RHEA, belief tracking), tapered board evaluation (`data/eval_weights.json`), mined `.yrpX` replay priors (`data/replay_priors.json`), Bo3 carryover, and live posture adaptation.
-- **Broad Card-Effect Coverage**: 28-flag PSCT & Lua effect classification across Monsters, Spells, Traps, and specialty mechanics (negates, non-destruction/non-targeting removal, control steal, GY disruption, floodgates, battle tricks, Flip/Pendulum/self-mill/hand-rip/alt-win), plus material and tribute cancel-loop protection.
-- **100% Offline Deck Builder & Arena**: Native desktop GUI (`edopgui.exe`), TCG/OCG/Master Duel banlists, EN/JP search, off-meta synergy brewer, GA ratio optimizer, and headless `ocgcore` self-play arena with EDOPro `.yrpX` replay export.
+- **Deck-Agnostic Search Engine**: Shadow-state MO-ISMCTS (Smooth-UCT, LGRF, GRAVE, RHEA, belief tracking), tapered board evaluation (`data/eval_weights.json`), mined `.yrpX` replay priors (`data/replay_priors.json`), optional card-specific tactical overrides (`data/card_overrides.json`), Bo3 carryover, and live posture adaptation.
+- **Broad Card-Effect Coverage & Chain Context**: 28-flag PSCT & Lua effect classification across Monsters, Spells, Traps, and specialty mechanics, value-ranked multi-card subset selection for large `SelectCard`/`SelectTribute` pools, live resolving/negated chain-link tracking (`MsgChainSolving`/`MsgChainNegated`), and material/tribute cancel-loop protection.
+- **Online Playtesting & Arena Analytics**: Bo3 match rooms (`-match`), lobby timeouts, optional chat greetings, live `.yrpX` recording, per-duel JSONL decision traces (`-trace-dir`), head-to-head matchup counter matrices (`-matrix-out`), and league snapshot gauntlets (`-gauntlet-dir`).
+- **100% Offline Deck Builder**: Native desktop GUI (`edopgui.exe`), TCG/OCG/Master Duel banlists, EN/JP search, off-meta synergy brewer, and GA ratio optimizer.
 
 ## Quick Start: Duel the Bot in EDOPro Client
 
@@ -29,9 +30,10 @@
      ```
    - EDOPBot automatically waits for the host (`-wait`), negotiates `ClientVersion` (`VERERROR2` auto-reconnect), repairs banlist violations if needed, uploads the `.ydk` deck, marks **Ready**, plays RPS, selects turn order (`-go-first`), confirms turn timers, handles rematches, and duels using the offline card index, mined replay priors (`data/replay_priors.json`), and live shadow-state multi-level ISMCTS engine.
 
-### Create-Room Mode (for Remote/Local EDOPro Servers)
+### Create-Room & Online Playtesting Mode (for Remote/Local EDOPro Servers)
 ```powershell
-.\bin\edopbot.exe -mode create -host 127.0.0.1 -port 7911 -room "EDOPBot" -pass "" -deck .\decks\starter_warrior.ydk
+# Create a Bo3 room with chat greeting, live .yrpX recording, and JSONL decision traces
+.\bin\edopbot.exe -mode create -host 127.0.0.1 -port 7911 -room "EDOPBot" -match -chat -greeting "GLHF!" -lobby-timeout 10m -deck .\decks\starter_warrior.ydk -replay-dir .\replay\live -trace-dir .\replay\traces
 ```
 
 ## Offline Desktop GUI, Batch Builder & Off-Meta Brewer
@@ -94,8 +96,11 @@ Test decks offline at full `ocgcore` speed, export EDOPro-playable `.yrpX` repla
 # Parallel round-robin tournament across a folder of .ydk decks (or comma-separated archetypes/paths)
 .\bin\arena.exe -roster .\decks\meta_tcg -games 2 -parallel 4 -think 60ms -game-timeout 20s -replay-dir .\replay\meta_tcg -mine-out .\data\replay_priors.json
 
-# Turbo sweep (tactical + replay priors only, no rollouts)
-.\bin\arena.exe -roster .\decks\meta_tcg -games 2 -parallel 6 -think 0 -game-timeout 15s -replay-dir .\replay\meta_tcg -mine-out .\data\replay_priors.json
+# Round-robin with head-to-head counter matrix export (.csv or .json) + JSONL decision traces
+.\bin\arena.exe -roster .\decks\meta_tcg -games 4 -parallel 4 -matrix-out .\replay\matrix.csv -trace-dir .\replay\traces
+
+# League snapshot gauntlet (pit current bot against a folder of saved search_config / eval_weights snapshots)
+.\bin\arena.exe -deck-a .\decks\labrynth_ocg_opt.ydk -deck-b .\decks\traptrix_ocg_opt.ydk -games 6 -gauntlet-dir .\data\snapshots
 
 # Standalone offline .yrpX replay miner (also works on your own EDOPro replay folder)
 .\bin\replayminer.exe -dir .\replay\meta_tcg -out .\data\replay_priors.json
@@ -125,8 +130,9 @@ go build -trimpath -ldflags="-s -w" -o ./bin/arena.exe ./cmd/arena
 go build -trimpath -ldflags="-s -w" -o ./bin/replayminer.exe ./cmd/replayminer
 go build -trimpath -ldflags="-s -w -H=windowsgui" -o ./bin/edopgui.exe ./cmd/edopgui
 
-# 4. Run full test suite
+# 4. Run full test suite (or package a full Windows release zip + SHA256 checksum)
 go test -count=1 ./...
+.\scripts\package_release.ps1 -Version v1.7.0
 ```
 
 ## Credits & Acknowledgments
@@ -135,6 +141,8 @@ EDOPBot is built on top of and inspired by the work of the open-source Yu-Gi-Oh 
 
 - **[MyGo](https://github.com/egoist/mygo)** by [@egoist](https://github.com/egoist) — Pure-Go cross-platform native desktop GUI framework powering `edopgui.exe` and `deckopt -gui` (native WebView2/WKWebView/WebKitGTK windows, custom in-process protocol, OS file dialogs, and application menus).
 - **[ProjectIgnis / EDOPro](https://github.com/ProjectIgnis)** (`ygopro-core`, `CardScripts`, `LFLists`, `BabelCDB`) — Core Yu-Gi-Oh! duel simulation engine, Lua card scripts, English card database, `.yrpX` replay format, and official TCG/OCG banlist files.
+- **[WindBot (`IceYGO/windbot`)](https://github.com/IceYGO/windbot)** & **[ProjectIgnis / WindBot-Ignite](https://github.com/ProjectIgnis/WindBot-Ignite)** — Inspiration for per-card tactical overrides (`data/card_overrides.json`), lobby chat etiquette, and online real-player testing workflows.
+- **[Galatea-Core](https://github.com/Noctfom/Galatea-Core)** by [@Noctfom](https://github.com/Noctfom) — Inspiration for per-duel JSONL decision traces (`-trace-dir`), value-ranked multi-card selection, resolving chain-link context, head-to-head matchup counter matrices, league snapshot gauntlets, and SHA256 release packaging.
 - **[MyCard / ygopro-database](https://github.com/mycard/ygopro-database)** & **MyCard Arena** — Offline localized Japanese card database (`locales/ja-JP/cards.cdb`), official English/Japanese archetype setcode strings (`strings.conf`), and optional OCG ranked analytics.
 - **[YGOPRODeck](https://ygoprodeck.com)**, **[Yu-Gi-Oh! Meta](https://www.yugiohmeta.com)** & **[Master Duel Meta](https://www.masterduelmeta.com)** — Optional on-demand tournament meta deck-type breakdowns, staple pools, and Master Duel banlist / released card pool data.
 - **[modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite)** — Pure-Go SQLite driver used to read `cards.cdb`, `cards_ja.cdb`, and `card_index.db` offline.

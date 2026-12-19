@@ -12,9 +12,9 @@ import (
 
 // LockProfile summarizes summoning/attribute/race restrictions imposed by an engine package.
 type LockProfile struct {
-	AllowedAttrs     uint32 `json:"allowed_attrs,omitempty"`     // non-zero => locks to these attributes
-	AllowedRaces     uint64 `json:"allowed_races,omitempty"`     // non-zero => locks to these races
-	LocksExtraDeck   bool   `json:"locks_extra_deck,omitempty"`  // restricts Extra Deck summons
+	AllowedAttrs     uint32 `json:"allowed_attrs,omitempty"`      // non-zero => locks to these attributes
+	AllowedRaces     uint64 `json:"allowed_races,omitempty"`      // non-zero => locks to these races
+	LocksExtraDeck   bool   `json:"locks_extra_deck,omitempty"`   // restricts Extra Deck summons
 	LocksToArchetype bool   `json:"locks_to_archetype,omitempty"` // strict archetype-only lock
 }
 

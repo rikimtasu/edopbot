@@ -41,6 +41,13 @@ func main() {
 	handChoice := flag.Int("hand", 2, "RPS choice: 1=Scissors, 2=Rock, 3=Paper")
 	goFirst := flag.Bool("go-first", true, "Choose to go first when winning RPS")
 	rematch := flag.Bool("rematch", true, "Automatically accept rematches")
+	matchMode := flag.Bool("match", false, "When -mode=create, host a Best-of-3 Match room instead of Single")
+	enableChat := flag.Bool("chat", false, "Send polite [AI] lobby greeting and GG chat messages (recommended for online testing)")
+	greeting := flag.String("greeting", "", "Custom lobby greeting when -chat is enabled")
+	lobbyTimeout := flag.Duration("lobby-timeout", 0, "Max idle wait in lobby before rehosting in -loop mode (e.g. 10m)")
+	replayDir := flag.String("replay-dir", "", "Optional directory to save live duels as EDOPro-playable .yrpX replays")
+	traceDir := flag.String("trace-dir", "", "Optional directory to save per-decision JSONL traces for inspection")
+	deckDir := flag.String("deck-dir", "", "Optional directory of .ydk decks to rotate through on each -loop session")
 	waitForHost := flag.Bool("wait", true, "Keep retrying until EDOPro host is listening")
 	loop := flag.Bool("loop", false, "After a duel finishes, wait and join the next room")
 	verbose := flag.Bool("verbose", false, "Log every prompt decision")
@@ -71,6 +78,37 @@ func main() {
 		log.Printf("Note: deck-type catalog unavailable (%v); opponent archetype inference disabled", cerr)
 	}
 
+	var deckPool []*deckbuilder.Deck
+	if strings.TrimSpace(*deckDir) != "" {
+		entries, derr := os.ReadDir(*deckDir)
+		if derr != nil {
+			log.Fatalf("Failed to read -deck-dir %q: %v", *deckDir, derr)
+		}
+		var banlists *deckbuilder.BanlistCatalog
+		if strings.TrimSpace(*format) != "" {
+			banlists, _ = deckbuilder.LoadBanlistCatalog(*lflistsDir)
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".ydk") {
+				continue
+			}
+			d, lerr := deckbuilder.LoadYDK(filepath.Join(*deckDir, e.Name()))
+			if lerr != nil {
+				continue
+			}
+			if banlists != nil {
+				bl := banlists.Get(*format)
+				if issues := deckbuilder.ValidateWithBanlist(d, lookup, bl); len(issues) > 0 {
+					d, _ = deckbuilder.RepairDeckForBanlist(d, lookup, bl)
+				}
+			}
+			deckPool = append(deckPool, d)
+		}
+		if len(deckPool) > 0 {
+			log.Printf("Loaded %d decks from %s for session rotation", len(deckPool), *deckDir)
+		}
+	}
+
 	var deck *deckbuilder.Deck
 	if strings.TrimSpace(*autoBuild) != "" {
 		banlists, berr := deckbuilder.LoadBanlistCatalog(*lflistsDir)
@@ -98,6 +136,8 @@ func main() {
 		}
 		deck = res.Deck
 		log.Printf("Auto-built %s deck (%s | mode=%s)", res.DeckTypeName, res.Banlist.Name, res.SourceMode)
+	} else if len(deckPool) > 0 {
+		deck = deckPool[0]
 	} else {
 		deck, err = deckbuilder.LoadYDK(*deckPath)
 		if err != nil {
@@ -150,33 +190,57 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	chatGreet := ""
+	chatEnd := ""
+	if *enableChat {
+		chatGreet = strings.TrimSpace(*greeting)
+		if chatGreet == "" {
+			chatGreet = "[AI] EDOPBot (offline Go AI) — casual testing, GLHF!"
+		}
+		chatEnd = "GG!"
+	}
+
 	runner := botrunner.NewRunner()
+	sessionIdx := 0
 	for {
+		curDeck := deck
+		if len(deckPool) > 0 {
+			curDeck = deckPool[sessionIdx%len(deckPool)]
+			log.Printf("Session #%d deck: %s (%d Main / %d Extra / %d Side)",
+				sessionIdx+1, curDeck.Name, len(curDeck.Main), len(curDeck.Extra), len(curDeck.Side))
+		}
+		sessionIdx++
 		if err := runner.RunSession(ctx, botrunner.RunConfig{
 			Client: protocol.ClientConfig{
-				Protocol:    dialect,
-				ProVersion:  uint16(proVer),
-				Verbose:     *verbose,
-				Host:        *host,
-				Port:        *port,
-				Name:        *name,
-				Pass:        *pass,
-				RoomName:    *roomName,
-				Mode:        *mode,
-				MainDeck:    deck.Main,
-				ExtraDeck:   deck.Extra,
-				SideDeck:    deck.Side,
-				HandChoice:  uint8(*handChoice),
-				PreferFirst: *goFirst,
-				AutoRematch: *rematch,
-				WaitForHost: *waitForHost,
-				Version:     ver,
+				Protocol:     dialect,
+				ProVersion:   uint16(proVer),
+				Verbose:      *verbose,
+				Host:         *host,
+				Port:         *port,
+				Name:         *name,
+				Pass:         *pass,
+				RoomName:     *roomName,
+				Mode:         *mode,
+				MainDeck:     curDeck.Main,
+				ExtraDeck:    curDeck.Extra,
+				SideDeck:     curDeck.Side,
+				HandChoice:   uint8(*handChoice),
+				PreferFirst:  *goFirst,
+				AutoRematch:  *rematch,
+				Match:        *matchMode,
+				ChatGreeting: chatGreet,
+				ChatDuelEnd:  chatEnd,
+				LobbyTimeout: *lobbyTimeout,
+				WaitForHost:  *waitForHost,
+				Version:      ver,
 			},
 			Engine:      engine,
 			Pool:        pool,
 			Lookup:      lookup,
 			Catalog:     catalog,
 			Format:      *format,
+			ReplayDir:   *replayDir,
+			TraceDir:    *traceDir,
 			ThinkBudget: *think,
 			Verbose:     *verbose,
 			OnLog: func(line string) {

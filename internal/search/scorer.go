@@ -390,6 +390,7 @@ type CardLookup struct {
 	ReplayPriors     *ReplayPriors
 	EvalWeights      *EvalWeights
 	SearchConfig     *TunedSearchConfig
+	CardOverrides    *CardOverrides
 }
 
 func (l *CardLookup) Weights() *EvalWeights {
@@ -492,6 +493,7 @@ func LoadCardLookup(indexDBPath string) (*CardLookup, error) {
 	priorsPath := filepath.Join(filepath.Dir(indexDBPath), "replay_priors.json")
 	weightsPath := filepath.Join(filepath.Dir(indexDBPath), "eval_weights.json")
 	searchCfgPath := filepath.Join(filepath.Dir(indexDBPath), "search_config.json")
+	overridesPath := filepath.Join(filepath.Dir(indexDBPath), "card_overrides.json")
 	return &CardLookup{
 		Cards:            cards,
 		SynergyAdj:       adj,
@@ -502,6 +504,7 @@ func LoadCardLookup(indexDBPath string) (*CardLookup, error) {
 		ReplayPriors:     LoadReplayPriorsIfExists(priorsPath),
 		EvalWeights:      LoadEvalWeightsIfExists(weightsPath),
 		SearchConfig:     LoadSearchConfigIfExists(searchCfgPath),
+		CardOverrides:    LoadCardOverridesIfExists(overridesPath),
 	}, nil
 }
 
@@ -1299,6 +1302,9 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					}
 					sc -= selfHarmActivationPenalty(cd, st, me, lookup)
 				}
+				if lookup != nil && lookup.CardOverrides != nil {
+					sc += lookup.CardOverrides.IdleAdjustment(pr.Activatables[idx].Code, me, st)
+				}
 				return capIfLethal(sc)
 			}
 		case 6: // To Battle Phase
@@ -1448,6 +1454,10 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					// Never negate our own effect!
 					return -8.0
 				}
+				if isNegate && topLink != nil && topIsOpponent && topLink.Negated {
+					// Do not waste a negate on an opponent chain link that is already negated/disabled.
+					return -6.0
+				}
 				// Board-protection Spells/Traps (e.g. Starlight Road, Huge Revolution, My Body as a Shield, Forbidden Lance):
 				// strongly chain against opponent board breakers/removal; hold on an empty chain.
 				if eff.Has(EffBoardProtectST) && !isNegate {
@@ -1560,6 +1570,12 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 						threat += 0.65
 						urgent = true
 					}
+					if lookup != nil && lookup.CardOverrides != nil {
+						if oppOv := lookup.CardOverrides.Get(topLink.Code); oppOv != nil && oppOv.MustNegateBeforeEffect {
+							threat += 0.8
+							urgent = true
+						}
+					}
 					if st != nil && st.Players[me].LP > 0 && oppTotalATK(st, opp, lookup) >= st.Players[me].LP {
 						threat += 0.55
 						urgent = true
@@ -1578,7 +1594,15 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					if !(cd.RoleMask.Has(carddb.RoleOmniNegate) || cd.Scores[carddb.IdxOmniNegate] >= 0.5) {
 						economyBonus += 0.6
 					}
-					return 2.5 + threat*7.5 + economyBonus + cd.Scores[carddb.IdxNegate]*1.0
+					ovDelta := 0.0
+					if lookup != nil && lookup.CardOverrides != nil {
+						ovDelta = lookup.CardOverrides.ChainAdjustment(ch.Code, topLink, true, true)
+					}
+					return 2.5 + threat*7.5 + economyBonus + cd.Scores[carddb.IdxNegate]*1.0 + ovDelta
+				}
+				ovDelta := 0.0
+				if lookup != nil && lookup.CardOverrides != nil {
+					ovDelta = lookup.CardOverrides.ChainAdjustment(ch.Code, topLink, false, true)
 				}
 				if st != nil && st.TurnPlayer == opp && (oppMonsters > 0 || countSZone(st.Players[opp]) > 0) {
 					// On an empty chain, avoid firing Trap disruptions when all opponent monsters are Trap-immune,
@@ -1588,17 +1612,21 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 						return -2.0
 					}
 					if isNegate && !isLingerDrawHT && !hasOppContinuousOrBossThreat(st, opp, lookup) {
-						return 1.0 // Below Pass (2.0): wait for an activated choke-point effect
+						return 1.0 + ovDelta // Below Pass (2.0): wait for an activated choke-point effect
 					}
-					return 6.5
+					return 6.5 + ovDelta
 				}
-				return 0.5
+				return 0.5 + ovDelta
+			}
+			ovDelta := 0.0
+			if lookup != nil && lookup.CardOverrides != nil {
+				ovDelta = lookup.CardOverrides.ChainAdjustment(ch.Code, topLink, topIsOpponent, false)
 			}
 			// Proactive chainable starters/extenders/triggers
 			if isOwnTrigger && preferChainBlock {
-				return 11.0 + cd.Scores[carddb.IdxStarter]*2.0 + cd.Scores[carddb.IdxExtender]
+				return 11.0 + cd.Scores[carddb.IdxStarter]*2.0 + cd.Scores[carddb.IdxExtender] + ovDelta
 			}
-			return 5.5 + cd.Scores[carddb.IdxStarter]*2.0 + cd.Scores[carddb.IdxExtender]*1.5 + cd.Scores[carddb.IdxDrawPower]*2.5
+			return 5.5 + cd.Scores[carddb.IdxStarter]*2.0 + cd.Scores[carddb.IdxExtender]*1.5 + cd.Scores[carddb.IdxDrawPower]*2.5 + ovDelta
 		}
 
 	case *protocol.SelectEffectYNPrompt:
@@ -2193,6 +2221,12 @@ func ownSacrificeCost(code uint32, con, loc uint8, seq uint32, hint uint64, st *
 	if protection := activeMonsterSacrificePenalty(code, con, loc, seq, st, lookup); protection > 0 {
 		cost += protection
 	}
+	if lookup != nil && lookup.CardOverrides != nil {
+		cost += lookup.CardOverrides.SacrificeDelta(code)
+		if cost < 0 {
+			cost = 0
+		}
+	}
 	return cost
 }
 
@@ -2502,6 +2536,9 @@ func opponentThreatValue(code uint32, con, loc uint8, seq uint32, st *state.Boar
 			}
 		}
 	}
+	if lookup != nil && lookup.CardOverrides != nil {
+		val += lookup.CardOverrides.ThreatDelta(code)
+	}
 	return val
 }
 
@@ -2586,12 +2623,34 @@ func cardAcquireValue(cd *carddb.CardRecord, loc uint8, hint uint64) float64 {
 
 func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint64, st *state.BoardState, lookup *CardLookup) float64 {
 	ctrl := item.Loc.Controller & 0x1
+	var resolvingOwnEff MonsterEffectMask
+	var resolvingOwnCard *carddb.CardRecord
+	if hint == 0 && st != nil && lookup != nil {
+		rl := st.ResolvingLink()
+		if rl == nil && len(st.CurrentChain) > 0 {
+			rl = &st.CurrentChain[len(st.CurrentChain)-1]
+		}
+		if rl != nil && (rl.Controller&0x1) == me {
+			resolvingOwnEff = lookup.MonsterEffects(rl.Code)
+			resolvingOwnCard = lookup.Get(rl.Code)
+		}
+	}
+	isResolvingRemoval := resolvingOwnEff.Has(EffNonDestructRemoval|EffBackrowRemoval|EffControlSteal|EffFlipOrStatDebuff|EffGYDisruption|EffTributeOppRemove) ||
+		(resolvingOwnCard != nil && resolvingOwnCard.RoleMask.Has(carddb.RoleBoardBreaker|carddb.RoleQuickDisruption))
+
 	if ctrl == opp {
 		if hint == protocol.HintMsgAttackTarget {
 			return scoreBattleTarget(item, me, st, lookup)
 		}
-		return 6.0 + opponentThreatValue(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, st, lookup) -
-			opponentProtectionPenalty(item.Code, hint, lookup)
+		targetPen := opponentProtectionPenalty(item.Code, hint, lookup)
+		if lookup != nil && lookup.CardOverrides != nil {
+			targetPen += lookup.CardOverrides.TargetPenalty(item.Code)
+		}
+		bonus := 0.0
+		if isResolvingRemoval {
+			bonus = 3.0
+		}
+		return 6.0 + bonus + opponentThreatValue(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, st, lookup) - targetPen
 	}
 	if isCostOrRemovalHint(hint) {
 		return -ownSacrificeCost(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, hint, st, lookup)
@@ -2599,11 +2658,19 @@ func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint
 	if isBeneficialHint(hint) {
 		return cardAcquireValue(lookup.Get(item.Code), item.Loc.Location, hint)
 	}
+	// When resolving our own removal link with no explicit HINT_SELECTMSG, avoid targeting our own field cards.
+	if isResolvingRemoval && (uint32(item.Loc.Location) == protocol.LocationMZone || uint32(item.Loc.Location) == protocol.LocationSZone) {
+		return -ownSacrificeCost(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, protocol.HintMsgDestroy, st, lookup)
+	}
 	switch uint32(item.Loc.Location) {
 	case protocol.LocationHand:
 		return -ownSacrificeCost(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, hint, st, lookup)
 	case protocol.LocationDeck, protocol.LocationGrave, protocol.LocationExtra, protocol.LocationRemoved:
-		return cardAcquireValue(lookup.Get(item.Code), item.Loc.Location, hint)
+		acq := cardAcquireValue(lookup.Get(item.Code), item.Loc.Location, hint)
+		if resolvingOwnEff.Has(EffSearchTutor|EffSummonSpell) || (resolvingOwnCard != nil && resolvingOwnCard.RoleMask.Has(carddb.RoleStarter|carddb.RoleExtender)) {
+			acq += 1.5
+		}
+		return acq
 	default:
 		return cardAcquireValue(lookup.Get(item.Code), item.Loc.Location, hint) * 0.5
 	}

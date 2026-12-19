@@ -71,12 +71,12 @@ func buildSearchTestLookup() *search.CardLookup {
 			RoleMask:  carddb.RoleBossPayoff | carddb.RoleNegate,
 		},
 		10045474: {
-			ID:        10045474,
-			Name:      "Infinite Impermanence",
-			Desc:      "Target 1 face-up monster your opponent controls; negate its effects.",
-			Type:      protocol.TypeTrap,
-			OT:        3,
-			RoleMask:  carddb.RoleHandTrap | carddb.RoleNegate,
+			ID:       10045474,
+			Name:     "Infinite Impermanence",
+			Desc:     "Target 1 face-up monster your opponent controls; negate its effects.",
+			Type:     protocol.TypeTrap,
+			OT:       3,
+			RoleMask: carddb.RoleHandTrap | carddb.RoleNegate,
 		},
 	}
 	cards[8240199].Scores[carddb.IdxStarter] = 0.85

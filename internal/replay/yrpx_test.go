@@ -160,4 +160,3 @@ func TestMineDirectoryYRPXAndScorerIntegration(t *testing.T) {
 		t.Fatalf("expected ReplayPriors to boost hand-trap score on mined chokeCard: base=%.2f boosted=%.2f", baseScore, boostedScore)
 	}
 }
-

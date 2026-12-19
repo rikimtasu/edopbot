@@ -2,6 +2,9 @@ package search
 
 import (
 	"encoding/binary"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -1216,5 +1219,268 @@ func TestMaterialCancelLoopPrevention(t *testing.T) {
 	scSelCancel := ScorePromptAction(selMat, protocol.EncodeI32Response(-1), st, lookup)
 	if scSelMat <= scSelCancel {
 		t.Fatalf("SelectCardPrompt material cancel (%.2f) must not beat selecting materials (%.2f)", scSelCancel, scSelMat)
+	}
+}
+
+func TestCardOverridesIntegration(t *testing.T) {
+	// Verify the shipped data/card_overrides.json parses cleanly.
+	loaded, err := LoadCardOverrides("../../data/card_overrides.json")
+	if err != nil {
+		t.Fatalf("LoadCardOverrides(data/card_overrides.json) failed: %v", err)
+	}
+	if len(loaded.Cards) == 0 {
+		t.Fatalf("expected non-empty cards in data/card_overrides.json")
+	}
+
+	terra := &carddb.CardRecord{ID: 73628505, Name: "Terraforming", Type: protocol.TypeSpell}
+	desires := &carddb.CardRecord{ID: 35261759, Name: "Pot of Desires", Type: protocol.TypeSpell}
+	sphere := &carddb.CardRecord{ID: 10000080, Name: "Sphere Mode", Type: protocol.TypeMonster | protocol.TypeEffect}
+	vanilla := &carddb.CardRecord{ID: 99201, Name: "Targetable Monster", Type: protocol.TypeMonster | protocol.TypeNormal, ATK: 2000}
+	maxx := &carddb.CardRecord{ID: 23434538, Name: "Maxx C", Type: protocol.TypeMonster | protocol.TypeEffect}
+	ash := &carddb.CardRecord{ID: 14558127, Name: "Ash Blossom", Type: protocol.TypeMonster | protocol.TypeEffect}
+	ash.RoleMask = carddb.RoleHandTrap | carddb.RoleNegate
+	ash.Scores[carddb.IdxHandTrap] = 1.0
+	ash.Scores[carddb.IdxNegate] = 1.0
+
+	lookup := &CardLookup{
+		Cards: map[uint32]*carddb.CardRecord{
+			73628505: terra,
+			35261759: desires,
+			10000080: sphere,
+			99201:    vanilla,
+			23434538: maxx,
+			14558127: ash,
+		},
+		CardOverrides: loaded,
+	}
+
+	// 1. PreferAfter: Pot of Desires waits for unactivated Terraforming in hand.
+	st := state.NewBoardState()
+	st.Turn = 1
+	st.TurnPlayer = 0
+	st.Phase = protocol.PhaseMain1
+	st.Players[0].Hand = []state.CardInstance{{Code: 73628505}, {Code: 35261759}}
+	idle := &protocol.SelectIdleCmdPrompt{
+		PlayerID: 0,
+		Activatables: []protocol.ActivatableCard{
+			{Code: 73628505, Location: uint8(protocol.LocationHand), Sequence: 0},
+			{Code: 35261759, Location: uint8(protocol.LocationHand), Sequence: 1},
+		},
+	}
+	scTerra := ScorePromptAction(idle, protocol.EncodeCmdResponse(5, 0), st, lookup)
+	scDesires := ScorePromptAction(idle, protocol.EncodeCmdResponse(5, 1), st, lookup)
+	if scTerra <= scDesires {
+		t.Fatalf("expected Terraforming (%.2f) to outscore Pot of Desires (%.2f) via prefer_after override", scTerra, scDesires)
+	}
+
+	// 2. AvoidTargeting: targeting Sphere Mode scores strictly lower than targeting a normal monster.
+	st.LastSelectHint[0] = protocol.HintMsgDestroy
+	selTarget := &protocol.SelectCardPrompt{
+		PlayerID: 0,
+		Min:      1,
+		Max:      1,
+		Cards: []protocol.SelectCardItem{
+			{Code: 10000080, Loc: protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 0}},
+			{Code: 99201, Loc: protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 1}},
+		},
+	}
+	scSphere := ScorePromptAction(selTarget, protocol.EncodeCardListResponse([]uint32{0}), st, lookup)
+	scVanilla := ScorePromptAction(selTarget, protocol.EncodeCardListResponse([]uint32{1}), st, lookup)
+	if scSphere >= scVanilla {
+		t.Fatalf("expected avoid_targeting Sphere Mode (%.2f) to score below normal target (%.2f)", scSphere, scVanilla)
+	}
+
+	// 3. MustNegateBeforeEffect: Ash Blossom strongly fires on opponent Maxx "C" chain link.
+	st.CurrentChain = []state.ChainLink{{Code: 23434538, Controller: 1}}
+	chainPrompt := &protocol.SelectChainPrompt{
+		PlayerID: 0,
+		Chains: []protocol.ChainItem{
+			{Code: 14558127, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 0}},
+		},
+	}
+	scAsh := ScorePromptAction(chainPrompt, protocol.EncodeI32Response(0), st, lookup)
+	scPass := ScorePromptAction(chainPrompt, protocol.EncodeI32Response(-1), st, lookup)
+	if scAsh <= scPass+5.0 {
+		t.Fatalf("expected Ash vs must_negate_before_effect Maxx C (%.2f) to strongly beat Pass (%.2f)", scAsh, scPass)
+	}
+}
+
+func TestDecisionTraceWriter(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nested", "duel_001.trace.jsonl")
+	w, err := NewTraceWriter(path)
+	if err != nil {
+		t.Fatalf("NewTraceWriter: %v", err)
+	}
+
+	st := state.NewBoardState()
+	st.Turn = 2
+	st.Phase = protocol.PhaseMain1
+	st.Players[0].LP = 8000
+	st.Players[1].LP = 6400
+
+	lookup := &CardLookup{
+		Cards: map[uint32]*carddb.CardRecord{
+			14558127: {ID: 14558127, Type: protocol.TypeMonster | protocol.TypeEffect, ATK: 0, Level: 3},
+		},
+	}
+	prompt := &protocol.SelectChainPrompt{
+		PlayerID: 0,
+		Chains: []protocol.ChainItem{
+			{Code: 14558127, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 0}},
+		},
+	}
+	chosen := protocol.EncodeI32Response(0)
+	entry := BuildDecisionTraceEntry(1, st, prompt, SearchResult{Score: 12.5, Simulations: 48, MaxDepth: 4}, chosen, lookup, "Snake-Eye", false)
+	if err := w.Record(entry); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 JSONL line, got %d", len(lines))
+	}
+	var got DecisionTraceEntry
+	if err := json.Unmarshal([]byte(lines[0]), &got); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if got.Step != 1 || got.Turn != 2 || got.PromptName != "SelectChain" || got.InferredOppArch != "Snake-Eye" {
+		t.Fatalf("unexpected trace entry: %+v", got)
+	}
+	if len(got.TopCandidates) < 2 {
+		t.Fatalf("expected fallback TopCandidates (>=2), got %d", len(got.TopCandidates))
+	}
+	if got.ChosenKey == "" {
+		t.Fatalf("expected non-empty ChosenKey")
+	}
+}
+
+func TestSmartSelectCardSubsetsFindsLateHighValueTargets(t *testing.T) {
+	st := state.NewBoardState()
+	st.SelfPlayer = 0
+	st.LastSelectHint[0] = protocol.HintMsgDestroy
+
+	lookup := &CardLookup{
+		Cards: map[uint32]*carddb.CardRecord{
+			1001: {ID: 1001, Name: "Vanilla Own", Type: protocol.TypeMonster, ATK: 500},
+			2001: {ID: 2001, Name: "Opp Boss A", Type: protocol.TypeMonster | protocol.TypeEffect, ATK: 3500, RoleMask: carddb.RoleOmniNegate},
+			2002: {ID: 2002, Name: "Opp Boss B", Type: protocol.TypeMonster | protocol.TypeEffect, ATK: 3200, RoleMask: carddb.RoleNegate},
+		},
+	}
+
+	cards := make([]protocol.SelectCardItem, 12)
+	for i := 0; i < 10; i++ {
+		cards[i] = protocol.SelectCardItem{
+			Code: 1001,
+			Loc:  protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: uint32(i)},
+		}
+	}
+	cards[10] = protocol.SelectCardItem{
+		Code: 2001,
+		Loc:  protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 0},
+	}
+	cards[11] = protocol.SelectCardItem{
+		Code: 2002,
+		Loc:  protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 1},
+	}
+
+	pr := &protocol.SelectCardPrompt{
+		PlayerID: 0,
+		Min:      2,
+		Max:      2,
+		Cards:    cards,
+	}
+	resps, err := LegalResponsesForSearch(pr, st, lookup)
+	if err != nil {
+		t.Fatalf("LegalResponsesForSearch: %v", err)
+	}
+	wantResp := protocol.EncodeCardListResponse([]uint32{10, 11})
+	found := false
+	bestScore := -1e9
+	bestKey := ""
+	for _, r := range resps {
+		sc := ScorePromptAction(pr, r, st, lookup)
+		if sc > bestScore {
+			bestScore = sc
+			bestKey = CanonicalActionKey(pr, r)
+		}
+		if string(r) == string(wantResp) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected LegalResponsesForSearch to include optimal late-index subset {10, 11}")
+	}
+	wantKey := CanonicalActionKey(pr, wantResp)
+	if bestKey != wantKey {
+		t.Fatalf("expected best subset %s, got %s", wantKey, bestKey)
+	}
+}
+
+func TestResolvingAndNegatedChainContext(t *testing.T) {
+	// 1. Negated opponent chain link: do not waste Ash Blossom on an already-negated link.
+	st := state.NewBoardState()
+	st.SelfPlayer = 0
+	st.CurrentChain = []state.ChainLink{
+		{Code: 23434538, Controller: 1},
+	}
+	st.ApplyMsg(protocol.RawMsg{Type: protocol.MsgChainNegated, Body: []byte{1}})
+	if !st.CurrentChain[0].Negated {
+		t.Fatalf("expected CurrentChain[0].Negated to be true after MsgChainNegated")
+	}
+
+	lookup := &CardLookup{
+		Cards: map[uint32]*carddb.CardRecord{
+			14558127: {ID: 14558127, Name: "Ash Blossom", Type: protocol.TypeMonster | protocol.TypeEffect, RoleMask: carddb.RoleHandTrap | carddb.RoleNegate},
+			23434538: {ID: 23434538, Name: "Maxx C", Type: protocol.TypeMonster | protocol.TypeEffect, RoleMask: carddb.RoleHandTrap},
+			3001:     {ID: 3001, Name: "Own NonDestruct Remover", Type: protocol.TypeMonster | protocol.TypeEffect, Desc: "Target 1 card on the field; banish it.", ATK: 2500},
+			3002:     {ID: 3002, Name: "Own Boss", Type: protocol.TypeMonster | protocol.TypeEffect, ATK: 3000, RoleMask: carddb.RoleOmniNegate},
+			3003:     {ID: 3003, Name: "Opp Threat", Type: protocol.TypeMonster | protocol.TypeEffect, ATK: 2800, RoleMask: carddb.RoleNegate},
+		},
+	}
+	chainPrompt := &protocol.SelectChainPrompt{
+		PlayerID: 0,
+		Chains: []protocol.ChainItem{
+			{Code: 14558127, Loc: protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationHand), Sequence: 0}},
+		},
+	}
+	scAsh := ScorePromptAction(chainPrompt, protocol.EncodeI32Response(0), st, lookup)
+	scPass := ScorePromptAction(chainPrompt, protocol.EncodeI32Response(-1), st, lookup)
+	if scAsh >= scPass {
+		t.Fatalf("expected Ash vs already-negated chain link (%.2f) to lose to Pass (%.2f)", scAsh, scPass)
+	}
+
+	// 2. Resolving own removal link with hint == 0: avoid targeting own MZone monster, prefer opp threat.
+	st2 := state.NewBoardState()
+	st2.SelfPlayer = 0
+	st2.CurrentChain = []state.ChainLink{
+		{Code: 3001, Controller: 0},
+	}
+	st2.ApplyMsg(protocol.RawMsg{Type: protocol.MsgChainSolving, Body: []byte{1}})
+	if rl := st2.ResolvingLink(); rl == nil || rl.Code != 3001 {
+		t.Fatalf("expected ResolvingLink() to return link 3001, got %+v", rl)
+	}
+	ownItem := protocol.SelectCardItem{
+		Code: 3002,
+		Loc:  protocol.LocInfo{Controller: 0, Location: uint8(protocol.LocationMZone), Sequence: 0},
+	}
+	oppItem := protocol.SelectCardItem{
+		Code: 3003,
+		Loc:  protocol.LocInfo{Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 0},
+	}
+	scOwn := scoreSelectItemDelta(ownItem, 0, 1, 0, st2, lookup)
+	scOpp := scoreSelectItemDelta(oppItem, 0, 1, 0, st2, lookup)
+	if scOwn >= 0 {
+		t.Fatalf("expected resolving removal link with hint=0 to penalize targeting own MZone monster, got %.2f", scOwn)
+	}
+	if scOpp <= scOwn+10.0 {
+		t.Fatalf("expected resolving removal link to strongly prefer opp monster (%.2f) over own (%.2f)", scOpp, scOwn)
 	}
 }

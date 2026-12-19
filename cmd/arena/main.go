@@ -47,6 +47,7 @@ type matchConfig struct {
 	gameTimeout time.Duration
 	baseSeed    uint64
 	replayDir   string
+	traceDir    string
 	verbose     bool
 }
 
@@ -411,9 +412,22 @@ func playMatch(
 		binary.LittleEndian.PutUint16(startBody[15:17], uint16(len(seatBots[1].deck.Extra)))
 		recorded := []replay.Packet{{Message: protocol.MsgStart, Body: startBody}}
 
+		var traceWriter *search.TraceWriter
+		if cfg.traceDir != "" {
+			tracePath := filepath.Join(cfg.traceDir, fmt.Sprintf("%s_g%03d.trace.jsonl", replayPrefix, g))
+			if tw, terr := search.NewTraceWriter(tracePath); terr == nil {
+				traceWriter = tw
+			} else if cfg.verbose {
+				fmt.Printf("  [%s G%02d] trace open error: %v\n", replayPrefix, g, terr)
+			}
+		}
+
 		winner := -1
 		res, err, _ := duel.Step(gameCtx)
 		if err != nil {
+			if traceWriter != nil {
+				_ = traceWriter.Close()
+			}
 			duel.Close()
 			if cancelGame != nil {
 				cancelGame()
@@ -492,9 +506,11 @@ func playMatch(
 					resp = fallbackPromptResponse(pendingPrompt, lookup.Declarable)
 				}
 			}
+			cycleBroke := false
 			if idle, ok := pendingPrompt.(*protocol.SelectIdleCmdPrompt); ok {
 				if override, tripped := guards[ap].Check(boards[ap], idle, resp); tripped {
 					resp = override
+					cycleBroke = true
 				}
 			}
 			// Trivial chain-window passes (14+ per Battle Step) should not burn the decision-step budget.
@@ -504,6 +520,13 @@ func playMatch(
 			}
 			if !isTrivialChainPass {
 				decisionSteps++
+				if traceWriter != nil {
+					oppArch := ""
+					if liveCtxs[ap] != nil {
+						oppArch, _ = search.InferOpponentArchetype(boards[ap], 1-ap, liveCtxs[ap], lookup)
+					}
+					_ = traceWriter.Record(search.BuildDecisionTraceEntry(decisionSteps, boards[ap], pendingPrompt, sres, resp, lookup, oppArch, cycleBroke))
+				}
 			}
 			if cfg.verbose {
 				alts := sres.FormatCandidates(2)
@@ -534,6 +557,9 @@ func playMatch(
 			cancelGame()
 		}
 
+		if traceWriter != nil {
+			_ = traceWriter.Close()
+		}
 		turns := boards[0].Turn
 		lp0 := boards[0].Players[0].LP
 		lp1 := boards[0].Players[1].LP
@@ -625,6 +651,13 @@ func main() {
 	workers := flag.Int("workers", 0, "ocgcore worker threads per pool (0 = auto, up to 16)")
 	parallel := flag.Int("parallel", 0, "Concurrent matchups in round-robin mode (0 = auto, up to 8)")
 	replayDir := flag.String("replay-dir", "./replay/arena", "Directory to save .yrpX replays (empty to disable)")
+	traceDir := flag.String("trace-dir", "", "Optional directory to write per-duel decision trace JSONL files (empty to disable)")
+	matrixOut := flag.String("matrix-out", "", "Optional path (.csv or .json) to export head-to-head matchup counter matrix in -round-robin mode")
+	configA := flag.String("config-a", "", "Optional search_config.json snapshot path for Bot A (1v1 / gauntlet)")
+	configB := flag.String("config-b", "", "Optional search_config.json snapshot path for Bot B (1v1)")
+	weightsA := flag.String("weights-a", "", "Optional eval_weights.json snapshot path for Bot A (1v1 / gauntlet)")
+	weightsB := flag.String("weights-b", "", "Optional eval_weights.json snapshot path for Bot B (1v1)")
+	gauntletDir := flag.String("gauntlet-dir", "", "Optional directory of historical search_config/eval_weights .json snapshots to run a league gauntlet against")
 	mineOut := flag.String("mine-out", "", "Optional output path (e.g. ./data/replay_priors.json) to auto-mine saved replays after the match")
 	mineMerge := flag.Bool("mine-merge", true, "Merge into existing -mine-out replay_priors.json when mining")
 	indexPath := flag.String("index", "./data/card_index.db", "Path to card_index.db")
@@ -711,8 +744,12 @@ func main() {
 		}
 
 		standings := make([]arenaStats, len(bots))
+		idxByName := make(map[string]int, len(bots))
+		h2h := make([][]h2hCell, len(bots))
 		for i, b := range bots {
 			standings[i].name = b.name
+			idxByName[b.name] = i
+			h2h[i] = make([]h2hCell, len(bots))
 		}
 		par := *parallel
 		if par <= 0 {
@@ -773,6 +810,7 @@ func main() {
 						gameTimeout: *gameTimeout,
 						baseSeed:    *seed + uint64(job.matchNum)*100003,
 						replayDir:   *replayDir,
+						traceDir:    *traceDir,
 						verbose:     *verbose,
 					}, fmt.Sprintf("rr_m%02d", job.matchNum))
 
@@ -788,6 +826,9 @@ func main() {
 					standings[job.j].draws += mres.draws
 					standings[job.j].games += *games
 					standings[job.j].totalTurns += mres.totalTurns
+
+					h2h[job.i][job.j] = h2hCell{Wins: mres.winsA, Losses: mres.winsB, Draws: mres.draws, Games: *games}
+					h2h[job.j][job.i] = h2hCell{Wins: mres.winsB, Losses: mres.winsA, Draws: mres.draws, Games: *games}
 
 					firstWins += mres.firstWins
 					secondWins += mres.secondWins
@@ -831,6 +872,14 @@ func main() {
 		if totalSaved > 0 {
 			fmt.Printf("  Saved .yrpX replays      : %d in %s\n", totalSaved, *replayDir)
 		}
+		printMatchupMatrix(standings, idxByName, h2h)
+		if *matrixOut != "" {
+			if err := writeMatchupMatrix(*matrixOut, standings, idxByName, h2h); err != nil {
+				log.Printf("writeMatchupMatrix(%q): %v", *matrixOut, err)
+			} else {
+				fmt.Printf("  Saved matchup matrix     : %s\n", *matrixOut)
+			}
+		}
 	} else {
 		nameA, deckA, err := loadOrBuildDeck(ctx, "Bot A", *deckAPath, *autoA, *format, lookup, catalog, banlists, *seed)
 		if err != nil {
@@ -873,6 +922,7 @@ func main() {
 					gameTimeout: *gameTimeout,
 					baseSeed:    *seed + evalCounter*7919,
 					replayDir:   "",
+					traceDir:    "",
 					verbose:     false,
 				}, fmt.Sprintf("tune_%03d", evalCounter))
 				tot := res.winsA + res.winsB + res.draws
@@ -927,61 +977,80 @@ func main() {
 			}
 		}
 
+		lookupA := cloneLookupWithWeights(lookup, *weightsA)
+		lookupB := cloneLookupWithWeights(lookup, *weightsB)
+		cfgA := buildSearchConfigWithSnapshot(search.Config{ThinkBudget: budgetA, PWConstant: *pwA, BeamWidth: *beamA}, *configA)
+		cfgB := buildSearchConfigWithSnapshot(search.Config{ThinkBudget: budgetB, PWConstant: *pwB, BeamWidth: *beamB}, *configB)
 		botA := arenaBot{
 			name:   nameA,
 			deck:   deckA,
-			engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: budgetA, PWConstant: *pwA, BeamWidth: *beamA}),
+			engine: search.NewEngine(pool, lookupA, cfgA),
 		}
-		botB := arenaBot{
-			name:   nameB,
-			deck:   deckB,
-			engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: budgetB, PWConstant: *pwB, BeamWidth: *beamB}),
-		}
+		if *gauntletDir != "" {
+			totalSaved = runSnapshotGauntlet(ctx, env, pool, lookup, oppProfiles, botA, deckB, nameB, budgetB, *pwB, *beamB, *gauntletDir, matchConfig{
+				games:       *games,
+				swapFirst:   *swapFirst,
+				pairedSeeds: *paired,
+				maxSteps:    *maxSteps,
+				gameTimeout: *gameTimeout,
+				baseSeed:    *seed,
+				replayDir:   *replayDir,
+				traceDir:    *traceDir,
+				verbose:     *verbose,
+			})
+		} else {
+			botB := arenaBot{
+				name:   nameB,
+				deck:   deckB,
+				engine: search.NewEngine(pool, lookupB, cfgB),
+			}
 
-		modeTag := ""
-		if *paired {
-			modeTag = ", paired-seeds"
-		}
-		fmt.Printf("EDOPBot Headless Arena: %s vs %s (%d games, think=%s/%s, workers=%d%s)\n",
-			botA.name, botB.name, *games, budgetA, budgetB, numWorkers, modeTag)
-		if lookup.ReplayPriors != nil {
-			fmt.Printf("  Loaded replay priors: %d replays (%d choke points, %d openers)\n",
-				lookup.ReplayPriors.ReplaysCount, len(lookup.ReplayPriors.ChokePoints), len(lookup.ReplayPriors.Openers))
-		}
+			modeTag := ""
+			if *paired {
+				modeTag = ", paired-seeds"
+			}
+			fmt.Printf("EDOPBot Headless Arena: %s vs %s (%d games, think=%s/%s, workers=%d%s)\n",
+				botA.name, botB.name, *games, budgetA, budgetB, numWorkers, modeTag)
+			if lookup.ReplayPriors != nil {
+				fmt.Printf("  Loaded replay priors: %d replays (%d choke points, %d openers)\n",
+					lookup.ReplayPriors.ReplaysCount, len(lookup.ReplayPriors.ChokePoints), len(lookup.ReplayPriors.Openers))
+			}
 
-		mres := playMatch(ctx, env, lookup, oppProfiles, botA, botB, matchConfig{
-			games:       *games,
-			swapFirst:   *swapFirst,
-			pairedSeeds: *paired,
-			maxSteps:    *maxSteps,
-			gameTimeout: *gameTimeout,
-			baseSeed:    *seed,
-			replayDir:   *replayDir,
-			verbose:     *verbose,
-		}, "arena")
-		totalSaved = mres.savedReplays
+			mres := playMatch(ctx, env, lookup, oppProfiles, botA, botB, matchConfig{
+				games:       *games,
+				swapFirst:   *swapFirst,
+				pairedSeeds: *paired,
+				maxSteps:    *maxSteps,
+				gameTimeout: *gameTimeout,
+				baseSeed:    *seed,
+				replayDir:   *replayDir,
+				traceDir:    *traceDir,
+				verbose:     *verbose,
+			}, "arena")
+			totalSaved = mres.savedReplays
 
-		decisive := mres.winsA + mres.winsB
-		fmt.Printf("\nArena Summary (%d games, avg %.1f turns):\n", *games, float64(mres.totalTurns)/float64(*games))
-		fmt.Printf("  %-24s : %d wins (%.1f%%)\n", botA.name, mres.winsA, pct(mres.winsA, *games))
-		fmt.Printf("  %-24s : %d wins (%.1f%%)\n", botB.name, mres.winsB, pct(mres.winsB, *games))
-		if mres.draws > 0 {
-			fmt.Printf("  Draws / step-limit       : %d\n", mres.draws)
-		}
-		if *paired {
-			pairs := mres.pairSweepsA + mres.pairSweepsB + mres.pairSplits
-			fmt.Printf("  Paired seeds (%d pairs)  : %s %d sweeps | %s %d sweeps | %d splits\n",
-				pairs, botA.name, mres.pairSweepsA, botB.name, mres.pairSweepsB, mres.pairSplits)
-		}
-		if decisive > 0 {
-			scoreA := (float64(mres.winsA) + 0.5*float64(mres.draws)) / float64(*games)
-			eloDiff, ci95 := estimateEloAndCI(scoreA, *games)
-			fmt.Printf("  A vs B Score / Est. Elo  : %.1f%% +/- %.1f%% (95%% CI) | Elo %+.0f\n", scoreA*100.0, ci95*100.0, eloDiff)
-			fmt.Printf("  Going 1st vs Going 2nd   : %d (%.1f%%) vs %d (%.1f%%)\n",
-				mres.firstWins, pct(mres.firstWins, decisive), mres.secondWins, pct(mres.secondWins, decisive))
-		}
-		if totalSaved > 0 {
-			fmt.Printf("  Saved .yrpX replays      : %d in %s\n", totalSaved, *replayDir)
+			decisive := mres.winsA + mres.winsB
+			fmt.Printf("\nArena Summary (%d games, avg %.1f turns):\n", *games, float64(mres.totalTurns)/float64(*games))
+			fmt.Printf("  %-24s : %d wins (%.1f%%)\n", botA.name, mres.winsA, pct(mres.winsA, *games))
+			fmt.Printf("  %-24s : %d wins (%.1f%%)\n", botB.name, mres.winsB, pct(mres.winsB, *games))
+			if mres.draws > 0 {
+				fmt.Printf("  Draws / step-limit       : %d\n", mres.draws)
+			}
+			if *paired {
+				pairs := mres.pairSweepsA + mres.pairSweepsB + mres.pairSplits
+				fmt.Printf("  Paired seeds (%d pairs)  : %s %d sweeps | %s %d sweeps | %d splits\n",
+					pairs, botA.name, mres.pairSweepsA, botB.name, mres.pairSweepsB, mres.pairSplits)
+			}
+			if decisive > 0 {
+				scoreA := (float64(mres.winsA) + 0.5*float64(mres.draws)) / float64(*games)
+				eloDiff, ci95 := estimateEloAndCI(scoreA, *games)
+				fmt.Printf("  A vs B Score / Est. Elo  : %.1f%% +/- %.1f%% (95%% CI) | Elo %+.0f\n", scoreA*100.0, ci95*100.0, eloDiff)
+				fmt.Printf("  Going 1st vs Going 2nd   : %d (%.1f%%) vs %d (%.1f%%)\n",
+					mres.firstWins, pct(mres.firstWins, decisive), mres.secondWins, pct(mres.secondWins, decisive))
+			}
+			if totalSaved > 0 {
+				fmt.Printf("  Saved .yrpX replays      : %d in %s\n", totalSaved, *replayDir)
+			}
 		}
 	}
 

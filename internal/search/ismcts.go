@@ -738,7 +738,7 @@ func (e *Engine) ChooseAction(
 	if e.lookup != nil {
 		decl = e.lookup.Declarable
 	}
-	resps, err := protocol.LegalResponses(prompt, decl)
+	resps, err := LegalResponsesForSearch(prompt, st, e.lookup)
 	if err != nil {
 		return SearchResult{}, err
 	}
@@ -1593,7 +1593,7 @@ func (e *Engine) runTreeEpisodeWithTables(
 			curPlayer = pr.Player() & 0x1
 			promptType = pr.MsgType()
 			stateHash = simState.StateHash()
-			resps, lerr := protocol.LegalResponses(pr, decl)
+			resps, lerr := LegalResponsesForSearch(pr, simState, e.lookup)
 			if lerr != nil || len(resps) == 0 {
 				recordFailure = true
 				return true
@@ -2007,14 +2007,10 @@ func (e *Engine) runRolloutWithDepthAndNST(
 	prev2 string,
 	prev1 string,
 ) (float64, bool, bool, []string) {
-	var decl []protocol.DeclarableCard
-	if e.lookup != nil {
-		decl = e.lookup.Declarable
-	}
 	var selfMoves []string
 
 	stepPrompt := func(pr protocol.Prompt) ([]byte, bool) {
-		resps, err := protocol.LegalResponses(pr, decl)
+		resps, err := LegalResponsesForSearch(pr, simState, e.lookup)
 		if err != nil || len(resps) == 0 {
 			return nil, false
 		}

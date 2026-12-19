@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"edopbot/internal/deckbuilder"
 	"edopbot/internal/ocgcore"
 	"edopbot/internal/protocol"
+	"edopbot/internal/replay"
 	"edopbot/internal/search"
 	"edopbot/internal/state"
 )
@@ -125,6 +127,8 @@ type RunConfig struct {
 	Lookup      *search.CardLookup
 	Catalog     *deckbuilder.DeckTypeCatalog
 	Format      string
+	ReplayDir   string // Optional directory to save live duels as EDOPro-playable .yrpX replays.
+	TraceDir    string // Optional directory to save per-decision JSONL traces alongside replays.
 	ThinkBudget time.Duration
 	Verbose     bool
 	Loop        bool
@@ -397,6 +401,46 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 		}
 	}
 
+	var (
+		recordedPkts []replay.Packet
+		gameCount    int
+		traceWriter  *search.TraceWriter
+		traceStep    int
+		curOppArch   string
+	)
+	closeTrace := func() {
+		if traceWriter != nil {
+			_ = traceWriter.Close()
+			traceWriter = nil
+		}
+	}
+	defer closeTrace()
+	flushReplay := func() {
+		if strings.TrimSpace(cfg.ReplayDir) == "" || len(recordedPkts) == 0 {
+			return
+		}
+		if gameCount == 0 {
+			gameCount = 1
+		}
+		now := time.Now()
+		fileName := fmt.Sprintf("online_%s_g%03d.yrpX", now.Format("20060102_150405"), gameCount)
+		fullPath := filepath.Join(cfg.ReplayDir, fileName)
+		p0, p1 := cfg.Client.Name, "Opponent"
+		if (board.SelfPlayer & 0x1) == 1 {
+			p0, p1 = "Opponent", cfg.Client.Name
+		}
+		if err := replay.WriteYRPXWithMeta(fullPath, replay.YRPXMeta{
+			Player0:   p0,
+			Player1:   p1,
+			Timestamp: uint32(now.Unix()),
+		}, recordedPkts); err != nil {
+			emitLog(fmt.Sprintf("[replay] Failed to save %s: %v", fullPath, err))
+		} else {
+			emitLog(fmt.Sprintf("[replay] Saved live duel (%d packets) -> %s", len(recordedPkts), fullPath))
+		}
+		recordedPkts = nil
+	}
+
 	updateFromBoard := func() {
 		if r == nil {
 			return
@@ -427,6 +471,19 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 			board.Reset()
 			cycleGuard.Reset()
 			engine.ResetSearchMemory()
+			recordedPkts = nil
+			closeTrace()
+			gameCount++
+			traceStep = 0
+			curOppArch = ""
+			if strings.TrimSpace(cfg.TraceDir) != "" {
+				tPath := filepath.Join(cfg.TraceDir, fmt.Sprintf("online_%s_g%03d.trace.jsonl", time.Now().Format("20060102_150405"), gameCount))
+				if tw, err := search.NewTraceWriter(tPath); err == nil {
+					traceWriter = tw
+				} else {
+					emitLog(fmt.Sprintf("[trace] Failed to open %s: %v", tPath, err))
+				}
+			}
 			liveMu.Lock()
 			carryover := append([]uint32(nil), liveCtx.OppMatchSeenCards...)
 			liveMu.Unlock()
@@ -453,6 +510,8 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 			}
 		},
 		OnDuelEnd: func() {
+			flushReplay()
+			closeTrace()
 			updateFromBoard()
 			oppP := 1 - (board.SelfPlayer & 0x1)
 			mergeMatchOppSeen(collectRevealedPlayerCards(board, oppP))
@@ -498,16 +557,26 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 			return sided.Main, sided.Extra, sided.Side
 		},
 		OnGameMsg: func(msg protocol.RawMsg) {
+			if strings.TrimSpace(cfg.ReplayDir) != "" {
+				// Record resolved duel frames (exclude interactive SELECT/ANNOUNCE prompts).
+				if msg.Type == protocol.MsgStart || msg.Type == protocol.MsgWin || msg.Type == protocol.MsgHint || msg.Type >= protocol.MsgConfirmDeckTop {
+					bodyCopy := make([]byte, len(msg.Body))
+					copy(bodyCopy, msg.Body)
+					recordedPkts = append(recordedPkts, replay.Packet{Message: msg.Type, Body: bodyCopy})
+				}
+			}
 			board.ApplyMsgWithDialect(msg, cfg.Client.Protocol)
 			engine.BeliefTracker().ObserveProtocolMsg(msg, cfg.Client.Protocol, board, board.SelfPlayer, cfg.Lookup)
 			updateFromBoard()
 			if msg.Type == protocol.MsgWin {
 				emitLog(fmt.Sprintf("[duel] MSG_WIN: winner=%d reason=%d (Turn %d, LP %d vs %d)",
 					board.Winner, board.WinReason, board.Turn, board.Players[0].LP, board.Players[1].LP))
+				flushReplay()
 			}
 			if msg.Type == protocol.MsgMove || msg.Type == protocol.MsgChaining || msg.Type == protocol.MsgPosChange {
 				oppP := 1 - (board.SelfPlayer & 0x1)
 				if arch, _ := search.InferOpponentArchetype(board, oppP, liveCtx, cfg.Lookup); arch != "" {
+					curOppArch = arch
 					changed := false
 					if r != nil {
 						r.mu.Lock()
@@ -533,11 +602,17 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 				return nil, fmt.Errorf("engine.ChooseAction: %w", err)
 			}
 			resp := res.Response
+			cycleBroke := false
 			if idle, ok := prompt.(*protocol.SelectIdleCmdPrompt); ok {
 				if override, broke := cycleGuard.Check(board, idle, resp); broke {
 					resp = override
+					cycleBroke = true
 					emitLog(fmt.Sprintf("[guard] Broke repeated idle cycle on Turn %d", board.Turn))
 				}
+			}
+			if traceWriter != nil {
+				traceStep++
+				_ = traceWriter.Record(search.BuildDecisionTraceEntry(traceStep, board, prompt, res, resp, cfg.Lookup, curOppArch, cycleBroke))
 			}
 			board.RecordPromptAction(prompt, resp)
 			if cfg.Lookup != nil {

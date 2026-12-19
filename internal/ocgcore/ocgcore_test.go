@@ -82,8 +82,8 @@ func sampleDecks(rng *rand.Rand) (main [2][]uint32, extra [2][]uint32) {
 		55144522,           // Pot of Greed
 		70368879, 70368879, // Upstart Goblin
 		35261759, 35261759, // Pot of Desires
-		81439173,           // Foolish Burial
-		8267140, 8267140,   // Cosmic Cyclone
+		81439173,         // Foolish Burial
+		8267140, 8267140, // Cosmic Cyclone
 		10045474, 10045474, // Infinite Impermanence
 		82732705, 82732705, // Skill Drain
 		41420027, 41420027, // Solemn Judgment

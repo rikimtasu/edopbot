@@ -640,8 +640,8 @@ func legalPlaceResponses(pr *SelectPlacePrompt) ([][]byte, error) {
 	self := pr.PlayerID & 0x1
 	oppo := 1 - self
 	addBits(avail&0x7f, self, uint8(LocationMZone), 0, 6)
-	addBits((avail>>8)&0x3f, self, uint8(LocationSZone), 0, 5)  // SZone 0-4 + Field Spell Zone 5
-	addBits((avail>>14)&0x3, self, uint8(LocationSZone), 6, 1)  // pendulum zones 6,7
+	addBits((avail>>8)&0x3f, self, uint8(LocationSZone), 0, 5) // SZone 0-4 + Field Spell Zone 5
+	addBits((avail>>14)&0x3, self, uint8(LocationSZone), 6, 1) // pendulum zones 6,7
 	addBits((avail>>16)&0x7f, oppo, uint8(LocationMZone), 0, 6)
 	addBits((avail>>24)&0x3f, oppo, uint8(LocationSZone), 0, 5) // SZone 0-4 + Field Spell Zone 5
 	addBits((avail>>30)&0x3, oppo, uint8(LocationSZone), 6, 1)

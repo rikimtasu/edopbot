@@ -63,6 +63,12 @@ func LoadSearchConfigIfExists(path string) *TunedSearchConfig {
 			return nil
 		}
 	}
+	if tc.ExplorationC == 0 && tc.PWConstant == 0 && tc.PWExponent == 0 &&
+		tc.BeamWidth == 0 && tc.SmoothUCTGamma == 0 && tc.SmoothUCTD == 0 &&
+		tc.GRAVERefThreshold == 0 && tc.RHEAGenerations == 0 &&
+		tc.RHEAPopulation == 0 && tc.RHEAMaxDepth == 0 {
+		return nil
+	}
 	return &tc
 }
 

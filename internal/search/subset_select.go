@@ -174,6 +174,7 @@ func smartSelectTributeSubsets(pr *protocol.SelectTributePrompt, st *state.Board
 	})
 
 	var out [][]byte
+	foundTribute := false
 	seen := make(map[string]struct{}, smartSubsetMaxResults)
 	addSubset := func(idxs []uint32) {
 		if len(out) >= smartSubsetMaxResults {
@@ -188,6 +189,7 @@ func smartSelectTributeSubsets(pr *protocol.SelectTributePrompt, st *state.Board
 		}
 		seen[key] = struct{}{}
 		out = append(out, resp)
+		foundTribute = true
 	}
 
 	if pr.Cancelable {
@@ -222,5 +224,8 @@ func smartSelectTributeSubsets(pr *protocol.SelectTributePrompt, st *state.Board
 		}
 	}
 	bt(0, 0)
+	if !foundTribute {
+		return nil
+	}
 	return out
 }

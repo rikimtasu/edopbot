@@ -93,11 +93,14 @@ func NewHandler(cfg Config) http.Handler {
 		jobCtx, cancel := context.WithCancel(parent)
 		activeCancel = cancel
 		heavyJobMu.Unlock()
+		var doneOnce sync.Once
 		done := func() {
-			cancel()
-			heavyJobMu.Lock()
-			activeCancel = nil
-			heavyJobMu.Unlock()
+			doneOnce.Do(func() {
+				cancel()
+				heavyJobMu.Lock()
+				activeCancel = nil
+				heavyJobMu.Unlock()
+			})
 		}
 		return jobCtx, done, true
 	}
@@ -1781,8 +1784,38 @@ func isSameOriginHost(originHost, reqHost string) bool {
 	return strings.EqualFold(originHost, reqHost)
 }
 
+func resolvePathForConfinement(p string) (string, error) {
+	abs, err := filepath.Abs(filepath.Clean(p))
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved), nil
+	}
+	// Target may not exist yet (e.g. a new output file/directory): resolve the
+	// deepest existing ancestor so symlinks/junctions along the prefix cannot escape.
+	cur := abs
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, 1+len(tail))
+			parts = append(parts, resolved)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Clean(filepath.Join(parts...)), nil
+		}
+	}
+}
+
 func confinePathToRoots(raw string, allowedRoots []string) (string, error) {
-	absTarget, err := filepath.Abs(filepath.Clean(raw))
+	absTarget, err := resolvePathForConfinement(raw)
 	if err != nil {
 		return "", fmt.Errorf("invalid path: %w", err)
 	}
@@ -1790,7 +1823,7 @@ func confinePathToRoots(raw string, allowedRoots []string) (string, error) {
 		if strings.TrimSpace(root) == "" {
 			continue
 		}
-		absRoot, err := filepath.Abs(filepath.Clean(root))
+		absRoot, err := resolvePathForConfinement(root)
 		if err != nil {
 			continue
 		}

@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1095,6 +1097,36 @@ func TestBrowserModeOriginAndPathHardening(t *testing.T) {
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, tc.endpoint, strings.NewReader(tc.body)))
 		if rec.Code != http.StatusForbidden {
 			t.Errorf("%s with outside path: expected 403, got %d (%s)", tc.endpoint, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestConfinePathToRootsRejectsSymlinkEscape(t *testing.T) {
+	rootDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	// Non-existent path inside rootDir must still be allowed.
+	insideNew := filepath.Join(rootDir, "newdir", "deck.ydk")
+	if _, err := confinePathToRoots(insideNew, []string{rootDir}); err != nil {
+		t.Fatalf("expected new path inside rootDir to be allowed, got: %v", err)
+	}
+
+	// Create a symlink (or NTFS directory junction on Windows) pointing outside rootDir.
+	linkPath := filepath.Join(rootDir, "escape_link")
+	if err := os.Symlink(outsideDir, linkPath); err != nil {
+		if runtime.GOOS == "windows" {
+			if jErr := exec.Command("cmd", "/c", "mklink", "/J", linkPath, outsideDir).Run(); jErr != nil {
+				t.Skipf("cannot create symlink or junction on this environment: %v / %v", err, jErr)
+			}
+		} else {
+			t.Skipf("cannot create symlink on this environment: %v", err)
+		}
+	}
+
+	// Both existing and non-existent targets through the link must be rejected.
+	for _, candidate := range []string{linkPath, filepath.Join(linkPath, "secret.ydk")} {
+		if got, err := confinePathToRoots(candidate, []string{rootDir}); err == nil {
+			t.Fatalf("expected symlink/junction escape %q to be rejected, got allowed path %q", candidate, got)
 		}
 	}
 }

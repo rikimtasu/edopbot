@@ -250,6 +250,7 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 		catchingUp       bool
 		inDuel           bool
 		siding           bool
+		lobbyDeadline    time.Time
 		prevMain         []uint32
 		prevExtra        []uint32
 		prevSide         []uint32
@@ -331,11 +332,17 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 				1362589,  // Photon Crusher
 				423705,   // Gearfried the Iron Knight
 			}
+			replaced := false
 			for _, f := range fillers {
 				if !rejectedCodes[f] && counts[f] < 3 {
 					mainDeck = append(mainDeck, f)
+					replaced = true
 					break
 				}
+			}
+			if !replaced {
+				mainDeck = append(mainDeck, badCode)
+				return false
 			}
 		}
 		deckAutoFixes++
@@ -365,14 +372,21 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 			return runOnceOutcome{}, fmt.Errorf("read frame: %w", err)
 		}
 
-		switch proto {
-		case STOCJoinGame:
-			joinedRoom = true
-			if c.cfg.LobbyTimeout > 0 {
-				_ = conn.SetReadDeadline(time.Now().Add(c.cfg.LobbyTimeout))
+		applyLobbyDeadline := func() {
+			if !inDuel && c.cfg.LobbyTimeout > 0 {
+				if lobbyDeadline.IsZero() {
+					lobbyDeadline = time.Now().Add(c.cfg.LobbyTimeout)
+				}
+				_ = conn.SetReadDeadline(lobbyDeadline)
 			} else {
 				_ = conn.SetReadDeadline(time.Time{})
 			}
+		}
+
+		switch proto {
+		case STOCJoinGame:
+			joinedRoom = true
+			applyLobbyDeadline()
 			if c.cfg.Protocol == DialectYGOPro {
 				if hi, decErr := DecodeClassicHostInfo(payload); decErr == nil {
 					c.logf("Joined classic room (LP=%d, Hand=%d)", hi.StartLP, hi.StartHand)
@@ -387,7 +401,7 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 
 		case STOCTypeChange:
 			joinedRoom = true
-			_ = conn.SetReadDeadline(time.Time{})
+			applyLobbyDeadline()
 			if len(payload) >= 1 {
 				t := payload[0]
 				isHost = (t & 0x10) != 0
@@ -538,6 +552,7 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 			siding = false
 			lastPrompt = nil
 			triedWireResps = nil
+			lobbyDeadline = time.Time{}
 			_ = conn.SetReadDeadline(time.Time{})
 			c.logf("Duel started")
 			if c.handlers.OnDuelStart != nil {

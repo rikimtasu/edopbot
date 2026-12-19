@@ -323,6 +323,11 @@ func TestOnlineServerLobbyTimeout(t *testing.T) {
 				} else {
 					_ = WriteFrame(conn, STOCJoinGame, EncodeHostInfo(DefaultHostInfo(DefaultClientVersion())))
 				}
+				// Real servers immediately follow STOCJoinGame with STOCTypeChange;
+				// verify STOCTypeChange does not wipe LobbyTimeout.
+				_ = WriteFrame(conn, STOCTypeChange, []byte{0x00})
+				_, _, _ = ReadFrame(conn) // CTOSUpdateDeck
+				_, _, _ = ReadFrame(conn) // CTOSHSReady
 				// Hold connection open silently so LobbyTimeout fires.
 				time.Sleep(1 * time.Second)
 			}()
@@ -349,6 +354,86 @@ func TestOnlineServerLobbyTimeout(t *testing.T) {
 			}
 			<-done
 		})
+	}
+}
+
+func TestAutoFixDeckErrorDoesNotShrinkBelow40(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	// 40-card main deck with 3 copies of every built-in filler (27 cards) + 13 other cards.
+	fillers := []uint32{
+		14087893, 5318639, 25789292, 29401950, 44095762,
+		53582587, 94192409, 1362589, 423705,
+	}
+	mainDeck := make([]uint32, 0, 40)
+	for _, f := range fillers {
+		mainDeck = append(mainDeck, f, f, f)
+	}
+	const badCard uint32 = 99999999
+	for i := 0; i < 13; i++ {
+		mainDeck = append(mainDeck, badCard+uint32(i))
+	}
+
+	deckUploads := 0
+	serverDone := make(chan error, 1)
+	go func() {
+		defer close(serverDone)
+		conn, err := ln.Accept()
+		if err != nil {
+			serverDone <- err
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+
+		_, _, _ = ReadFrame(conn) // CTOSPlayerInfo
+		_, _, _ = ReadFrame(conn) // CTOSJoinGame
+		_ = WriteFrame(conn, STOCJoinGame, EncodeHostInfo(DefaultHostInfo(DefaultClientVersion())))
+		_ = WriteFrame(conn, STOCTypeChange, []byte{0x00})
+
+		for {
+			p, _, err := ReadFrame(conn)
+			if err != nil {
+				return
+			}
+			if p == CTOSUpdateDeck {
+				deckUploads++
+				if deckUploads == 1 {
+					// Reject badCard via 24-byte DeckError.
+					em := make([]byte, 24)
+					em[0] = ErrTypeDeck
+					binary.LittleEndian.PutUint32(em[4:8], 1) // LFLIST
+					binary.LittleEndian.PutUint32(em[20:24], badCard)
+					_ = WriteFrame(conn, STOCErrorMsg, em)
+				}
+			}
+		}
+	}()
+
+	tcpAddr := ln.Addr().(*net.TCPAddr)
+	cli := NewClient(ClientConfig{
+		Protocol:     DialectEDOPro,
+		Host:         "127.0.0.1",
+		Port:         tcpAddr.Port,
+		Name:         "DeckFixBot",
+		Mode:         "join",
+		LobbyTimeout: 2 * time.Second,
+		MainDeck:     mainDeck,
+	}, ClientHandlers{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err = cli.Run(ctx)
+	if err == nil || !strings.Contains(err.Error(), "DECKERROR") {
+		t.Fatalf("expected DECKERROR when no legal filler is available, got %v", err)
+	}
+	<-serverDone
+	if deckUploads != 1 {
+		t.Fatalf("expected exactly 1 deck upload (no 39-card retry), got %d", deckUploads)
 	}
 }
 

@@ -22,6 +22,8 @@ const (
 	ProtUnaffected
 	ProtGYFloater
 	ProtTrapImmune
+	ProtActivationLock
+	ProtBoardDestroyShield
 )
 
 const (
@@ -37,14 +39,17 @@ const (
 
 func (m ProtectionMask) Has(flag ProtectionMask) bool { return m&flag != 0 }
 
-// CardProtections parses zero-migration protection flags directly from card text.
+// CardProtections parses zero-migration protection and lock flags directly from card text.
 func CardProtections(cd *carddb.CardRecord) ProtectionMask {
 	if cd == nil {
 		return 0
 	}
 	text := strings.ToLower(cd.Desc)
 	var mask ProtectionMask
-	if strings.Contains(text, "cannot be targeted by") || strings.Contains(text, "neither player can target") {
+	if strings.Contains(text, "cannot be targeted by") ||
+		strings.Contains(text, "neither player can target") ||
+		strings.Contains(text, "cannot target this card") ||
+		strings.Contains(text, "opponent cannot target") {
 		mask |= ProtUntargetable
 	}
 	if strings.Contains(text, "cannot be destroyed by card effects") || strings.Contains(text, "cannot be destroyed by card effect") {
@@ -62,19 +67,329 @@ func CardProtections(cd *carddb.CardRecord) ProtectionMask {
 	if strings.Contains(text, "if this card is sent to the gy") || strings.Contains(text, "if this card is destroyed") {
 		mask |= ProtGYFloater
 	}
+	// Effect-activation denial / lock (e.g. Abyss Dweller, Knightmare Gryphon, TY-PHON, Rexterm, Anti-Spell).
+	if strings.Contains(text, "cannot activate") || strings.Contains(text, "neither player can activate") {
+		mask |= ProtActivationLock
+	}
+	// Board-wide destruction prevention / shield (e.g. Dingirsu, Stardust Dragon, Lord of the Heavenly Prison, Hugin).
+	if (strings.Contains(text, "would be destroyed") && strings.Contains(text, "instead")) ||
+		(strings.Contains(text, "would destroy a card") && strings.Contains(text, "negate")) ||
+		((strings.Contains(text, "cannot be destroyed by card effects") || strings.Contains(text, "cannot be destroyed by card effect")) &&
+			(strings.Contains(text, "cards you control") || strings.Contains(text, "monsters you control") || strings.Contains(text, "set cards"))) {
+		mask |= ProtBoardDestroyShield
+	}
+	return mask
+}
+
+// MonsterEffectMask captures deck-agnostic monster effect categories parsed from PSCT text and Lua metadata.
+type MonsterEffectMask uint32
+
+// CardEffectMask aliases MonsterEffectMask across Monster, Spell, and Trap cards.
+type CardEffectMask = MonsterEffectMask
+
+const (
+	EffNonDestructRemoval MonsterEffectMask = 1 << iota // banish, bounce, spin, send to GY, attach as material
+	EffControlSteal                                     // take/gain control of opponent's monster
+	EffGYDisruption                                     // banish/shuffle/return cards from opponent's GY
+	EffSelfDodgeTagOut                                  // quick-effect self-banish/return/tribute dodge or tag-out
+	EffSummonLock                                       // restrict opponent Normal/Special Summons
+	EffMacroRedirect                                    // redirect cards sent to GY to banished instead
+	EffChainLock                                        // opponent cannot activate cards/effects in response
+	EffBattleTrickOrLock                                // battle-phase activation lock or damage-step stat swing
+	EffBurnOrTax                                        // direct effect damage / LP tax
+	EffFlipOrStatDebuff                                 // flip face-down or reduce ATK/DEF (e.g. to 0)
+	EffTributeOppRemove                                 // tribute or use opponent's monster as cost/material (Kaiju/Goddess)
+	EffNegateSpellTrap                                  // negates Spell and/or Trap cards or effects
+	EffNegateMonster                                    // negates monster effects or activations
+	EffBackrowRemoval                                   // destroys/banishes/bounces Spell & Trap cards (MST, Cosmic, Duster, Twin Twisters)
+	EffSearchTutor                                      // searches or sets a card directly from Deck (ROTA, Bonfire, Trap Trick, Field tutors)
+	EffSummonSpell                                      // Fusion/Ritual/Revival/Deck-Summon Spell or Trap (Poly, Super Poly, Reborn, E-Tele)
+	EffCounterNegate                                    // Counter Trap or Solemn-style activation/summon negate
+	EffBattleST                                         // Battle-Phase Trap or combat Quick-Play Spell (Mirror Force, Evenly, Cylinder, Waboku)
+	EffBoardProtectST                                   // Spell/Trap protection shield (Starlight Road, Huge Revolution, Forbidden Lance, Safe Zone)
+	EffFloodgateST                                      // Continuous/Field Spell or Trap floodgate (Skill Drain, Gozen, Rivalry, TCBOO, Anti-Spell, Necrovalley)
+	EffHandRip                                          // look at / discard / banish / shuffle cards from opponent's hand
+	EffSTZonePlaceOrEquip                               // place monster face-up in S/T zone as Continuous Spell/Trap or equip opponent's monster
+	EffFaceDownBanish                                   // banish cards face-down (unrecoverable removal: Kashtira, Evenly Matched)
+	EffFlipEffect                                       // FLIP effect monster (prefers Set face-down and Flip Summon triggers)
+	EffDeckMill                                         // send/excavate/banish cards from the top of Deck (Tearlaments, Lightsworn, Runick)
+	EffTokenOrCounter                                   // Special Summon Tokens or place/remove Counters (Adventure, Swordsoul, Endymion)
+	EffPendulumScale                                    // Pendulum monster / Pendulum Scale setup
+	EffLPGainOrAltWin                                   // LP gain survival or alternate win condition ("you win the Duel")
+)
+
+func (m MonsterEffectMask) Has(flag MonsterEffectMask) bool { return m&flag != 0 }
+
+// CardEffects parses zero-migration effect flags for any Monster, Spell, or Trap card.
+func CardEffects(cd *carddb.CardRecord) CardEffectMask {
+	return CardMonsterEffects(cd)
+}
+
+// CardMonsterEffects parses zero-migration Monster, Spell, and Trap effect flags from card text and Lua analysis.
+func CardMonsterEffects(cd *carddb.CardRecord) MonsterEffectMask {
+	if cd == nil {
+		return 0
+	}
+	text := strings.ToLower(cd.Desc)
+	isSpellOrTrap := (cd.Type & (protocol.TypeSpell | protocol.TypeTrap)) != 0
+	isTrap := (cd.Type & protocol.TypeTrap) != 0
+	isCounter := (cd.Type & protocol.TypeCounter) != 0
+	isContOrField := (cd.Type & (protocol.TypeContinuous | protocol.TypeField)) != 0
+	var mask MonsterEffectMask
+
+	// 1. Non-destruction removal (banish, bounce, spin, send to GY, attach as Xyz material)
+	if strings.Contains(text, "banish ") || strings.Contains(text, "return it to the hand") ||
+		strings.Contains(text, "return that target to the hand") || strings.Contains(text, "return them to the hand") ||
+		strings.Contains(text, "return it to the deck") || strings.Contains(text, "shuffle it into the deck") ||
+		strings.Contains(text, "shuffle them into the deck") || strings.Contains(text, "send 1 card your opponent controls to the gy") ||
+		strings.Contains(text, "send all other cards on the field to the gy") || strings.Contains(text, "send it to the gy") ||
+		strings.Contains(text, "to this card as material") || strings.Contains(text, "attach 1 ") {
+		mask |= EffNonDestructRemoval
+	}
+	// 2. Control-stealing
+	if strings.Contains(text, "take control of") || strings.Contains(text, "gain control of") || strings.Contains(text, "switch control") {
+		mask |= EffControlSteal
+	}
+	// 3. Graveyard disruption
+	if (strings.Contains(text, "from either gy") || strings.Contains(text, "in either gy") ||
+		strings.Contains(text, "your opponent's gy") || strings.Contains(text, "in the gy")) &&
+		(strings.Contains(text, "banish") || strings.Contains(text, "shuffle") || strings.Contains(text, "return")) {
+		mask |= EffGYDisruption
+	}
+	// 4. Quick-effect self-dodge / tag-out
+	isQuick := strings.Contains(text, "(quick effect)") || strings.Contains(text, "during either player's turn") || strings.Contains(text, "during your opponent's") || strings.Contains(text, "when your opponent activates")
+	if isQuick && (strings.Contains(text, "banish both until the end phase") ||
+		strings.Contains(text, "banish this card until the") ||
+		strings.Contains(text, "return this card to the hand") ||
+		strings.Contains(text, "return this card to the extra deck") ||
+		strings.Contains(text, "tribute this card") ||
+		strings.Contains(text, "immediately after this effect resolves, link summon") ||
+		strings.Contains(text, "immediately after this effect resolves, synchro summon") ||
+		strings.Contains(text, "immediately after this effect resolves, xyz summon")) {
+		mask |= EffSelfDodgeTagOut
+	}
+	// 5. Summon locks (excluding self-only combo locks like "you cannot special summon")
+	if strings.Contains(text, "neither player can special summon") ||
+		strings.Contains(text, "neither player can normal or special summon") ||
+		strings.Contains(text, "your opponent cannot special summon") ||
+		strings.Contains(text, "your opponent cannot summon") ||
+		strings.Contains(text, "each player can only special summon") ||
+		strings.Contains(text, "can only special summon monster(s) once per turn") ||
+		strings.Contains(text, "players cannot special summon") {
+		mask |= EffSummonLock
+	}
+	// 6. Macro-on-legs / GY-to-banish redirect
+	if strings.Contains(text, "sent to the gy is banished instead") ||
+		strings.Contains(text, "sent to your opponent's gy is banished instead") ||
+		strings.Contains(text, "sent to the graveyard is banished instead") {
+		mask |= EffMacroRedirect
+	}
+	// 7. Chain-lock (cannot be responded to)
+	if strings.Contains(text, "cannot activate cards or effects in response") ||
+		strings.Contains(text, "neither player can activate cards or effects in response") ||
+		strings.Contains(text, "cannot be negated") {
+		mask |= EffChainLock
+	}
+	// 8. Battle-phase activation lock or damage-step combat trick
+	if strings.Contains(text, "until the end of the damage step") ||
+		strings.Contains(text, "during the battle phase, your opponent cannot activate") ||
+		strings.Contains(text, "before damage calculation") ||
+		(strings.Contains(text, "during damage calculation") && (strings.Contains(text, "gains atk") || strings.Contains(text, "gain atk") || strings.Contains(text, "halve") || strings.Contains(text, "atk becomes"))) {
+		mask |= EffBattleTrickOrLock
+	}
+	// 9. Effect damage / LP burn or tax
+	if (strings.Contains(text, "inflict ") && strings.Contains(text, "damage")) ||
+		(strings.Contains(text, "must pay ") && strings.Contains(text, "lp to activate")) {
+		mask |= EffBurnOrTax
+	}
+	// 10. Face-down flip / stat debuff
+	if strings.Contains(text, "face-down defense position") ||
+		strings.Contains(text, "atk becomes 0") ||
+		strings.Contains(text, "atk/def become 0") ||
+		(strings.Contains(text, "lose ") && strings.Contains(text, " atk")) {
+		mask |= EffFlipOrStatDebuff
+	}
+	// 11. Tribute / use opponent's monster as cost or material
+	if (strings.Contains(text, "tribute") && (strings.Contains(text, "your opponent controls") || strings.Contains(text, "opponent's field") || strings.Contains(text, "either field"))) ||
+		strings.Contains(text, "also use 1 monster your opponent controls as") ||
+		strings.Contains(text, "use 1 monster your opponent controls as") ||
+		strings.Contains(text, "using monsters from either field as fusion material") ||
+		strings.Contains(text, "from either field as fusion material") {
+		mask |= EffTributeOppRemove
+	}
+	// 12. Negate scope (Spell/Trap vs Monster)
+	hasNegateWord := strings.Contains(text, "negate the activation") || strings.Contains(text, "negate that effect") || strings.Contains(text, "negate its effects") || strings.Contains(text, "negate the effects") || strings.Contains(text, "negate the summon") || strings.Contains(text, "negate the special summon")
+	if cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.RoleMask.Has(carddb.RoleOmniNegate) {
+		mask |= EffNegateSpellTrap | EffNegateMonster
+	} else if hasNegateWord {
+		if strings.Contains(text, "spell/trap") || strings.Contains(text, "spell card") || strings.Contains(text, "trap card") || strings.Contains(text, "spell effect") || strings.Contains(text, "card or effect") {
+			mask |= EffNegateSpellTrap
+		}
+		if strings.Contains(text, "monster effect") || strings.Contains(text, "monster's effect") || strings.Contains(text, "effect monster") || strings.Contains(text, "card or effect") || strings.Contains(text, "negate the summon") || strings.Contains(text, "negate the special summon") {
+			mask |= EffNegateMonster
+		}
+	}
+
+	// 13. Spell/Trap Backrow Removal (MST, Cosmic Cyclone, Twin Twisters, Feather Duster, Heavy Storm, Olenoides)
+	if (strings.Contains(text, "spell/trap") || strings.Contains(text, "spell and trap") || strings.Contains(text, "spells and traps") || strings.Contains(text, "spell or trap")) &&
+		(strings.Contains(text, "destroy ") || strings.Contains(text, "banish ") || strings.Contains(text, "return ") || strings.Contains(text, "shuffle ")) {
+		mask |= EffBackrowRemoval
+	}
+	// 14. Search / Tutor Spells & Traps (ROTA, Bonfire, Trap Trick, archetype Field/Continuous searchers)
+	if isSpellOrTrap && (strings.Contains(text, "from your deck to your hand") ||
+		strings.Contains(text, "directly from your deck") ||
+		(strings.Contains(text, "add 1 ") && strings.Contains(text, "from your deck"))) {
+		mask |= EffSearchTutor
+	}
+	// 15. Fusion / Ritual / Revival / Deck-Summon Spells & Traps (Poly, Super Poly, Reborn, E-Tele, Call of the Haunted)
+	if isSpellOrTrap && (strings.Contains(text, "fusion summon") ||
+		strings.Contains(text, "ritual summon") ||
+		strings.Contains(text, "special summon 1 ") ||
+		strings.Contains(text, "special summon it") ||
+		strings.Contains(text, "special summon that target")) {
+		mask |= EffSummonSpell
+	}
+	// 16. Counter Trap / Solemn-style activation or summon negate
+	if isCounter && (hasNegateWord || cd.Scores[carddb.IdxNegate] >= 0.5 || cd.Scores[carddb.IdxOmniNegate] >= 0.5) {
+		mask |= EffCounterNegate
+	}
+	// 17. Battle-Phase Traps & combat Quick-Play Spells (Mirror Force, Magic Cylinder, Waboku, Threatening Roar, Evenly Matched)
+	if isSpellOrTrap && (strings.Contains(text, "when an opponent's monster declares an attack") ||
+		strings.Contains(text, "at the end of the battle phase") ||
+		strings.Contains(text, "your opponent cannot declare an attack") ||
+		strings.Contains(text, "take no battle damage") ||
+		strings.Contains(text, "negate the attack") ||
+		(isTrap && strings.Contains(text, "battle phase"))) {
+		mask |= EffBattleST
+	}
+	// 18. Board-Protection / Immunity Spells & Traps (Starlight Road, Huge Revolution, My Body as a Shield, Forbidden Lance, Safe Zone)
+	if isSpellOrTrap && ((strings.Contains(text, "unaffected by") && !strings.Contains(text, "opponent's monsters are unaffected")) ||
+		(strings.Contains(text, "would destroy") && (strings.Contains(text, "negate") || strings.Contains(text, "instead"))) ||
+		(strings.Contains(text, "cannot be destroyed by") && (strings.Contains(text, "you control") || strings.Contains(text, "that target") || strings.Contains(text, "equipped monster"))) ||
+		(strings.Contains(text, "cannot be targeted by") && (strings.Contains(text, "you control") || strings.Contains(text, "that target")))) {
+		mask |= EffBoardProtectST
+	}
+	// 19. Continuous / Field Spell or Trap Floodgates (Skill Drain, Gozen, Rivalry, TCBOO, Anti-Spell, Necrovalley, Royal Decree)
+	if isSpellOrTrap && (isContOrField || isTrap) &&
+		(cd.RoleMask.Has(carddb.RoleFloodgate) || cd.Scores[carddb.IdxFloodgate] >= 0.5 ||
+			strings.Contains(text, "negate the effects of all face-up monsters") ||
+			strings.Contains(text, "each player can only control 1") ||
+			strings.Contains(text, "both players must set spell cards") ||
+			strings.Contains(text, "cards in the gy cannot be banished") ||
+			strings.Contains(text, "negate all other trap effects") ||
+			mask.Has(EffSummonLock|EffMacroRedirect)) {
+		mask |= EffFloodgateST
+	}
+	// 20. Hand-rip / hand-knowledge effects (Triple Tactics Talent, Lovely Labrynth, Mind Crush, Appointer, Sillva)
+	if strings.Contains(text, "look at your opponent's hand") ||
+		strings.Contains(text, "discard 1 random card") ||
+		strings.Contains(text, "discard 2 random cards") ||
+		strings.Contains(text, "from your opponent's hand") && (strings.Contains(text, "discard") || strings.Contains(text, "banish") || strings.Contains(text, "send") || strings.Contains(text, "destroy") || strings.Contains(text, "shuffle")) ||
+		(strings.Contains(text, "declare 1 card name") && strings.Contains(text, "hand")) {
+		mask |= EffHandRip
+	}
+	// 21. Place monster in S/T Zone as Continuous Spell/Trap or Equip opponent's monster (Snake-Eye Flamberge, Centur-Ion, Relinquished, Mikanko)
+	if (strings.Contains(text, "spell & trap zone as a continuous") || strings.Contains(text, "spell & trap zone as continuous")) ||
+		strings.Contains(text, "equip that target to this card") ||
+		(strings.Contains(text, "equip ") && strings.Contains(text, "opponent controls") && strings.Contains(text, "to this card")) {
+		mask |= EffSTZonePlaceOrEquip
+		if strings.Contains(text, "opponent controls") || strings.Contains(text, "on the field") || strings.Contains(text, "either field") {
+			mask |= EffNonDestructRemoval
+		}
+	}
+	// 22. Face-down banish (Kashtira Fenrir/Arise-Heart, Evenly Matched, Pot of Desires/Extravagance)
+	if strings.Contains(text, "banish it face-down") ||
+		strings.Contains(text, "banish them face-down") ||
+		strings.Contains(text, "banished face-down") ||
+		(strings.Contains(text, "banish ") && strings.Contains(text, "face-down")) {
+		mask |= EffFaceDownBanish
+		if !strings.Contains(text, "from the top of your deck, face-down") && !strings.Contains(text, "from your extra deck, face-down") {
+			mask |= EffNonDestructRemoval
+		}
+	}
+	// 23. Flip-effect monster (Subterror, Shaddoll, Mimighoul, Jar cards)
+	if (cd.Type&protocol.TypeFlip) != 0 || strings.Contains(text, "flip:") {
+		mask |= EffFlipEffect
+	}
+	// 24. Self-mill / Deck-mill (Tearlaments, Lightsworn, Ishizu, Runick)
+	if (strings.Contains(text, "send the top ") && strings.Contains(text, "deck to the gy")) ||
+		(strings.Contains(text, "banish the top ") && strings.Contains(text, "deck")) ||
+		(strings.Contains(text, "excavate the top ") && strings.Contains(text, "send")) {
+		mask |= EffDeckMill
+	}
+	// 25. Token generators & Counter engines (Adventure, Swordsoul, Scapegoat, Endymion, Six Samurai)
+	if (strings.Contains(text, "special summon") && strings.Contains(text, "token")) ||
+		(strings.Contains(text, "place ") && strings.Contains(text, " counter")) ||
+		(strings.Contains(text, "remove ") && strings.Contains(text, " counter")) {
+		mask |= EffTokenOrCounter
+	}
+	// 26. Pendulum Scale / Pendulum Monster
+	if (cd.Type & protocol.TypePendulum) != 0 {
+		mask |= EffPendulumScale
+	}
+	// 27. LP gain survival or Alternate Win Condition (Exodia, Final Countdown, Destiny Board, Aromage, Ghost Sister)
+	if strings.Contains(text, "you win the duel") ||
+		(strings.Contains(text, "gain ") && strings.Contains(text, " lp")) {
+		mask |= EffLPGainOrAltWin
+	}
+
+	// Augment with parsed Lua script signals when present.
+	for _, ef := range cd.Analysis.Effects {
+		if ef.NonDestructionRemoval {
+			mask |= EffNonDestructRemoval
+		}
+		allBodies := ef.TargetBody + " " + ef.OperationBody + " " + ef.CostBody
+		if strings.Contains(allBodies, "Duel.GetControl") {
+			mask |= EffControlSteal
+		}
+		if strings.Contains(allBodies, "SetChainLimit") {
+			mask |= EffChainLock
+		}
+		if strings.Contains(allBodies, "Duel.Damage") {
+			mask |= EffBurnOrTax
+		}
+		if strings.Contains(ef.CodeExpr, "EFFECT_LEAVE_FIELD_REDIRECT") && strings.Contains(ef.ValueBody, "LOCATION_REMOVED") {
+			mask |= EffMacroRedirect
+		}
+		if !ef.IsPlayerLock && (strings.Contains(ef.CodeExpr, "EFFECT_CANNOT_SPECIAL_SUMMON") || strings.Contains(ef.CodeExpr, "EFFECT_SPSUMMON_LIMIT")) {
+			mask |= EffSummonLock
+		}
+		if isSpellOrTrap && strings.Contains(ef.CodeExpr, "EVENT_ATTACK_ANNOUNCE") {
+			mask |= EffBattleST
+		}
+		if isCounter && (strings.Contains(ef.CategoryExpr, "CATEGORY_NEGATE") || strings.Contains(ef.CategoryExpr, "CATEGORY_DISABLE_SUMMON")) {
+			mask |= EffCounterNegate
+		}
+		if strings.Contains(allBodies, "Duel.Win") || strings.Contains(allBodies, "Duel.Recover") {
+			mask |= EffLPGainOrAltWin
+		}
+		if strings.Contains(allBodies, "Duel.DiscardDeck") {
+			mask |= EffDeckMill
+		}
+		if strings.Contains(allBodies, "Duel.Equip") && strings.Contains(allBodies, "LOCATION_MZONE") {
+			mask |= EffSTZonePlaceOrEquip
+		}
+		if strings.Contains(allBodies, "POS_FACEDOWN") && strings.Contains(allBodies, "Duel.Remove") {
+			mask |= EffFaceDownBanish
+		}
+		if strings.Contains(allBodies, "AddCounter") || strings.Contains(allBodies, "CreateToken") {
+			mask |= EffTokenOrCounter
+		}
+	}
 	return mask
 }
 
 // CardLookup provides lock-free in-memory lookup of card metadata, RoleMask/Scores, and synergy weights.
 type CardLookup struct {
-	Cards        map[uint32]*carddb.CardRecord
-	SynergyAdj   map[uint32]map[uint32]float64
-	Protections  map[uint32]ProtectionMask
-	BySetcode    map[uint16][]uint32 // setcode (exact and base 12-bit) -> Main Deck non-token card IDs
-	Declarable   []protocol.DeclarableCard
-	ReplayPriors *ReplayPriors
-	EvalWeights  *EvalWeights
-	SearchConfig *TunedSearchConfig
+	Cards            map[uint32]*carddb.CardRecord
+	SynergyAdj       map[uint32]map[uint32]float64
+	Protections      map[uint32]ProtectionMask
+	MonsterEffectMap map[uint32]MonsterEffectMask
+	BySetcode        map[uint16][]uint32 // setcode (exact and base 12-bit) -> Main Deck non-token card IDs
+	Declarable       []protocol.DeclarableCard
+	ReplayPriors     *ReplayPriors
+	EvalWeights      *EvalWeights
+	SearchConfig     *TunedSearchConfig
 }
 
 func (l *CardLookup) Weights() *EvalWeights {
@@ -89,6 +404,16 @@ func (l *CardLookup) Protection(code uint32) ProtectionMask {
 		return 0
 	}
 	return l.Protections[code]
+}
+
+func (l *CardLookup) MonsterEffects(code uint32) MonsterEffectMask {
+	if l == nil || code == 0 {
+		return 0
+	}
+	if l.MonsterEffectMap != nil {
+		return l.MonsterEffectMap[code]
+	}
+	return CardMonsterEffects(l.Get(code))
 }
 
 // CardsBySetcode returns Main Deck non-token card IDs matching setcode (exact or base 12-bit).
@@ -133,11 +458,15 @@ func LoadCardLookup(indexDBPath string) (*CardLookup, error) {
 		})
 	}
 	prots := make(map[uint32]ProtectionMask, len(cards))
+	monEffs := make(map[uint32]MonsterEffectMask, len(cards))
 	bySetcode := make(map[uint16][]uint32, 512)
 	const nonMainMask = protocol.TypeFusion | protocol.TypeSynchro | protocol.TypeXyz | protocol.TypeLink | protocol.TypeToken
 	for code, cd := range cards {
 		if m := CardProtections(cd); m != 0 {
 			prots[code] = m
+		}
+		if em := CardMonsterEffects(cd); em != 0 {
+			monEffs[code] = em
 		}
 		if cd != nil && (cd.Type&nonMainMask) == 0 && len(cd.Setcodes) > 0 {
 			addedSC := make(map[uint16]bool, len(cd.Setcodes)*2)
@@ -164,14 +493,15 @@ func LoadCardLookup(indexDBPath string) (*CardLookup, error) {
 	weightsPath := filepath.Join(filepath.Dir(indexDBPath), "eval_weights.json")
 	searchCfgPath := filepath.Join(filepath.Dir(indexDBPath), "search_config.json")
 	return &CardLookup{
-		Cards:        cards,
-		SynergyAdj:   adj,
-		Protections:  prots,
-		BySetcode:    bySetcode,
-		Declarable:   decl,
-		ReplayPriors: LoadReplayPriorsIfExists(priorsPath),
-		EvalWeights:  LoadEvalWeightsIfExists(weightsPath),
-		SearchConfig: LoadSearchConfigIfExists(searchCfgPath),
+		Cards:            cards,
+		SynergyAdj:       adj,
+		Protections:      prots,
+		MonsterEffectMap: monEffs,
+		BySetcode:        bySetcode,
+		Declarable:       decl,
+		ReplayPriors:     LoadReplayPriorsIfExists(priorsPath),
+		EvalWeights:      LoadEvalWeightsIfExists(weightsPath),
+		SearchConfig:     LoadSearchConfigIfExists(searchCfgPath),
 	}, nil
 }
 
@@ -182,7 +512,7 @@ func (l *CardLookup) Get(code uint32) *carddb.CardRecord {
 	return l.Cards[code]
 }
 
-// HasNonTargetingRemoval reports whether any parsed Lua effect on code removes cards without targeting.
+// HasNonTargetingRemoval reports whether any parsed Lua effect or card text removes cards without targeting.
 func (l *CardLookup) HasNonTargetingRemoval(code uint32) bool {
 	cd := l.Get(code)
 	if cd == nil {
@@ -193,10 +523,17 @@ func (l *CardLookup) HasNonTargetingRemoval(code uint32) bool {
 			return true
 		}
 	}
+	eff := l.MonsterEffects(code)
+	if eff.Has(EffTributeOppRemove) {
+		return true
+	}
+	if eff.Has(EffNonDestructRemoval) && !strings.Contains(strings.ToLower(cd.Desc), "target ") {
+		return true
+	}
 	return false
 }
 
-// HasNonDestructionRemoval reports whether any parsed Lua effect removes cards without destroying them.
+// HasNonDestructionRemoval reports whether any parsed Lua effect or card text removes cards without destroying them.
 func (l *CardLookup) HasNonDestructionRemoval(code uint32) bool {
 	cd := l.Get(code)
 	if cd == nil {
@@ -207,7 +544,7 @@ func (l *CardLookup) HasNonDestructionRemoval(code uint32) bool {
 			return true
 		}
 	}
-	return false
+	return l.MonsterEffects(code).Has(EffNonDestructRemoval | EffTributeOppRemove | EffControlSteal)
 }
 
 // HasEffectCost reports whether any parsed Lua effect on code declares an explicit activation cost.
@@ -356,6 +693,9 @@ func hasLiveMonsterNegate(ps *state.PlayerState, lookup *CardLookup) bool {
 		if m == nil || !isFaceUpFieldCard(m) {
 			continue
 		}
+		if lookup.MonsterEffects(m.Code).Has(EffNegateMonster) {
+			return true
+		}
 		if cd := lookup.Get(m.Code); cd != nil {
 			if cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.Scores[carddb.IdxNegate] >= 0.5 ||
 				cd.RoleMask.Has(carddb.RoleOmniNegate) || cd.RoleMask.Has(carddb.RoleNegate) {
@@ -373,6 +713,11 @@ func countLiveInterruptions(ps *state.PlayerState, lookup *CardLookup) int {
 	count := 0
 	for _, m := range ps.MZone {
 		if m == nil || !isFaceUpFieldCard(m) {
+			continue
+		}
+		if lookup.Protection(m.Code).Has(ProtActivationLock) ||
+			lookup.MonsterEffects(m.Code).Has(EffSummonLock|EffMacroRedirect|EffNegateMonster|EffNegateSpellTrap|EffGYDisruption) {
+			count++
 			continue
 		}
 		if cd := lookup.Get(m.Code); cd != nil {
@@ -492,6 +837,10 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					if !alreadyLethal && pr.CanBP && st != nil && st.Turn >= 2 && st.Phase == protocol.PhaseMain1 && wouldUnlockLethalBySummon(st, me, cd.ATK, lookup) {
 						sc += 4.0 // Normal Summon completes exact lethal
 					}
+					if lookup.MonsterEffects(cd.ID).Has(EffFlipEffect) && cd.ATK <= 1600 && !alreadyLethal {
+						// Prefer Setting low-ATK Flip monsters face-down rather than Normal Summoning them face-up.
+						sc -= 2.5
+					}
 				}
 				if lookup != nil && lookup.ReplayPriors != nil {
 					turn := 1
@@ -508,11 +857,65 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				sc := 8.5
 				if cd != nil {
 					sc += cd.Scores[carddb.IdxBossPayoff]*4.5 + cd.Scores[carddb.IdxOmniNegate]*4.0 + cd.Scores[carddb.IdxExtender]*2.5 + float64(cd.ATK)/900.0
+					prot := lookup.Protection(cd.ID)
+					eff := lookup.MonsterEffects(cd.ID)
+					hasT1Protection := prot.Has(ProtUntargetable | ProtEffectIndestructible | ProtUnaffected | ProtActivationLock | ProtBoardDestroyShield)
+					hasT1EffectPayoff := eff.Has(EffSummonLock | EffMacroRedirect | EffNegateSpellTrap | EffNegateMonster | EffGYDisruption | EffSelfDodgeTagOut | EffFaceDownBanish | EffHandRip)
+					if (hasT1Protection || eff.Has(EffSummonLock|EffMacroRedirect|EffNegateSpellTrap|EffNegateMonster)) && (st == nil || st.Turn == 1 || st.Phase == protocol.PhaseMain2) {
+						// Prioritize summoning protected, lock, macro-redirect, negate, or destruction-shielding end-board bosses.
+						sc += 2.2
+					}
 					if isBoardBreaker(cd) && hasOpponentDisruption(st, me, lookup) && (st == nil || st.SelfBoardBreakersUsed == 0) {
 						sc += 6.0
 					}
+					// Going 2nd / breaking boards: prioritize counter-removal bosses against opponent's protected threats.
+					if st != nil && oppMonsters > 0 {
+						oppHasUnaffectedOrUntarget := false
+						oppHasIndesOrFloater := false
+						for _, om := range st.Players[opp].MZone {
+							if om == nil || !isFaceUpFieldCard(om) {
+								continue
+							}
+							op := lookup.Protection(om.Code)
+							if op.Has(ProtUnaffected | ProtUntargetable) {
+								oppHasUnaffectedOrUntarget = true
+							}
+							if op.Has(ProtEffectIndestructible | ProtGYFloater) {
+								oppHasIndesOrFloater = true
+							}
+						}
+						if eff.Has(EffTributeOppRemove) {
+							if oppHasUnaffectedOrUntarget {
+								sc += 4.2
+							} else {
+								sc += 2.4
+							}
+						}
+						if oppHasIndesOrFloater && eff.Has(EffNonDestructRemoval) {
+							sc += 2.2
+						}
+						if eff.Has(EffSTZonePlaceOrEquip | EffFaceDownBanish) {
+							sc += 2.2
+						}
+						if eff.Has(EffControlSteal) {
+							sc += 2.2
+						}
+						if eff.Has(EffFlipOrStatDebuff) {
+							sc += 1.5
+						}
+						if eff.Has(EffChainLock) && hasOpponentDisruption(st, me, lookup) {
+							sc += 2.0
+						}
+						if pr.CanBP && st.Phase == protocol.PhaseMain1 && eff.Has(EffBattleTrickOrLock) {
+							sc += 1.6
+						}
+					}
+					// Burn/tax closer when opponent is in lethal effect-damage range.
+					if st != nil && st.Turn >= 2 && st.Players[opp].LP > 0 && st.Players[opp].LP <= 2000 && eff.Has(EffBurnOrTax) {
+						sc += 4.0
+					}
 					// On Turn 1 Going 1st, avoid burning 2+ engine bodies on a Going-2nd Extra Deck beatstick
-					// (e.g. Hraesvelgr / Borrelsword) that adds zero Turn-1 disruption or combo extension.
+					// (e.g. Hraesvelgr / Borrelsword) that adds zero Turn-1 disruption, protection, or combo extension.
 					if st != nil && st.Turn == 1 && st.TurnPlayer == me && myMonsters >= 2 {
 						isExtra := (cd.Type & (protocol.TypeFusion | protocol.TypeSynchro | protocol.TypeXyz | protocol.TypeLink)) != 0
 						hasT1Disrupt := cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.Scores[carddb.IdxNegate] >= 0.5 ||
@@ -520,7 +923,7 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 							cd.RoleMask.Has(carddb.RoleOmniNegate|carddb.RoleNegate|carddb.RoleQuickDisruption|carddb.RoleFloodgate)
 						hasCombo := cd.Scores[carddb.IdxStarter] >= 0.5 || cd.Scores[carddb.IdxExtender] >= 0.5 ||
 							cd.Scores[carddb.IdxDrawPower] >= 0.5 || cd.RoleMask.Has(carddb.RoleStarter|carddb.RoleExtender|carddb.RoleDrawPower)
-						if isExtra && !hasT1Disrupt && !hasCombo {
+						if isExtra && !hasT1Disrupt && !hasT1Protection && !hasT1EffectPayoff && !hasCombo {
 							sc -= 5.5
 						}
 					}
@@ -560,6 +963,10 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				}
 				inMP1 := st == nil || st.Phase == protocol.PhaseMain1
 				inMP2 := st != nil && st.Phase == protocol.PhaseMain2
+				// Flip Summon a face-down Flip-effect monster in Main Phase 1 to trigger its FLIP effect!
+				if (curPos&protocol.PosFaceDown) != 0 && inMP1 && lookup.MonsterEffects(rc.Code).Has(EffFlipEffect) {
+					return capIfLethal(6.5)
+				}
 				if (curPos & protocol.PosDefense) != 0 { // Defense -> Attack
 					if inMP1 && pr.CanBP && (st == nil || st.Turn >= 2) {
 						if !alreadyLethal && wouldUnlockLethalByAttack(st, me, int(rc.Sequence), lookup) {
@@ -572,8 +979,10 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					return 0.5
 				}
 				if (curPos & protocol.PosFaceUpAttack) != 0 { // Attack -> Defense
-					if inMP2 && def >= atk+500 && atk <= 1800 {
-						return 3.8 // Protect low-ATK/high-DEF monster in MP2
+					prot := lookup.Protection(rc.Code)
+					wipeImmune := prot.Has(ProtUnaffected) || prot.Has(ProtEffectIndestructible)
+					if inMP2 && !wipeImmune && (def >= 1200 || (def >= atk+500 && atk <= 1800)) {
+						return 3.8 // Shift non-immune monster to Defense in MP2 to dodge Lightning Storm
 					}
 					if inMP1 && !alreadyLethal && def >= atk+800 && oppMonsters > 0 && atk < minOppATK {
 						return 2.4
@@ -593,7 +1002,9 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					if (cd.RoleMask.Has(carddb.RoleHandTrap) || cd.Scores[carddb.IdxHandTrap] >= 0.5) && !cd.RoleMask.Has(carddb.RoleStarter) {
 						return -1.5 // Keep hand traps in hand rather than setting them face-down
 					}
-					if cd.DEF > cd.ATK && cd.DEF >= 1500 {
+					if lookup.MonsterEffects(cd.ID).Has(EffFlipEffect) {
+						sc = 6.2 + cd.Scores[carddb.IdxStarter]*1.5 // Intentionally Set Flip-effect monsters face-down
+					} else if cd.DEF > cd.ATK && cd.DEF >= 1500 {
 						sc = 3.5
 					}
 				}
@@ -617,11 +1028,26 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					}
 				}
 				if cd != nil {
+					eff := lookup.MonsterEffects(code)
 					if (cd.Type & protocol.TypeTrap) != 0 {
 						sc = 5.5 + cd.Scores[carddb.IdxNegate]*2.5 + cd.Scores[carddb.IdxQuickDisruption]*2.0 + cd.Scores[carddb.IdxFloodgate]*2.5
+						if eff.Has(EffCounterNegate) {
+							sc += 2.0
+						}
+						if eff.Has(EffFloodgateST | EffSummonLock | EffMacroRedirect) {
+							sc += 1.6
+						}
+						if eff.Has(EffBoardProtectST) {
+							sc += 1.5
+						}
+						if eff.Has(EffBattleST) {
+							sc += 1.2
+						}
 					} else if (cd.Type & protocol.TypeQuickPlay) != 0 {
 						isQPDisrupt := cd.RoleMask.Has(carddb.RoleQuickDisruption|carddb.RoleNegate|carddb.RoleOmniNegate) ||
-							cd.Scores[carddb.IdxQuickDisruption] >= 0.5 || cd.Scores[carddb.IdxNegate] >= 0.5
+							cd.Scores[carddb.IdxQuickDisruption] >= 0.5 || cd.Scores[carddb.IdxNegate] >= 0.5 ||
+							eff.Has(EffGYDisruption|EffBackrowRemoval|EffFlipOrStatDebuff|EffBoardProtectST|EffBattleST|EffNonDestructRemoval) ||
+							(eff.Has(EffSummonSpell) && eff.Has(EffChainLock|EffTributeOppRemove))
 						isQPStarter := cd.RoleMask.Has(carddb.RoleStarter|carddb.RoleExtender|carddb.RoleDrawPower) ||
 							cd.Scores[carddb.IdxStarter] >= 0.5 || cd.Scores[carddb.IdxExtender] >= 0.5
 						if isQPStarter && !isQPDisrupt {
@@ -629,13 +1055,17 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 							sc = 0.8
 						} else {
 							sc = 4.2 + cd.Scores[carddb.IdxQuickDisruption]*2.0
+							if isQPDisrupt {
+								sc += 1.4
+							}
 						}
 					} else {
 						// Avoid setting Normal Spells unnecessarily
 						sc = 0.2
 					}
-					// Never lock out the 5th S/T zone unless setting a critical floodgate/omni-negate.
-					if mySZone >= 4 && !cd.RoleMask.Has(carddb.RoleFloodgate|carddb.RoleOmniNegate) {
+					// Never lock out the 5th S/T zone unless setting a critical floodgate, counter negate, or wipe shield.
+					if mySZone >= 4 && !cd.RoleMask.Has(carddb.RoleFloodgate|carddb.RoleOmniNegate) &&
+						!eff.Has(EffCounterNegate|EffBoardProtectST|EffFloodgateST) {
 						return 0.4
 					}
 					if dupSet == 1 {
@@ -703,9 +1133,12 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 							sc += 0.5
 						}
 					}
-					// Static Lua metadata adjustments: prefer non-targeting/non-destruction removal against protected threats,
-					// avoid paying heavy costs first into live negates, and sequence summon locks later.
+					// Static Lua & PSCT monster-effect adjustments: prefer non-targeting/non-destruction/tribute removal
+					// against protected threats, burn closers at low opp LP, GY disruptors against populated opp GY,
+					// avoid wasting control-steal/self-dodge blindly, and sequence summon locks later.
 					if lookup != nil && st != nil {
+						eff := lookup.MonsterEffects(cd.ID)
+						oppHasUnaffected := false
 						oppHasUntargetable := false
 						oppHasIndesOrFloater := false
 						for _, om := range st.Players[opp].MZone {
@@ -713,6 +1146,9 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 								continue
 							}
 							p := lookup.Protection(om.Code)
+							if p.Has(ProtUnaffected) {
+								oppHasUnaffected = true
+							}
 							if p.Has(ProtUntargetable) {
 								oppHasUntargetable = true
 							}
@@ -720,11 +1156,139 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 								oppHasIndesOrFloater = true
 							}
 						}
+						if oppHasUnaffected && eff.Has(EffTributeOppRemove) {
+							sc += 4.5
+						}
 						if oppHasUntargetable && lookup.HasNonTargetingRemoval(cd.ID) {
 							sc += 2.8
 						}
 						if oppHasIndesOrFloater && lookup.HasNonDestructionRemoval(cd.ID) {
 							sc += 1.8
+						}
+						if eff.Has(EffControlSteal) {
+							if oppMonsters > 0 {
+								sc += 2.8
+							} else {
+								sc -= 3.5
+							}
+						}
+						if eff.Has(EffGYDisruption) {
+							oppGYLen := len(st.Players[opp].Grave)
+							if oppGYLen > 0 {
+								sc += 2.2
+								for _, g := range st.Players[opp].Grave {
+									if gcd := lookup.Get(g.Code); gcd != nil && (gcd.Scores[carddb.IdxGYResource] >= 0.5 || lookup.Protection(g.Code).Has(ProtGYFloater)) {
+										sc += 1.2
+										break
+									}
+								}
+							} else {
+								sc -= 2.5
+							}
+						}
+						if eff.Has(EffChainLock) && hasOpponentDisruption(st, me, lookup) {
+							sc += 2.2
+						}
+						if eff.Has(EffFlipOrStatDebuff) && oppMonsters > 0 {
+							sc += 2.0
+						}
+						if eff.Has(EffBurnOrTax) && st.Turn >= 2 && st.Players[opp].LP > 0 {
+							if st.Players[opp].LP <= 2000 {
+								sc += 5.5
+							} else {
+								sc += 1.0
+							}
+						}
+						if eff.Has(EffSelfDodgeTagOut) && st.TurnPlayer == me && len(st.CurrentChain) == 0 && !hasOpponentDisruption(st, me, lookup) &&
+							cd.Scores[carddb.IdxStarter] < 0.5 && cd.Scores[carddb.IdxExtender] < 0.5 {
+							// Hold pure quick-effect self-dodge / tag-out for opponent disruption instead of burning it on an empty board.
+							sc -= 2.2
+						}
+						// Spell & Trap tactical activation adjustments:
+						if eff.Has(EffBackrowRemoval) {
+							oppBackrow := countSZone(st.Players[opp])
+							if oppBackrow > 0 {
+								sc += 3.2
+								for seq, os := range st.Players[opp].SZone {
+									if os != nil && isFaceUpFieldCard(os) &&
+										(isActiveFloodgate(os.Code, lookup.Get(os.Code), opp, uint8(protocol.LocationSZone), uint32(seq), st) ||
+											lookup.MonsterEffects(os.Code).Has(EffFloodgateST|EffBoardProtectST)) {
+										sc += 1.8
+										break
+									}
+								}
+							} else {
+								sc -= 6.5 // Never fire MST/Cosmic Cyclone/Twin Twisters into empty opponent backrow
+							}
+						}
+						if eff.Has(EffSearchTutor) {
+							sc += 1.8
+						}
+						if eff.Has(EffSummonSpell) {
+							sc += 2.2
+							if eff.Has(EffTributeOppRemove) && oppMonsters >= 2 {
+								sc += 2.0 // e.g. Super Polymerization breaking a multi-monster board
+							}
+						}
+						isContOrFieldST := (cd.Type & (protocol.TypeContinuous | protocol.TypeField)) != 0
+						if eff.Has(EffBoardProtectST) && !isContOrFieldST && st.TurnPlayer == me && len(st.CurrentChain) == 0 {
+							sc -= 4.5 // Hold reactive protection Spells/Traps (Forbidden Lance, Starlight Road) for opponent removal
+						}
+						if eff.Has(EffBattleST) && !isContOrFieldST {
+							sc -= 4.0 // Hold Battle-Phase Traps/Spells during Main Phase
+						}
+						if eff.Has(EffFloodgateST) && !cd.RoleMask.Has(carddb.RoleFloodgate) {
+							if oppMonsters > myMonsters || st.Turn == 1 || st.Phase == protocol.PhaseMain2 {
+								sc += 2.4
+							}
+						}
+						// Specialty card-text mechanics: hand-rip, S/T-zone placement/equip, face-down banish,
+						// deck-mill with deck-out guard, tokens/counters, Pendulum Scales, and LP-gain / alt-win.
+						if eff.Has(EffHandRip) {
+							if len(st.Players[opp].Hand) > 0 {
+								sc += 3.0
+							} else {
+								sc -= 3.5 // Don't waste hand-rip when opponent's hand is empty
+							}
+						}
+						if eff.Has(EffSTZonePlaceOrEquip) {
+							if oppMonsters > 0 {
+								sc += 2.4
+							} else if countSZone(st.Players[me]) < 5 {
+								sc += 1.4 // Self-setup (e.g. Centur-Ion / Crystal Beast)
+							}
+						}
+						if eff.Has(EffFaceDownBanish) && oppMonsters > 0 {
+							sc += 2.4
+						}
+						if eff.Has(EffDeckMill) {
+							lowDesc := strings.ToLower(cd.Desc)
+							millsOpp := strings.Contains(lowDesc, "opponent's deck")
+							if millsOpp {
+								sc += 2.0
+							} else if st.Players[me].DeckCount > 0 && st.Players[me].DeckCount <= 6 {
+								sc -= 4.0 // Avoid decking ourselves out
+							} else {
+								sc += 2.2
+							}
+						}
+						if eff.Has(EffTokenOrCounter) {
+							if myMonsters < 5 {
+								sc += 1.8
+							}
+						}
+						if eff.Has(EffPendulumScale) && uint32(pr.Activatables[idx].Location) == protocol.LocationHand {
+							// Reward setting Pendulum Scales when our S/T zone has room.
+							if countSZone(st.Players[me]) < 5 {
+								sc += 1.8
+							}
+						}
+						if eff.Has(EffLPGainOrAltWin) {
+							if strings.Contains(strings.ToLower(cd.Desc), "you win the duel") {
+								sc += 8.0
+							} else if st.Players[me].LP > 0 && st.Players[me].LP <= 3000 {
+								sc += 2.5
+							}
 						}
 						if hasOpponentDisruption(st, me, lookup) && lookup.HasEffectCost(cd.ID) && !isBoardBreaker(cd) {
 							sc -= 1.2
@@ -766,6 +1330,22 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				if cd != nil {
 					if isBoardBreaker(cd) && hasOpponentDisruption(st, me, lookup) && (st == nil || st.SelfBoardBreakersUsed == 0) {
 						sc += 6.0
+					}
+					eff := lookup.MonsterEffects(cd.ID)
+					if eff.Has(EffBattleTrickOrLock) {
+						sc += 3.2
+					}
+					if eff.Has(EffBattleST) {
+						sc += 4.0
+					}
+					if eff.Has(EffBoardProtectST) {
+						sc += 2.0
+					}
+					if eff.Has(EffControlSteal|EffFlipOrStatDebuff|EffNonDestructRemoval) && oppMonsters > 0 {
+						sc += 2.2
+					}
+					if st != nil && eff.Has(EffBurnOrTax) && st.Players[opp].LP > 0 && st.Players[opp].LP <= 2000 {
+						sc += 5.0
 					}
 					sc -= selfHarmActivationPenalty(cd, st, me, lookup)
 				}
@@ -857,13 +1437,96 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			if isOwnTrigger && preferAshableChainOne && isAshableDeckTrigger(cd) {
 				return 14.0 + cd.Scores[carddb.IdxStarter]
 			}
+			eff := lookup.MonsterEffects(ch.Code)
 			isNegate := cd.RoleMask.Has(carddb.RoleNegate) || cd.RoleMask.Has(carddb.RoleOmniNegate) || cd.RoleMask.Has(carddb.RoleHandTrap) ||
-				cd.Scores[carddb.IdxNegate] >= 0.5 || cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.Scores[carddb.IdxHandTrap] >= 0.5
-			isDisrupt := isNegate || cd.RoleMask.Has(carddb.RoleQuickDisruption) || cd.Scores[carddb.IdxQuickDisruption] >= 0.5
+				cd.Scores[carddb.IdxNegate] >= 0.5 || cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.Scores[carddb.IdxHandTrap] >= 0.5 ||
+				eff.Has(EffNegateMonster|EffNegateSpellTrap|EffCounterNegate)
+			isDisrupt := isNegate || cd.RoleMask.Has(carddb.RoleQuickDisruption) || cd.Scores[carddb.IdxQuickDisruption] >= 0.5 ||
+				eff.Has(EffSelfDodgeTagOut|EffGYDisruption|EffFlipOrStatDebuff|EffNonDestructRemoval|EffControlSteal|EffBoardProtectST|EffBackrowRemoval|EffBattleST|EffHandRip)
 			if isDisrupt {
 				if isNegate && topLink != nil && !topIsOpponent {
 					// Never negate our own effect!
 					return -8.0
+				}
+				// Board-protection Spells/Traps (e.g. Starlight Road, Huge Revolution, My Body as a Shield, Forbidden Lance):
+				// strongly chain against opponent board breakers/removal; hold on an empty chain.
+				if eff.Has(EffBoardProtectST) && !isNegate {
+					if topIsOpponent {
+						topCard := lookup.Get(topLink.Code)
+						topThreat := chokePointThreat(topCard, st)
+						if topCard != nil && (isBoardBreaker(topCard) || topCard.RoleMask.Has(carddb.RoleQuickDisruption) ||
+							lookup.MonsterEffects(topLink.Code).Has(EffNonDestructRemoval|EffBackrowRemoval|EffControlSteal|EffFlipOrStatDebuff)) {
+							return 8.5 + topThreat*1.5
+						}
+						return 5.5 + topThreat*1.5
+					}
+					return 0.5 // Below Pass (2.0): hold reactive protection S/T for opponent removal
+				}
+				// Backrow removal Quick-Play Spells / Traps (e.g. MST, Cosmic Cyclone, Twin Twisters, Olenoides):
+				// chaining to an opponent's Field/Continuous Spell or Trap makes it resolve without effect!
+				if eff.Has(EffBackrowRemoval) && !isNegate {
+					if topIsOpponent {
+						topCard := lookup.Get(topLink.Code)
+						if topCard != nil && (topCard.Type&(protocol.TypeField|protocol.TypeContinuous)) != 0 {
+							return 7.8 + chokePointThreat(topCard, st)*1.5
+						}
+					}
+					if st != nil && countSZone(st.Players[opp]) == 0 {
+						return -4.0 // Never fire S/T removal into empty opponent backrow
+					}
+				}
+				// Battle Traps & combat Quick-Plays (e.g. Mirror Force, Magic Cylinder, Waboku, Threatening Roar, Evenly Matched):
+				// strongly reward firing in Battle Phase; hold in Main Phase unless opponent is threatening board.
+				if eff.Has(EffBattleST) && !isNegate && st != nil {
+					inBP := st.Phase == protocol.PhaseBattleStart || st.Phase == protocol.PhaseBattleStep || st.Phase == protocol.PhaseBattle || st.Phase == protocol.PhaseDamage
+					if inBP {
+						return 8.0
+					}
+					if st.TurnPlayer == me && len(st.CurrentChain) == 0 {
+						return 0.4
+					}
+				}
+				// Self-dodge / tag-out quick effects (e.g. S:P Little Knight, I:P Masquerena, Redoer):
+				// strongly reward chaining against opponent removal/negates/board-breakers; hold on empty own turn.
+				if eff.Has(EffSelfDodgeTagOut) && !isNegate {
+					if topIsOpponent {
+						topCard := lookup.Get(topLink.Code)
+						topThreat := chokePointThreat(topCard, st)
+						if topCard != nil && (isBoardBreaker(topCard) || topCard.RoleMask.Has(carddb.RoleNegate|carddb.RoleOmniNegate|carddb.RoleQuickDisruption) ||
+							lookup.MonsterEffects(topLink.Code).Has(EffNonDestructRemoval|EffControlSteal|EffFlipOrStatDebuff|EffTributeOppRemove)) {
+							return 8.2 + topThreat*1.5
+						}
+						return 5.0 + topThreat*2.0
+					}
+					if st != nil && st.TurnPlayer == me && len(st.CurrentChain) == 0 {
+						return 0.6 // Below Pass (2.0): preserve dodge/tag-out for opponent disruption
+					}
+				}
+				// GY disruption quick effects (e.g. Bystials, D.D. Crow, Called by the Grave, Mudora/Keldo, S:P):
+				// strongly reward chaining when opponent has GY targets, especially against opponent hand traps / GY effects.
+				if eff.Has(EffGYDisruption) && !isNegate && st != nil {
+					if len(st.Players[opp].Grave) == 0 {
+						return 0.4 // Below Pass (2.0): nothing in opponent GY to disrupt
+					}
+					if topIsOpponent {
+						topCard := lookup.Get(topLink.Code)
+						topThreat := chokePointThreat(topCard, st)
+						bonus := 0.0
+						if topCard != nil && (topCard.RoleMask.Has(carddb.RoleHandTrap|carddb.RoleGYResource) || topCard.Scores[carddb.IdxHandTrap] >= 0.5) {
+							bonus = 1.5
+						}
+						return 6.2 + topThreat*2.2 + bonus
+					}
+				}
+				// Hand-rip quick effects / Traps (e.g. Mind Crush, Appointer, Lovely Labrynth):
+				// strongly reward firing when opponent has cards in hand; hold when opponent hand is empty.
+				if eff.Has(EffHandRip) && !isNegate && st != nil {
+					if len(st.Players[opp].Hand) == 0 {
+						return 0.4 // Below Pass (2.0): opponent has no cards in hand
+					}
+					if topIsOpponent || st.TurnPlayer == opp {
+						return 6.8
+					}
 				}
 				isTrapDisrupt := (cd.Type & protocol.TypeTrap) != 0
 				if topIsOpponent {
@@ -888,9 +1551,12 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					if lookup != nil && lookup.ReplayPriors != nil {
 						threat = math.Max(0, math.Min(2.8, threat+lookup.ReplayPriors.ChokePointThreatBonus(topLink.Code)))
 					}
-					// Urgency boost against board wipes or when opponent already threatens lethal on board.
+					// Urgency boost against board wipes, control-steal, summon-locks, face-down banish, hand-rip, alt-win, or lethal.
 					urgent := false
-					if topCard != nil && (topCard.RoleMask.Has(carddb.RoleBoardBreaker) || topCard.Scores[carddb.IdxBoardBreaker] >= 0.6) {
+					topEff := lookup.MonsterEffects(topLink.Code)
+					if topCard != nil && (topCard.RoleMask.Has(carddb.RoleBoardBreaker) || topCard.Scores[carddb.IdxBoardBreaker] >= 0.6 ||
+						topEff.Has(EffControlSteal|EffSummonLock|EffMacroRedirect|EffTributeOppRemove|EffFaceDownBanish|EffHandRip) ||
+						strings.Contains(strings.ToLower(topCard.Desc), "you win the duel")) {
 						threat += 0.65
 						urgent = true
 					}
@@ -965,19 +1631,29 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 		pos := binary.LittleEndian.Uint32(resp[:4])
 		cd := lookup.Get(pr.Code)
 		atk, def := int32(1500), int32(1000)
+		isKeyDisruptor := false
 		if cd != nil {
 			atk, def = cd.ATK, cd.DEF
+			isKeyDisruptor = cd.Scores[carddb.IdxOmniNegate] >= 0.5 ||
+				cd.Scores[carddb.IdxNegate] >= 0.5 ||
+				cd.Scores[carddb.IdxQuickDisruption] >= 0.5 ||
+				cd.Scores[carddb.IdxFloodgate] >= 0.5
 		}
-		turn1GoingFirst := st != nil && st.Turn == 1 && st.TurnPlayer == me
+		prot := lookup.Protection(pr.Code)
+		wipeImmune := prot.Has(ProtUnaffected) || prot.Has(ProtEffectIndestructible)
+		noBattleWindow := st != nil && st.TurnPlayer == me && (st.Turn == 1 || st.Phase == protocol.PhaseMain2)
 		canPushDamage := st != nil && st.Turn >= 2 && st.TurnPlayer == me && st.Phase == protocol.PhaseMain1
 		lethalInAttack := canPushDamage && atk > 0 && wouldUnlockLethalBySummon(st, me, atk, lookup)
+		// On Turn 1 going first or Main Phase 2 (no Battle Phase remaining), prefer Defense Position
+		// for non-immune monsters with workable DEF to dodge Lightning Storm and Turn-2 battle recoil.
+		preferDefenseNoBattle := noBattleWindow && !wipeImmune && (def >= 1200 || (def >= 1000 && atk <= 2400) || (isKeyDisruptor && def >= 800))
+
 		if pos == protocol.PosFaceUpAttack {
 			if lethalInAttack {
 				return 9.0 // Summon in Attack to complete lethal
 			}
-			if turn1GoingFirst {
-				// On Turn 1 (no Battle Phase), prefer Defense to play around Lightning Storm & Turn-2 recoil.
-				if def >= 1000 && atk <= 2200 {
+			if noBattleWindow {
+				if preferDefenseNoBattle {
 					return 3.2
 				}
 				if atk >= def {
@@ -994,8 +1670,8 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			if lethalInAttack {
 				return 2.5
 			}
-			if turn1GoingFirst && (def >= atk || (def >= 1000 && atk <= 2200)) {
-				return 6.5
+			if preferDefenseNoBattle || (noBattleWindow && def >= atk) {
+				return 6.8
 			}
 			if def > atk {
 				return 6.0
@@ -1009,6 +1685,13 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 
 	case *protocol.SelectCardPrompt:
 		if len(resp) == 4 && int32(binary.LittleEndian.Uint32(resp[:4])) == -1 {
+			hint := uint64(0)
+			if st != nil {
+				hint = st.LastSelectHint[me]
+			}
+			if isMaterialOrSummonHint(hint) {
+				return -1000.0
+			}
 			return 0.5
 		}
 		if len(resp) >= 8 {
@@ -1030,7 +1713,8 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 
 	case *protocol.SelectTributePrompt:
 		if len(resp) == 4 && int32(binary.LittleEndian.Uint32(resp[:4])) == -1 {
-			return 0.5
+			// Never abort a Tribute Summon or tribute cost already chosen from Idle/Chain.
+			return -1000.0
 		}
 		if len(resp) >= 8 {
 			cnt := int(binary.LittleEndian.Uint32(resp[4:8]))
@@ -1089,7 +1773,10 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			if pr.Finishable {
 				return 1.0
 			}
-			return -10.0
+			// Never cancel an unfinishable SelectUnselectCard (e.g. Fusion/Link/Synchro material
+			// selection inside aux.SelectUnselectGroup): cancelling bounces back to the parent
+			// prompt (HINTMSG_SPSUMMON <-> HINTMSG_FMATERIAL) in an infinite loop.
+			return -1000.0
 		}
 		if len(resp) >= 8 {
 			idx := int(int32(binary.LittleEndian.Uint32(resp[4:8])))
@@ -1374,6 +2061,23 @@ func isCostOrRemovalHint(hint uint64) bool {
 		protocol.HintMsgLMaterial,
 		protocol.HintMsgNegate,
 		protocol.HintMsgRToGrave:
+		return true
+	default:
+		return false
+	}
+}
+
+func isMaterialOrSummonHint(hint uint64) bool {
+	switch hint {
+	case protocol.HintMsgFMaterial,
+		protocol.HintMsgSMaterial,
+		protocol.HintMsgXMaterial,
+		protocol.HintMsgLMaterial,
+		protocol.HintMsgRelease,
+		protocol.HintMsgTribute,
+		protocol.HintMsgSpSummon,
+		protocol.HintMsgSummon,
+		protocol.HintMsgToField:
 		return true
 	default:
 		return false
@@ -1767,6 +2471,36 @@ func opponentThreatValue(code uint32, con, loc uint8, seq uint32, st *state.Boar
 		if isActiveFloodgate(code, cd, con, loc, seq, st) {
 			val += 12.0
 		}
+		if lookup != nil {
+			eff := lookup.MonsterEffects(code)
+			if eff.Has(EffSummonLock | EffMacroRedirect | EffFloodgateST) {
+				val += 7.5
+			}
+			if lookup.Protection(code).Has(ProtActivationLock) {
+				val += 6.0
+			}
+			if eff.Has(EffBoardProtectST) {
+				val += 4.5
+			}
+			if eff.Has(EffFaceDownBanish) {
+				val += 4.0
+			}
+			if eff.Has(EffControlSteal | EffSTZonePlaceOrEquip) {
+				val += 3.5
+			}
+			if eff.Has(EffHandRip) {
+				val += 3.0
+			}
+			if eff.Has(EffNegateMonster | EffNegateSpellTrap | EffCounterNegate) {
+				val += 2.5
+			}
+			if cd != nil && strings.Contains(strings.ToLower(cd.Desc), "you win the duel") {
+				val += 10.0
+			}
+			if eff.Has(EffBurnOrTax) && st != nil && st.Players[1-(con&0x1)].LP > 0 && st.Players[1-(con&0x1)].LP <= 2500 {
+				val += 4.0
+			}
+		}
 	}
 	return val
 }
@@ -2090,7 +2824,11 @@ func isOTKCloser(cd *carddb.CardRecord) bool {
 		strings.Contains(text, "attack twice") ||
 		strings.Contains(text, "attack all") ||
 		strings.Contains(text, "double any battle damage") ||
-		strings.Contains(text, "piercing battle damage")
+		strings.Contains(text, "piercing battle damage") ||
+		strings.Contains(text, "atk becomes double") ||
+		strings.Contains(text, "gains atk equal to") ||
+		(strings.Contains(text, "attack directly") && cd.ATK >= 2000) ||
+		(strings.Contains(text, "inflict damage") && cd.ATK >= 2000)
 }
 
 func hasLiveMainPhaseCombo(pr *protocol.SelectIdleCmdPrompt, lookup *CardLookup) bool {

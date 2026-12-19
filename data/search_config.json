@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-19T12:35:55Z",
+  "optimizer": "spsa",
+  "best_win_rate": 0.5,
+  "exploration_c": 1.6139999999999999,
+  "pw_constant": 2.82,
+  "pw_exponent": 0.548,
+  "smooth_uct_gamma": 0.182
+}

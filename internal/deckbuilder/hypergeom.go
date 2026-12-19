@@ -578,9 +578,12 @@ func detectDeckGarnets(d *Deck, uniqueCounts map[uint32]int, mainOrder []uint32,
 }
 
 const (
-	codeAAZeus    uint32 = 90448279
-	codeTYPHON    uint32 = 93039339
-	codeChaosAngl uint32 = 22850702
+	codeAAZeus        uint32 = 90448279
+	codeTYPHON        uint32 = 93039339
+	codeChaosAngl     uint32 = 22850702
+	codeDragoon       uint32 = 37818794
+	codeDarkMagician  uint32 = 46986414
+	codeRedEyesFusion uint32 = 6172122
 )
 
 type mainDeckAuditContext struct {
@@ -840,6 +843,23 @@ func canSummonExtraCard(cd *carddb.CardRecord, ac *mainDeckAuditContext, otherEx
 		return true, ""
 
 	case (cd.Type & protocol.TypeFusion) != 0:
+		if cd.ID == codeDragoon {
+			if ac.mainCodes[codeDarkMagician] || ac.mainCodes[codeRedEyesFusion] {
+				return true, ""
+			}
+			// Allow Dragoon only if a Fusion Substitute monster (e.g. King of the Swamp / Muddy Mudragon) is present.
+			for code := range ac.mainCodes {
+				if mcd := lookup.Get(code); mcd != nil && strings.Contains(strings.ToLower(mcd.Desc), "substitute for any 1 fusion material") {
+					return true, ""
+				}
+			}
+			for _, exCode := range otherExtra {
+				if ecd := lookup.Get(exCode); ecd != nil && strings.Contains(strings.ToLower(ecd.Desc), "substitute for any 1 fusion material") {
+					return true, ""
+				}
+			}
+			return false, "Main/Extra Deck lacks Dark Magician, Red-Eyes Fusion, or a Fusion Substitute for Red-Eyes Dark Dragoon"
+		}
 		if ac.hasFusionCard || ac.sharesArchetypeOrSynergy(cd, lookup) {
 			return true, ""
 		}

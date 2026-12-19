@@ -182,6 +182,7 @@ func Classify(rec *CardRecord) {
 			strings.Contains(allBodies, "Duel.SendtoGrave") ||
 			strings.Contains(allBodies, "Duel.SendtoHand") ||
 			strings.Contains(allBodies, "Duel.SendtoDeck") ||
+			strings.Contains(allBodies, "Duel.GetControl") ||
 			strings.Contains(allBodies, "EFFECT_DISABLE")
 		if massOppQuery && massOppAction {
 			if isSpell && !isContinuous && !isField {
@@ -194,6 +195,9 @@ func Classify(rec *CardRecord) {
 		}
 		if strings.Contains(allBodies, "SetChainLimit") && (catRemoval || catNegate) {
 			addScore(IdxBoardBreaker, 0.80)
+		}
+		if isMonster && strings.Contains(allBodies, "Duel.GetControl") {
+			addScore(IdxBoardBreaker, 0.70)
 		}
 
 		// 6. Floodgate
@@ -312,11 +316,14 @@ func Classify(rec *CardRecord) {
 			if rec.ATK >= 2500 {
 				score += 0.15
 			}
-			if s[IdxNegate] >= 0.5 || s[IdxOmniNegate] >= 0.5 || s[IdxQuickDisruption] >= 0.5 || s[IdxBoardBreaker] >= 0.5 {
+			if s[IdxNegate] >= 0.5 || s[IdxOmniNegate] >= 0.5 || s[IdxQuickDisruption] >= 0.5 || s[IdxBoardBreaker] >= 0.5 || s[IdxFloodgate] >= 0.5 {
 				score += 0.30
 			}
 			lowDesc := strings.ToLower(desc)
-			if strings.Contains(lowDesc, "cannot be destroyed") || strings.Contains(lowDesc, "unaffected") || strings.Contains(lowDesc, "cannot be targeted") {
+			if strings.Contains(lowDesc, "cannot be destroyed") || strings.Contains(lowDesc, "unaffected") ||
+				strings.Contains(lowDesc, "cannot be targeted") || strings.Contains(lowDesc, "cannot target this card") ||
+				strings.Contains(lowDesc, "opponent cannot target") || strings.Contains(lowDesc, "cannot activate") ||
+				strings.Contains(lowDesc, "take control of") || strings.Contains(lowDesc, "sent to the gy is banished instead") {
 				score += 0.20
 			}
 			addScore(IdxBossPayoff, math.Min(1.0, score))

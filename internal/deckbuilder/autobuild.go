@@ -276,17 +276,33 @@ func formatMainStaples(bl *Banlist) []uint32 {
 
 func formatExtraStaples(bl *Banlist) []uint32 {
 	return []uint32{
-		29301450, // S:P Little Knight
-		65741786, // I:P Masquerena
-		93039339, // Super Starslayer TY-PHON - Sky Crisis
-		2857636,  // Knightmare Phoenix
-		38342335, // Knightmare Unicorn
-		86066372, // Accesscode Talker
-		98127546, // Underworld Goddess of the Closed World
-		90448279, // Divine Arsenal AA-ZEUS - Sky Thunder
+		29301450, // S:P Little Knight (quick banish disruption + board break)
+		65741786, // I:P Masquerena (protects Link boss from effect destruction + quick Link)
+		84815190, // Baronne de Fleur (omni-negate + board-break pop + 3000 ATK OTK; OCG/MD/Unlimited)
+		27548199, // Borreload Savage Dragon (omni-negate + ATK boost OTK; OCG/MD/Unlimited)
+		86066372, // Accesscode Talker (non-respondable board-break pops + 5300 ATK OTK)
+		85289965, // Borrelsword Dragon (battle-indestructible + double-attack ATK-steal OTK + board break)
+		21887175, // Mekk-Knight Crusadia Avramax (untargetable protection + battle OTK + non-targeting spin)
+		31833038, // Borreload Dragon (untargetable by monster effects + non-targeting steal + 3000 ATK)
+		60465049, // Psychic End Punisher (unaffected by opponent activated effects + banish board break + OTK)
+		43202238, // Yazi, Evil of the Yang Zing (untargetable by opponent card effects + pop + floater)
+		37818794, // Red-Eyes Dark Dragoon (untargetable + indestructible + omni-negate + pop/burn OTK; TCG/MD)
+		63767246, // Number 38: Hope Harbinger Dragon Titanic Galaxy (Spell negate vs board wipes + 3000 ATK)
+		93854893, // Dingirsu, the Orcust of the Evening Star (board destruction shield + non-targeting send)
+		44508094, // Stardust Dragon (negates & destroys any card/effect that would destroy card(s) on field)
+		70636044, // Varudras, the Final Bringer of the End Times (omni-negate + non-targeting pop + 3000 ATK)
+		21044178, // Abyss Dweller (Quick Effect disallows opponent from activating any GY card effects)
+		90590303, // Number 41: Bagooska the Terribly Tired Tapir (locks & negates activated monster effects)
+		65330383, // Knightmare Gryphon (disallows unlinked Special Summoned monsters from activating effects; OCG/MD/Unlimited)
+		90448279, // Divine Arsenal AA-ZEUS - Sky Thunder (quick non-destruction board wipe + 3000 ATK)
+		22850702, // Chaos Angel (battle/activated-effect protection + banish board break + 3500 ATK)
+		93039339, // Super Starslayer TY-PHON - Sky Crisis (disallows 3000+ ATK activations + bounce + 2900 ATK)
+		38342335, // Knightmare Unicorn (spin board break + Link climb into Accesscode/Borrelsword)
+		2857636,  // Knightmare Phoenix (S/T board break)
+		98127546, // Underworld Goddess of the Closed World (towers removal + negate + 3000 ATK)
+		4280258,  // Apollousa, Bow of the Goddess (multi-monster negate; Unlimited)
 		8264361,  // Dharc the Dark Charmer, Gloomy
 		48815792, // Hiita the Fire Charmer, Ablaze
-		22850702, // Chaos Angel
 	}
 }
 
@@ -302,6 +318,7 @@ func formatSideStaples(bl *Banlist) []uint32 {
 		54693926, // Dark Ruler No More
 		24299458, // Forbidden Droplet
 		41420027, // Solemn Judgment
+		9822220,  // Lord of the Heavenly Prison (prevents destruction of Set cards + 3000 ATK)
 		48130397, // Super Polymerization
 		73642296, // Ghost Belle & Haunted Mansion
 		59438930, // Ghost Ogre & Snow Rabbit

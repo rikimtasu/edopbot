@@ -370,11 +370,28 @@ func ExtractBoardFeatures(st *state.BoardState, perspective uint8, lookup *CardL
 	accumulateSide(me, 1.0)
 	accumulateSide(opp, -1.0)
 
+	// End-board protection & board-wipe resilience (symmetric for both players).
+	fixedBias += endBoardProtectionAndWipeBias(st, me, lookup)
+	fixedBias -= endBoardProtectionAndWipeBias(st, opp, lookup)
+
 	// Turn-1 Nibiru over-extension guard: caution against a fifth summon without a monster negate.
 	if st.Turn == 1 && st.TurnPlayer == me && st.SelfSummonsThisTurn >= 4 {
 		ps := &st.Players[me]
-		if !hasLiveMonsterNegate(ps, lookup) && countLiveInterruptions(ps, lookup) >= 2 {
-			fixedBias -= 1.5
+		if !hasLiveMonsterNegate(ps, lookup) {
+			if countLiveInterruptions(ps, lookup) >= 2 {
+				fixedBias -= 1.5
+			}
+			if st.SelfSummonsThisTurn >= 5 {
+				exposed := 0
+				for _, m := range ps.MZone {
+					if m != nil && isFaceUpFieldCard(m) && !lookup.Protection(m.Code).Has(ProtUnaffected) {
+						exposed++
+					}
+				}
+				if exposed >= 2 {
+					fixedBias -= 1.1
+				}
+			}
 		}
 	}
 
@@ -471,6 +488,220 @@ func ExtractBoardFeatures(st *state.BoardState, perspective uint8, lookup *CardL
 	}
 
 	return feats, fixedBias, false
+}
+
+// endBoardProtectionAndWipeBias rewards resilient end-board protection layers (indestructible,
+// untargetable, unaffected, GY floaters, and S/T or Omni-negate anchors) and penalizes
+// board-wipe exposure (unprotected ATK-position clusters into Lightning Storm, all-in fragile
+// monster boards with zero follow-up, and unprotected 3+ set backrow into Duster/Storm).
+func endBoardProtectionAndWipeBias(st *state.BoardState, player uint8, lookup *CardLookup) float64 {
+	if st == nil {
+		return 0
+	}
+	ps := &st.Players[player&0x1]
+	bias := 0.0
+
+	faceUpMonsters := 0
+	fragileMonsters := 0
+	exposedATKMonsters := 0
+	monsterDisrupt := 0
+	hasSTOrOmniNegate := false
+
+	for _, m := range ps.MZone {
+		if m == nil || !isFaceUpFieldCard(m) {
+			continue
+		}
+		faceUpMonsters++
+		cd := lookup.Get(m.Code)
+		prot := lookup.Protection(m.Code)
+		eff := lookup.MonsterEffects(m.Code)
+
+		// 1. Self-board protection value per face-up monster.
+		pBonus := 0.0
+		if prot.Has(ProtUnaffected) {
+			pBonus += 1.60
+		} else {
+			if prot.Has(ProtEffectIndestructible) {
+				pBonus += 0.95
+			}
+			if prot.Has(ProtUntargetable) {
+				pBonus += 0.65
+			}
+			if prot.Has(ProtTrapImmune) {
+				pBonus += 0.35
+			}
+		}
+		if prot.Has(ProtGYFloater) {
+			pBonus += 0.55
+		}
+		if eff.Has(EffSelfDodgeTagOut) {
+			pBonus += 0.50
+		}
+		if pBonus > 2.40 {
+			pBonus = 2.40
+		}
+		bias += pBonus
+
+		isWipeResilient := prot.Has(ProtUnaffected) || prot.Has(ProtEffectIndestructible) || prot.Has(ProtGYFloater) || eff.Has(EffSelfDodgeTagOut)
+		if !isWipeResilient {
+			fragileMonsters++
+		}
+
+		isLink := cd != nil && (cd.Type&protocol.TypeLink) != 0
+		def := m.Defense
+		if def == 0 && cd != nil && cd.DEF > 0 {
+			def = cd.DEF
+		}
+		if !isLink && (m.Position&protocol.PosFaceUpAttack) != 0 && !prot.Has(ProtUnaffected) && !prot.Has(ProtEffectIndestructible) && !eff.Has(EffSelfDodgeTagOut) && def >= 1000 {
+			exposedATKMonsters++
+		}
+
+		if cd != nil {
+			xyzDry := (cd.Type&protocol.TypeXyz) != 0 && m.OverlayCount == 0
+			if !xyzDry {
+				hasNegate := cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.Scores[carddb.IdxNegate] >= 0.5 || eff.Has(EffNegateMonster|EffNegateSpellTrap)
+				hasBreak := cd.Scores[carddb.IdxBoardBreaker] >= 0.5 || cd.Scores[carddb.IdxQuickDisruption] >= 0.5 || cd.RoleMask.Has(carddb.RoleBoardBreaker) || eff.Has(EffNonDestructRemoval|EffControlSteal)
+				hasOTKBody := effectiveATK(m, lookup) >= 2800 &&
+					(cd.Scores[carddb.IdxBossPayoff] >= 0.5 || (cd.Type&(protocol.TypeLink|protocol.TypeSynchro|protocol.TypeXyz|protocol.TypeFusion)) != 0)
+				if cd.Scores[carddb.IdxOmniNegate] >= 0.5 || eff.Has(EffNegateSpellTrap) {
+					hasSTOrOmniNegate = true
+					monsterDisrupt++
+				} else if cd.Scores[carddb.IdxNegate] >= 0.5 || cd.Scores[carddb.IdxQuickDisruption] >= 0.5 || eff.Has(EffNegateMonster) {
+					monsterDisrupt++
+				}
+				// Reward complete multi-role boss monsters (negate + board break + OTK finisher body).
+				if hasNegate && hasBreak {
+					bias += 0.75
+				}
+				if (hasNegate || hasBreak) && hasOTKBody {
+					bias += 0.55
+				}
+				// Reward effect-activation locks (e.g. Abyss Dweller, Knightmare Gryphon, TY-PHON).
+				if prot.Has(ProtActivationLock) {
+					bias += 1.15
+					monsterDisrupt++
+				}
+				// Reward summon-lock and Macro-redirect monsters (e.g. Winda, Arise-Heart, Dark Law, Barrier Statues).
+				if eff.Has(EffSummonLock) {
+					bias += 1.25
+					monsterDisrupt++
+				}
+				if eff.Has(EffMacroRedirect) {
+					bias += 1.15
+					monsterDisrupt++
+				}
+				// Reward GY disruption and battle-phase lock/trick monsters on board.
+				if eff.Has(EffGYDisruption) {
+					bias += 0.55
+					monsterDisrupt++
+				}
+				if eff.Has(EffBattleTrickOrLock) {
+					bias += 0.40
+				}
+				// Reward board-wide destruction shields (e.g. Dingirsu, Stardust Dragon) as wipe protection anchors.
+				if prot.Has(ProtBoardDestroyShield) {
+					hasSTOrOmniNegate = true
+					bias += 0.85
+				}
+			}
+		}
+	}
+
+	setBackrow := 0
+	totalBackrow := 0
+	defensiveBackrowBonus := 0.0
+	for _, s := range ps.SZone {
+		if s == nil {
+			continue
+		}
+		totalBackrow++
+		faceUpST := (s.Position & protocol.PosFaceUp) != 0
+		if !faceUpST {
+			setBackrow++
+		}
+		stEff := lookup.MonsterEffects(s.Code)
+		if faceUpST {
+			stProt := lookup.Protection(s.Code)
+			if stProt.Has(ProtActivationLock) {
+				bias += 0.95
+			}
+			if stProt.Has(ProtBoardDestroyShield) || stEff.Has(EffBoardProtectST) {
+				hasSTOrOmniNegate = true
+				bias += 0.75
+			}
+			if stEff.Has(EffFloodgateST | EffSummonLock | EffMacroRedirect) {
+				bias += 1.05
+			}
+		} else {
+			// Set Spell/Trap backrow anchors (Counter Traps, board-protection traps, battle traps, Quick-Play disruption).
+			if stEff.Has(EffCounterNegate) {
+				hasSTOrOmniNegate = true
+				bias += 0.90
+			} else if stEff.Has(EffBoardProtectST) {
+				hasSTOrOmniNegate = true
+				bias += 0.75
+			} else if stEff.Has(EffBattleST | EffBackrowRemoval | EffGYDisruption | EffFloodgateST) {
+				defensiveBackrowBonus += 0.35
+			}
+		}
+		if cd := lookup.Get(s.Code); cd != nil {
+			if cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.Scores[carddb.IdxNegate] >= 0.5 {
+				hasSTOrOmniNegate = true
+			}
+		}
+	}
+	if defensiveBackrowBonus > 1.05 {
+		defensiveBackrowBonus = 1.05
+	}
+	bias += defensiveBackrowBonus
+
+	// 2. Board-wipe negate / destruction-shield anchor bonus when protecting a multi-card end board.
+	if hasSTOrOmniNegate && (faceUpMonsters >= 2 || totalBackrow >= 2) {
+		bias += 1.10
+	}
+
+	// 3. Lightning Storm (Attack Position) exposure penalty when no Battle Phase remains.
+	noBattleWindow := st.TurnPlayer == (player&0x1) && (st.Turn == 1 || st.Phase == protocol.PhaseMain2)
+	if noBattleWindow && exposedATKMonsters >= 2 && !hasSTOrOmniNegate {
+		pen := 0.65 * float64(exposedATKMonsters-1)
+		if pen > 2.20 {
+			pen = 2.20
+		}
+		bias -= pen
+	}
+
+	// 4. All-in fragile monster board penalty (Raigeki / Dark Hole / Evenly with zero backup/follow-up).
+	hasBackup := false
+	handTraps := 0
+	for _, h := range ps.Hand {
+		if cd := lookup.Get(h.Code); cd != nil {
+			if cd.Scores[carddb.IdxHandTrap] >= 0.5 || cd.RoleMask.Has(carddb.RoleHandTrap) {
+				handTraps++
+				hasBackup = true
+			}
+			if cd.Scores[carddb.IdxStarter] >= 0.5 || cd.RoleMask.Has(carddb.RoleStarter) {
+				hasBackup = true
+			}
+		}
+	}
+	if !hasBackup {
+		for _, g := range ps.Grave {
+			if cd := lookup.Get(g.Code); cd != nil && (cd.Scores[carddb.IdxGYResource] >= 0.5 || lookup.Protection(g.Code).Has(ProtGYFloater)) {
+				hasBackup = true
+				break
+			}
+		}
+	}
+	if fragileMonsters >= 3 && !hasSTOrOmniNegate && !hasBackup {
+		bias -= 1.35
+	}
+
+	// 5. Backrow-wipe (Harpie's Feather Duster / Lightning Storm S&T) exposure penalty.
+	if setBackrow >= 3 && !hasSTOrOmniNegate && monsterDisrupt == 0 && handTraps == 0 {
+		bias -= 0.95
+	}
+
+	return bias
 }
 
 // taperedFeatureMultiplier returns a smooth phase-conditioned multiplier for feature idx

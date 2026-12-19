@@ -231,8 +231,13 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 	}
 
 	// Guard against EDOPro NetServer silently ignoring CTOS_JOIN_GAME before duel_mode is created.
+	// Use a longer handshake window for remote online servers to avoid false timeouts on high-latency links.
 	joinedRoom := false
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	joinTimeout := 8 * time.Second
+	if c.cfg.Host == "" || c.cfg.Host == "127.0.0.1" || c.cfg.Host == "localhost" || c.cfg.Host == "::1" {
+		joinTimeout = 3 * time.Second
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(joinTimeout))
 
 	var (
 		isHost           bool

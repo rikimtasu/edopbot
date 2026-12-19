@@ -292,6 +292,8 @@ func (r *Runner) Start(parentCtx context.Context, cfg RunConfig) error {
 			r.mu.Unlock()
 		}()
 
+		backoff := 2 * time.Second
+		const maxBackoff = 30 * time.Second
 		for {
 			err := r.RunSession(runCtx, cfg)
 			if err != nil && runCtx.Err() == nil {
@@ -303,16 +305,25 @@ func (r *Runner) Start(parentCtx context.Context, cfg RunConfig) error {
 				if cfg.OnLog != nil {
 					cfg.OnLog("Session error: " + err.Error())
 				}
+			} else if err == nil {
+				backoff = 2 * time.Second
 			}
 			if !cfg.Loop || runCtx.Err() != nil {
 				r.appendLog("Bot session stopped.")
 				return
 			}
-			r.appendLog("Waiting 2s before reconnecting for next duel...")
+			wait := backoff
+			if err != nil {
+				backoff *= 2
+				if backoff > maxBackoff {
+					backoff = maxBackoff
+				}
+			}
+			r.appendLog(fmt.Sprintf("Waiting %s before reconnecting for next duel...", wait))
 			select {
 			case <-runCtx.Done():
 				return
-			case <-time.After(2 * time.Second):
+			case <-time.After(wait):
 			}
 		}
 	}()

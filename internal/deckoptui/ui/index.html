@@ -4483,9 +4483,12 @@ function mountWorkspaceLayout() {
   let savedDeckView = 'grid';
   try { savedDeckView = localStorage.getItem('mygo-deck-view') || 'grid'; } catch (_) {}
   setDeckView(savedDeckView, false);
+  loadBotSettings();
   syncBotProtocolUI();
   syncBotModeUI();
   syncBotChatUI();
+  const botConnEl = document.querySelector('#tabPlayBot .bot-connection');
+  if (botConnEl) botConnEl.addEventListener('change', saveBotSettings);
   switchWorkbenchTab('search');
   switchAnalyzerTab('overview');
   switchMainTab('editor');
@@ -4608,6 +4611,12 @@ function renderBotStatus(st) {
   const connected = !!st.connected;
   $('btnStartBot').disabled = running;
   $('btnStopBot').disabled = !running;
+  const probeBtn = $('btnProbeBot');
+  if (probeBtn) probeBtn.disabled = running;
+  document.querySelectorAll('#tabPlayBot .bot-connection input, #tabPlayBot .bot-connection select').forEach(el => {
+    el.disabled = running;
+  });
+  if (!running) syncBotModeUI();
 
   const protoTag = st.protocol ? ` (${String(st.protocol).toUpperCase()})` : '';
   const badge = $('botConnBadge');
@@ -4687,6 +4696,65 @@ function syncBotChatUI() {
   const enabled = $('botChat') && $('botChat').checked;
   const wrap = $('botGreetingWrap');
   if (wrap) wrap.classList.toggle('hidden', !enabled);
+}
+
+const BOT_SETTINGS_KEY = 'mygo-bot-settings';
+
+function saveBotSettings() {
+  try {
+    const data = {
+      preset: $('botServerPreset') ? $('botServerPreset').value : 'local-edopro',
+      host: $('botHost') ? $('botHost').value : '127.0.0.1',
+      port: $('botPort') ? $('botPort').value : '7911',
+      protocol: $('botProtocol') ? $('botProtocol').value : 'edopro',
+      proVer: $('botProVer') ? $('botProVer').value : '',
+      pass: $('botPass') ? $('botPass').value : '',
+      roomName: $('botRoomName') ? $('botRoomName').value : 'EDOPBot Room',
+      mode: $('botMode') ? $('botMode').value : 'join',
+      name: $('botName') ? $('botName').value : 'EDOPBot',
+      thinkMS: $('botThinkMS') ? $('botThinkMS').value : '400',
+      goFirst: $('botGoFirst') ? $('botGoFirst').checked : true,
+      rematch: $('botRematch') ? $('botRematch').checked : true,
+      verbose: $('botVerbose') ? $('botVerbose').checked : true,
+      match: $('botMatch') ? $('botMatch').checked : false,
+      loop: $('botLoop') ? $('botLoop').checked : false,
+      chat: $('botChat') ? $('botChat').checked : false,
+      greeting: $('botGreeting') ? $('botGreeting').value : '',
+      lobbyTimeoutMin: $('botLobbyTimeoutMin') ? $('botLobbyTimeoutMin').value : '0',
+      replayDir: $('botReplayDir') ? $('botReplayDir').value : '',
+      traceDir: $('botTraceDir') ? $('botTraceDir').value : '',
+    };
+    localStorage.setItem(BOT_SETTINGS_KEY, JSON.stringify(data));
+  } catch (_) {}
+}
+
+function loadBotSettings() {
+  try {
+    const raw = localStorage.getItem(BOT_SETTINGS_KEY);
+    if (!raw) return;
+    const d = JSON.parse(raw);
+    if (!d || typeof d !== 'object') return;
+    if (d.preset && $('botServerPreset')) $('botServerPreset').value = d.preset;
+    if (typeof d.host === 'string' && $('botHost')) $('botHost').value = d.host;
+    if (d.port && $('botPort')) $('botPort').value = String(d.port);
+    if (d.protocol && $('botProtocol')) $('botProtocol').value = d.protocol;
+    if (typeof d.proVer === 'string' && $('botProVer')) $('botProVer').value = d.proVer;
+    if (typeof d.pass === 'string' && $('botPass')) $('botPass').value = d.pass;
+    if (typeof d.roomName === 'string' && $('botRoomName')) $('botRoomName').value = d.roomName;
+    if (d.mode && $('botMode')) $('botMode').value = d.mode;
+    if (typeof d.name === 'string' && $('botName')) $('botName').value = d.name;
+    if (d.thinkMS && $('botThinkMS')) $('botThinkMS').value = String(d.thinkMS);
+    if (typeof d.goFirst === 'boolean' && $('botGoFirst')) $('botGoFirst').checked = d.goFirst;
+    if (typeof d.rematch === 'boolean' && $('botRematch')) $('botRematch').checked = d.rematch;
+    if (typeof d.verbose === 'boolean' && $('botVerbose')) $('botVerbose').checked = d.verbose;
+    if (typeof d.match === 'boolean' && $('botMatch')) $('botMatch').checked = d.match;
+    if (typeof d.loop === 'boolean' && $('botLoop')) $('botLoop').checked = d.loop;
+    if (typeof d.chat === 'boolean' && $('botChat')) $('botChat').checked = d.chat;
+    if (typeof d.greeting === 'string' && $('botGreeting')) $('botGreeting').value = d.greeting;
+    if (d.lobbyTimeoutMin !== undefined && $('botLobbyTimeoutMin')) $('botLobbyTimeoutMin').value = String(d.lobbyTimeoutMin);
+    if (typeof d.replayDir === 'string' && $('botReplayDir')) $('botReplayDir').value = d.replayDir;
+    if (typeof d.traceDir === 'string' && $('botTraceDir')) $('botTraceDir').value = d.traceDir;
+  } catch (_) {}
 }
 
 function applyBotServerPreset() {

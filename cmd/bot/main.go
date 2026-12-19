@@ -202,6 +202,8 @@ func main() {
 
 	runner := botrunner.NewRunner()
 	sessionIdx := 0
+	backoff := 2 * time.Second
+	const maxBackoff = 30 * time.Second
 	for {
 		curDeck := deck
 		if len(deckPool) > 0 {
@@ -210,7 +212,7 @@ func main() {
 				sessionIdx+1, curDeck.Name, len(curDeck.Main), len(curDeck.Extra), len(curDeck.Side))
 		}
 		sessionIdx++
-		if err := runner.RunSession(ctx, botrunner.RunConfig{
+		err := runner.RunSession(ctx, botrunner.RunConfig{
 			Client: protocol.ClientConfig{
 				Protocol:     dialect,
 				ProVersion:   uint16(proVer),
@@ -246,7 +248,8 @@ func main() {
 			OnLog: func(line string) {
 				log.Print(line)
 			},
-		}); err != nil {
+		})
+		if err != nil {
 			if ctx.Err() != nil {
 				log.Printf("Shutting down.")
 				return
@@ -255,15 +258,24 @@ func main() {
 			if !*loop {
 				os.Exit(1)
 			}
+		} else {
+			backoff = 2 * time.Second
 		}
 		if !*loop || ctx.Err() != nil {
 			return
 		}
-		log.Printf("Waiting 2s before reconnecting for next duel...")
+		wait := backoff
+		if err != nil {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+		}
+		log.Printf("Waiting %s before reconnecting for next duel...", wait)
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(2 * time.Second):
+		case <-time.After(wait):
 		}
 	}
 }

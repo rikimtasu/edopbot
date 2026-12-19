@@ -2,6 +2,12 @@
 
 100% offline, non-LLM, non-neural-net, deck-agnostic standalone EDOPro bot, native desktop GUI deck builder, off-meta brewer, headless self-play arena, and GA ratio optimizer in Go.
 
+## Highlights (v1.6.2)
+
+- **Deck-Agnostic Search Engine**: Shadow-state MO-ISMCTS (Smooth-UCT, LGRF, GRAVE, RHEA, belief tracking), tapered board evaluation (`data/eval_weights.json`), mined `.yrpX` replay priors (`data/replay_priors.json`), Bo3 carryover, and live posture adaptation.
+- **Broad Card-Effect Coverage**: 28-flag PSCT & Lua effect classification across Monsters, Spells, Traps, and specialty mechanics (negates, non-destruction/non-targeting removal, control steal, GY disruption, floodgates, battle tricks, Flip/Pendulum/self-mill/hand-rip/alt-win), plus material and tribute cancel-loop protection.
+- **100% Offline Deck Builder & Arena**: Native desktop GUI (`edopgui.exe`), TCG/OCG/Master Duel banlists, EN/JP search, off-meta synergy brewer, GA ratio optimizer, and headless `ocgcore` self-play arena with EDOPro `.yrpX` replay export.
+
 ## Quick Start: Duel the Bot in EDOPro Client
 
 > Prebuilt Windows binaries (`bin/*.exe`) and offline card databases are distributed in GitHub Releases. If you cloned this repository from source, follow **Rebuilding from Source** below first.
@@ -81,6 +87,9 @@ Test decks offline at full `ocgcore` speed, export EDOPro-playable `.yrpX` repla
 ```powershell
 # 1v1 headless bot-vs-bot match with .yrpX export + auto replay mining
 .\bin\arena.exe -autobuild-a "Sky Striker" -autobuild-b "Blue-Eyes" -games 6 -replay-dir .\replay\arena -mine-out .\data\replay_priors.json
+
+# Paired Top-10 OCG/TCG meta round-robin with .yrpX export + replay prior mining
+.\bin\arena.exe -top-meta 10 -format ocg -games 4 -paired -replay-dir .\replay\ocg_rr -mine-out .\data\replay_priors.json
 
 # Parallel round-robin tournament across a folder of .ydk decks (or comma-separated archetypes/paths)
 .\bin\arena.exe -roster .\decks\meta_tcg -games 2 -parallel 4 -think 60ms -game-timeout 20s -replay-dir .\replay\meta_tcg -mine-out .\data\replay_priors.json

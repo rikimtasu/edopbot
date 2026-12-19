@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -549,6 +550,95 @@ func TestBotEndpointsAndTestHandTraceHandler(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bot/stop", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/bot/stop after ygopro start failed: %d", rec.Code)
+	}
+
+	// 3c. POST /api/bot/start validates online testing fields (lobby_timeout_sec, replay_dir, trace_dir)
+	badTimeoutBody, _ := json.Marshal(map[string]any{
+		"ydk":               string(ydkRaw),
+		"lobby_timeout_sec": -10,
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bot/start", bytes.NewReader(badTimeoutBody)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for negative lobby_timeout_sec, got %d", rec.Code)
+	}
+
+	badReplayDirBody, _ := json.Marshal(map[string]any{
+		"ydk":        string(ydkRaw),
+		"replay_dir": "../../outside_replays",
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bot/start", bytes.NewReader(badReplayDirBody)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for out-of-workspace replay_dir, got %d", rec.Code)
+	}
+
+	onlineBody, _ := json.Marshal(map[string]any{
+		"ydk":               string(ydkRaw),
+		"host":              "127.0.0.1",
+		"port":              1,
+		"mode":              "create",
+		"room_name":         "Test Bo3 Room",
+		"match":             true,
+		"loop":              true,
+		"chat":              true,
+		"greeting":          "[AI] Casual test",
+		"lobby_timeout_sec": 600,
+		"replay_dir":        "replay/online",
+		"trace_dir":         "replay/traces",
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bot/start", bytes.NewReader(onlineBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/bot/start (online testing) failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bot/stop", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/bot/stop after online testing start failed: %d", rec.Code)
+	}
+
+	// 3d. POST /api/bot/probe tests TCP connectivity for both edopro and ygopro servers
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for probe test: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	probePort := ln.Addr().(*net.TCPAddr).Port
+	for _, proto := range []string{"edopro", "ygopro"} {
+		probeBody, _ := json.Marshal(map[string]any{
+			"host":     "127.0.0.1",
+			"port":     probePort,
+			"protocol": proto,
+		})
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bot/probe", bytes.NewReader(probeBody)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/bot/probe (%s) failed: %d %s", proto, rec.Code, rec.Body.String())
+		}
+		var pr protocol.ProbeResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &pr); err != nil || !pr.Reachable || string(pr.Protocol) != proto {
+			t.Fatalf("unexpected probe response for %s: %+v err=%v", proto, pr, err)
+		}
+	}
+	badProbeBody, _ := json.Marshal(map[string]any{
+		"host":     "127.0.0.1",
+		"port":     7911,
+		"protocol": "invalid",
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bot/probe", bytes.NewReader(badProbeBody)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid probe protocol, got %d", rec.Code)
 	}
 
 	// Draw 5 (no playout)

@@ -2219,7 +2219,15 @@
     <div class="bot-workspace">
     <div class="bot-connection">
     <div class="row">
-      <label>Host IP<input id="botHost" type="text" value="127.0.0.1" style="width:140px"></label>
+      <label>Server Preset
+        <select id="botServerPreset" style="width:225px" onchange="applyBotServerPreset()">
+          <option value="local-edopro">Local EDOPro LAN (127.0.0.1:7911)</option>
+          <option value="online-edopro">EDOPro Online Server (OCG v11.0)</option>
+          <option value="local-ygopro">Local YGOPro / srvpro (127.0.0.1:7911)</option>
+          <option value="online-ygopro">YGOPro / srvpro Online Server (Classic)</option>
+        </select>
+      </label>
+      <label>Host IP / Domain<input id="botHost" type="text" value="127.0.0.1" style="width:170px"></label>
       <label>Port<input id="botPort" type="number" value="7911" min="1" max="65535" style="width:90px"></label>
       <label>Server Protocol
         <select id="botProtocol" style="width:220px" onchange="syncBotProtocolUI()">
@@ -2230,11 +2238,12 @@
       <label id="botProVerWrap" class="hidden">PRO_VERSION<input id="botProVer" type="text" value="" placeholder="0x1360 (auto)" style="width:115px" title="Optional classic PRO_VERSION override (hex 0x1360 or decimal); blank auto-negotiates"></label>
       <label>Room Password / Code<input id="botPass" type="text" placeholder="Empty for open LAN room" style="width:270px"></label>
       <label>Mode
-        <select id="botMode" style="width:110px">
+        <select id="botMode" style="width:110px" onchange="syncBotModeUI()">
           <option value="join">Join Room</option>
           <option value="create">Create Room</option>
         </select>
       </label>
+      <label id="botRoomNameWrap" class="hidden">Room Name<input id="botRoomName" type="text" value="EDOPBot Room" placeholder="EDOPBot Room" style="width:160px"></label>
       <label>Bot Name<input id="botName" type="text" value="EDOPBot" style="width:130px"></label>
       <label>Think (ms)<input id="botThinkMS" type="number" value="400" min="50" max="5000" step="50" style="width:90px"></label>
       <label class="inline" style="margin-bottom:8px"><input id="botGoFirst" type="checkbox" checked> Go First</label>
@@ -2242,8 +2251,22 @@
       <label class="inline" style="margin-bottom:8px"><input id="botVerbose" type="checkbox" checked> Verbose Logs</label>
     </div>
 
+    <details style="margin-top:8px">
+      <summary style="cursor:pointer;font-size:12px;font-weight:600;color:var(--muted)">Online Testing Settings (Match, Loop, Chat, Timeout, Replays &amp; Traces)</summary>
+      <div class="row" style="margin-top:8px">
+        <label id="botMatchWrap" class="inline" style="margin-bottom:8px" title="Host a Best-of-3 Match room when Mode is Create Room"><input id="botMatch" type="checkbox"> Bo3 Match (Create)</label>
+        <label class="inline" style="margin-bottom:8px" title="Automatically rejoin or rehost after each duel finishes"><input id="botLoop" type="checkbox"> Loop / Auto-Rejoin</label>
+        <label class="inline" style="margin-bottom:8px" title="Send polite [AI] lobby greeting and GG! on duel end"><input id="botChat" type="checkbox" onchange="syncBotChatUI()"> [AI] Chat &amp; GG</label>
+        <label id="botGreetingWrap" class="hidden">Lobby Greeting<input id="botGreeting" type="text" placeholder="[AI] EDOPBot (offline Go AI) — casual testing, GLHF!" style="width:300px"></label>
+        <label title="Max idle minutes in lobby before disconnecting/rehosting (0 = off)">Lobby Timeout (min)<input id="botLobbyTimeoutMin" type="number" value="0" min="0" max="120" step="1" style="width:90px"></label>
+        <label title="Optional workspace directory to save live duels as .yrpX replays">Save Replays Dir<input id="botReplayDir" type="text" placeholder="e.g. replay/online" style="width:170px"></label>
+        <label title="Optional workspace directory to save per-decision JSONL traces">Save Traces Dir<input id="botTraceDir" type="text" placeholder="e.g. replay/traces" style="width:170px"></label>
+      </div>
+    </details>
+
     <div class="actions" style="margin-top:10px">
       <button id="btnStartBot" class="primary2" onclick="runStartBot()">Start Bot with Current Deck</button>
+      <button id="btnProbeBot" class="secondary" onclick="runProbeBot()">Test Server Connection</button>
       <button id="btnStopBot" class="secondary" onclick="runStopBot()" disabled>Stop Bot</button>
       <span id="botActionMsg" style="font-size:12px;color:var(--muted);align-self:center">Ready to connect over TCP.</span>
     </div>
@@ -4461,6 +4484,8 @@ function mountWorkspaceLayout() {
   try { savedDeckView = localStorage.getItem('mygo-deck-view') || 'grid'; } catch (_) {}
   setDeckView(savedDeckView, false);
   syncBotProtocolUI();
+  syncBotModeUI();
+  syncBotChatUI();
   switchWorkbenchTab('search');
   switchAnalyzerTab('overview');
   switchMainTab('editor');
@@ -4650,6 +4675,82 @@ function syncBotProtocolUI() {
   }
 }
 
+function syncBotModeUI() {
+  const isCreate = $('botMode').value === 'create';
+  const roomWrap = $('botRoomNameWrap');
+  if (roomWrap) roomWrap.classList.toggle('hidden', !isCreate);
+  const matchEl = $('botMatch');
+  if (matchEl) matchEl.disabled = !isCreate;
+}
+
+function syncBotChatUI() {
+  const enabled = $('botChat') && $('botChat').checked;
+  const wrap = $('botGreetingWrap');
+  if (wrap) wrap.classList.toggle('hidden', !enabled);
+}
+
+function applyBotServerPreset() {
+  const preset = $('botServerPreset') ? $('botServerPreset').value : 'local-edopro';
+  const onlineDetails = document.querySelector('#tabPlayBot details');
+  if (preset === 'local-edopro') {
+    $('botHost').value = '127.0.0.1';
+    $('botPort').value = '7911';
+    $('botProtocol').value = 'edopro';
+    $('botMode').value = 'join';
+    $('botChat').checked = false;
+    $('botLobbyTimeoutMin').value = '0';
+  } else if (preset === 'online-edopro') {
+    if ($('botHost').value === '127.0.0.1') $('botHost').value = '';
+    $('botHost').placeholder = 'e.g. eu.edopro.org or server IP';
+    $('botPort').value = '7911';
+    $('botProtocol').value = 'edopro';
+    $('botMode').value = 'create';
+    $('botChat').checked = true;
+    $('botLobbyTimeoutMin').value = '10';
+    if (onlineDetails) onlineDetails.open = true;
+  } else if (preset === 'local-ygopro') {
+    $('botHost').value = '127.0.0.1';
+    $('botPort').value = '7911';
+    $('botProtocol').value = 'ygopro';
+    $('botMode').value = 'join';
+    $('botChat').checked = false;
+    $('botLobbyTimeoutMin').value = '0';
+  } else if (preset === 'online-ygopro') {
+    if ($('botHost').value === '127.0.0.1') $('botHost').value = '';
+    $('botHost').placeholder = 'e.g. s1.ygo233.com or srvpro host';
+    $('botPort').value = '233';
+    $('botProtocol').value = 'ygopro';
+    $('botMode').value = 'join';
+    $('botChat').checked = true;
+    $('botLobbyTimeoutMin').value = '10';
+    if (onlineDetails) onlineDetails.open = true;
+  }
+  syncBotProtocolUI();
+  syncBotModeUI();
+  syncBotChatUI();
+}
+
+async function runProbeBot() {
+  const host = $('botHost').value.trim() || '127.0.0.1';
+  const port = parseInt($('botPort').value, 10) || 7911;
+  const protocol = $('botProtocol').value;
+  $('botActionMsg').textContent = 'Testing TCP connection to ' + host + ':' + port + ' (' + protocol + ')...';
+  try {
+    const res = await fetch('/api/bot/probe', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ host, port, protocol }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    $('botActionMsg').textContent = data.reachable
+      ? ('Server reachable: ' + data.detail)
+      : ('Server unreachable: ' + (data.error || data.detail));
+  } catch (e) {
+    $('botActionMsg').textContent = 'Probe failed: ' + e.message;
+  }
+}
+
 function parseBotProVer(raw) {
   const s = String(raw || '').trim();
   if (!s) return 0;
@@ -4664,6 +4765,8 @@ async function runStartBot() {
     return;
   }
   $('botActionMsg').textContent = 'Starting bot session...';
+  const lobbyMin = parseFloat($('botLobbyTimeoutMin').value);
+  const lobbyTimeoutSec = Number.isFinite(lobbyMin) && lobbyMin > 0 ? Math.round(lobbyMin * 60) : 0;
   try {
     const res = await fetch('/api/bot/start', {
       method: 'POST',
@@ -4675,11 +4778,19 @@ async function runStartBot() {
         protocol: $('botProtocol').value,
         pro_ver: parseBotProVer($('botProVer').value),
         pass: $('botPass').value,
+        room_name: $('botRoomName').value.trim(),
         mode: $('botMode').value,
         name: $('botName').value.trim() || 'EDOPBot',
         think_ms: parseInt($('botThinkMS').value, 10) || 400,
         go_first: $('botGoFirst').checked,
         rematch: $('botRematch').checked,
+        match: $('botMatch').checked,
+        loop: $('botLoop').checked,
+        chat: $('botChat').checked,
+        greeting: $('botGreeting').value.trim(),
+        lobby_timeout_sec: lobbyTimeoutSec,
+        replay_dir: $('botReplayDir').value.trim(),
+        trace_dir: $('botTraceDir').value.trim(),
         format: $('format').value,
         verbose: $('botVerbose').checked,
       }),

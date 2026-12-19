@@ -1462,20 +1462,27 @@ func NewHandler(cfg Config) http.Handler {
 		curCat, _, _, _ := getData()
 		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
 		var req struct {
-			YDK      string `json:"ydk"`
-			Host     string `json:"host"`
-			Port     int    `json:"port"`
-			Protocol string `json:"protocol"`
-			ProVer   uint16 `json:"pro_ver"`
-			Pass     string `json:"pass"`
-			RoomName string `json:"room_name"`
-			Mode     string `json:"mode"`
-			Name     string `json:"name"`
-			ThinkMS  int    `json:"think_ms"`
-			GoFirst  *bool  `json:"go_first"`
-			Rematch  *bool  `json:"rematch"`
-			Format   string `json:"format"`
-			Verbose  bool   `json:"verbose"`
+			YDK             string `json:"ydk"`
+			Host            string `json:"host"`
+			Port            int    `json:"port"`
+			Protocol        string `json:"protocol"`
+			ProVer          uint16 `json:"pro_ver"`
+			Pass            string `json:"pass"`
+			RoomName        string `json:"room_name"`
+			Mode            string `json:"mode"`
+			Name            string `json:"name"`
+			ThinkMS         int    `json:"think_ms"`
+			GoFirst         *bool  `json:"go_first"`
+			Rematch         *bool  `json:"rematch"`
+			Match           bool   `json:"match"`
+			Loop            bool   `json:"loop"`
+			EnableChat      bool   `json:"chat"`
+			Greeting        string `json:"greeting"`
+			LobbyTimeoutSec int    `json:"lobby_timeout_sec"`
+			ReplayDir       string `json:"replay_dir"`
+			TraceDir        string `json:"trace_dir"`
+			Format          string `json:"format"`
+			Verbose         bool   `json:"verbose"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSONErr(w, http.StatusBadRequest, err)
@@ -1503,6 +1510,9 @@ func NewHandler(cfg Config) http.Handler {
 		if strings.TrimSpace(req.Mode) == "" {
 			req.Mode = "join"
 		}
+		if req.Mode == "create" && strings.TrimSpace(req.RoomName) == "" {
+			req.RoomName = "EDOPBot Room"
+		}
 		protocolName := strings.ToLower(strings.TrimSpace(req.Protocol))
 		if protocolName == "" {
 			protocolName = string(protocol.DialectEDOPro)
@@ -1520,6 +1530,10 @@ func NewHandler(cfg Config) http.Handler {
 		if req.ThinkMS > 5000 {
 			req.ThinkMS = 5000
 		}
+		if req.LobbyTimeoutSec < 0 || req.LobbyTimeoutSec > 86400 {
+			writeJSONErr(w, http.StatusBadRequest, fmt.Errorf("invalid lobby_timeout_sec %d (must be 0-86400)", req.LobbyTimeoutSec))
+			return
+		}
 		goFirst := true
 		if req.GoFirst != nil {
 			goFirst = *req.GoFirst
@@ -1528,6 +1542,33 @@ func NewHandler(cfg Config) http.Handler {
 		if req.Rematch != nil {
 			rematch = *req.Rematch
 		}
+		chatGreet := ""
+		chatEnd := ""
+		if req.EnableChat {
+			chatGreet = strings.TrimSpace(req.Greeting)
+			if chatGreet == "" {
+				chatGreet = "[AI] EDOPBot (offline Go AI) — casual testing, GLHF!"
+			}
+			chatEnd = "GG!"
+		}
+		replayDir := strings.TrimSpace(req.ReplayDir)
+		if replayDir != "" {
+			var verr error
+			replayDir, verr = confinePathToRoots(replayDir, deckAllowedRoots)
+			if verr != nil {
+				writeJSONErr(w, http.StatusBadRequest, fmt.Errorf("invalid replay_dir: %w", verr))
+				return
+			}
+		}
+		traceDir := strings.TrimSpace(req.TraceDir)
+		if traceDir != "" {
+			var verr error
+			traceDir, verr = confinePathToRoots(traceDir, deckAllowedRoots)
+			if verr != nil {
+				writeJSONErr(w, http.StatusBadRequest, fmt.Errorf("invalid trace_dir: %w", verr))
+				return
+			}
+		}
 		fmtChoice := req.Format
 		if fmtChoice == "" {
 			fmtChoice = defaultFormat
@@ -1535,29 +1576,36 @@ func NewHandler(cfg Config) http.Handler {
 
 		err = botRunner.Start(context.Background(), botrunner.RunConfig{
 			Client: protocol.ClientConfig{
-				Protocol:    protocol.ProtocolDialect(protocolName),
-				ProVersion:  req.ProVer,
-				Verbose:     req.Verbose,
-				Host:        req.Host,
-				Port:        req.Port,
-				Name:        req.Name,
-				Pass:        req.Pass,
-				RoomName:    req.RoomName,
-				Mode:        req.Mode,
-				MainDeck:    deck.Main,
-				ExtraDeck:   deck.Extra,
-				SideDeck:    deck.Side,
-				HandChoice:  2,
-				PreferFirst: goFirst,
-				AutoRematch: rematch,
-				WaitForHost: true,
+				Protocol:     protocol.ProtocolDialect(protocolName),
+				ProVersion:   req.ProVer,
+				Verbose:      req.Verbose,
+				Host:         req.Host,
+				Port:         req.Port,
+				Name:         req.Name,
+				Pass:         req.Pass,
+				RoomName:     req.RoomName,
+				Mode:         req.Mode,
+				MainDeck:     deck.Main,
+				ExtraDeck:    deck.Extra,
+				SideDeck:     deck.Side,
+				HandChoice:   2,
+				PreferFirst:  goFirst,
+				AutoRematch:  rematch,
+				Match:        req.Match,
+				ChatGreeting: chatGreet,
+				ChatDuelEnd:  chatEnd,
+				LobbyTimeout: time.Duration(req.LobbyTimeoutSec) * time.Second,
+				WaitForHost:  true,
 			},
 			Pool:        cfg.Pool,
 			Lookup:      cfg.Lookup,
 			Catalog:     curCat,
 			Format:      fmtChoice,
+			ReplayDir:   replayDir,
+			TraceDir:    traceDir,
 			ThinkBudget: time.Duration(req.ThinkMS) * time.Millisecond,
 			Verbose:     req.Verbose,
+			Loop:        req.Loop,
 		})
 		if err != nil {
 			if strings.Contains(err.Error(), "already running") {
@@ -1581,6 +1629,43 @@ func NewHandler(cfg Config) http.Handler {
 
 	mux.HandleFunc("/api/bot/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, botRunner.Status())
+	})
+
+	mux.HandleFunc("/api/bot/probe", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONErr(w, http.StatusMethodNotAllowed, fmt.Errorf("use POST"))
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxAPIRequestBytes)
+		var req struct {
+			Host     string `json:"host"`
+			Port     int    `json:"port"`
+			Protocol string `json:"protocol"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(req.Host) == "" {
+			req.Host = "127.0.0.1"
+		}
+		if req.Port <= 0 {
+			req.Port = 7911
+		}
+		if req.Port > 65535 {
+			writeJSONErr(w, http.StatusBadRequest, fmt.Errorf("invalid port %d (must be 1-65535)", req.Port))
+			return
+		}
+		protocolName := strings.ToLower(strings.TrimSpace(req.Protocol))
+		if protocolName == "" {
+			protocolName = string(protocol.DialectEDOPro)
+		}
+		if protocolName != string(protocol.DialectEDOPro) && protocolName != string(protocol.DialectYGOPro) {
+			writeJSONErr(w, http.StatusBadRequest, fmt.Errorf("unsupported protocol %q (choose edopro or ygopro)", req.Protocol))
+			return
+		}
+		res := protocol.ProbeServer(r.Context(), protocol.ProtocolDialect(protocolName), req.Host, req.Port, 4*time.Second)
+		writeJSON(w, res)
 	})
 
 	mux.HandleFunc("/api/testhand", func(w http.ResponseWriter, r *http.Request) {

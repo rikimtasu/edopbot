@@ -70,6 +70,7 @@ type CardLookup struct {
 	Cards        map[uint32]*carddb.CardRecord
 	SynergyAdj   map[uint32]map[uint32]float64
 	Protections  map[uint32]ProtectionMask
+	BySetcode    map[uint16][]uint32 // setcode (exact and base 12-bit) -> Main Deck non-token card IDs
 	Declarable   []protocol.DeclarableCard
 	ReplayPriors *ReplayPriors
 	EvalWeights  *EvalWeights
@@ -88,6 +89,20 @@ func (l *CardLookup) Protection(code uint32) ProtectionMask {
 		return 0
 	}
 	return l.Protections[code]
+}
+
+// CardsBySetcode returns Main Deck non-token card IDs matching setcode (exact or base 12-bit).
+func (l *CardLookup) CardsBySetcode(sc uint16) []uint32 {
+	if l == nil || l.BySetcode == nil || sc == 0 {
+		return nil
+	}
+	if ids := l.BySetcode[sc]; len(ids) > 0 {
+		return ids
+	}
+	if base := sc & 0x0fff; base != 0 && base != sc {
+		return l.BySetcode[base]
+	}
+	return nil
 }
 
 // LoadCardLookup loads card_index.db into memory for zero-allocation search scoring.
@@ -118,10 +133,32 @@ func LoadCardLookup(indexDBPath string) (*CardLookup, error) {
 		})
 	}
 	prots := make(map[uint32]ProtectionMask, len(cards))
+	bySetcode := make(map[uint16][]uint32, 512)
+	const nonMainMask = protocol.TypeFusion | protocol.TypeSynchro | protocol.TypeXyz | protocol.TypeLink | protocol.TypeToken
 	for code, cd := range cards {
 		if m := CardProtections(cd); m != 0 {
 			prots[code] = m
 		}
+		if cd != nil && (cd.Type&nonMainMask) == 0 && len(cd.Setcodes) > 0 {
+			addedSC := make(map[uint16]bool, len(cd.Setcodes)*2)
+			for _, sc := range cd.Setcodes {
+				if sc == 0 {
+					continue
+				}
+				if !addedSC[sc] {
+					addedSC[sc] = true
+					bySetcode[sc] = append(bySetcode[sc], code)
+				}
+				if base := sc & 0x0fff; base != 0 && !addedSC[base] {
+					addedSC[base] = true
+					bySetcode[base] = append(bySetcode[base], code)
+				}
+			}
+		}
+	}
+	for sc, list := range bySetcode {
+		sort.Slice(list, func(i, j int) bool { return list[i] < list[j] })
+		bySetcode[sc] = list
 	}
 	priorsPath := filepath.Join(filepath.Dir(indexDBPath), "replay_priors.json")
 	weightsPath := filepath.Join(filepath.Dir(indexDBPath), "eval_weights.json")
@@ -130,6 +167,7 @@ func LoadCardLookup(indexDBPath string) (*CardLookup, error) {
 		Cards:        cards,
 		SynergyAdj:   adj,
 		Protections:  prots,
+		BySetcode:    bySetcode,
 		Declarable:   decl,
 		ReplayPriors: LoadReplayPriorsIfExists(priorsPath),
 		EvalWeights:  LoadEvalWeightsIfExists(weightsPath),

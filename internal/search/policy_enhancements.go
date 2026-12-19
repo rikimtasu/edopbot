@@ -136,6 +136,15 @@ func newMOObserverTable() *moObserverTable {
 	}
 }
 
+func (m *moObserverTable) Reset() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.entries = make(map[moObserverKey]moObserverEntry, 256)
+	m.mu.Unlock()
+}
+
 func (m *moObserverTable) Lookup(observer uint8, stateHash uint64, promptType uint8, actionKey string) (int, float64) {
 	if m == nil || stateHash == 0 || actionKey == "" {
 		return 0, 0

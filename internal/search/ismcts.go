@@ -67,10 +67,11 @@ type SearchResult struct {
 
 // LiveContext carries deck knowledge for live-game shadow-state ISMCTS determinization.
 type LiveContext struct {
-	SelfMainDeck    []uint32
-	SelfExtraDeck   []uint32
-	OppFallbackPool []uint32            // Optional generic Main Deck pool for unseen opponent cards; auto-built from CardLookup if empty.
-	OppDeckProfiles map[string][]uint32 // Optional archetype -> Main Deck card profile for opponent archetype inference.
+	SelfMainDeck      []uint32
+	SelfExtraDeck     []uint32
+	OppFallbackPool   []uint32            // Optional generic Main Deck pool for unseen opponent cards; auto-built from CardLookup if empty.
+	OppDeckProfiles   map[string][]uint32 // Optional archetype -> Main Deck card profile for opponent archetype inference.
+	OppMatchSeenCards []uint32            // Opponent cards revealed in earlier games of the current Bo3 match.
 }
 
 // Engine executes time-budgeted parallel ISMCTS over an ocgcore.WorkerPool.
@@ -97,6 +98,7 @@ type Engine struct {
 	histTurn        int
 	histStats       map[string]histEntry
 	ngramStats      map[string]histEntry
+	moTable         *moObserverTable
 	lgr             *lgrTable
 	belief          *BeliefTracker
 }
@@ -237,6 +239,7 @@ func NewEngine(pool *ocgcore.WorkerPool, lookup *CardLookup, cfg Config) *Engine
 		histTurn:        -1,
 		histStats:       make(map[string]histEntry),
 		ngramStats:      make(map[string]histEntry),
+		moTable:         newMOObserverTable(),
 		lgr:             newLGRTable(),
 		belief:          NewBeliefTracker(),
 	}
@@ -264,6 +267,7 @@ func (e *Engine) ResetSearchMemory() {
 	e.ngramStats = make(map[string]histEntry)
 	e.histMu.Unlock()
 
+	e.moTable.Reset()
 	e.lgr.Reset()
 	e.belief.Reset()
 
@@ -322,13 +326,18 @@ func (e *Engine) ensureTurnMemory(turn int) {
 	}
 	e.memoryMu.Unlock()
 
+	turnChanged := false
 	e.histMu.Lock()
 	if e.histTurn != turn {
 		e.histTurn = turn
 		e.histStats = make(map[string]histEntry)
 		e.ngramStats = make(map[string]histEntry)
+		turnChanged = true
 	}
 	e.histMu.Unlock()
+	if turnChanged {
+		e.moTable.Reset()
+	}
 }
 
 func (e *Engine) historyMean(key string) float64 {
@@ -834,7 +843,10 @@ func (e *Engine) ChooseAction(
 	tt := newSearchTT()
 	var moTable *moObserverTable
 	if !e.cfg.DisableMOISMCTS {
-		moTable = newMOObserverTable()
+		if e.moTable == nil {
+			e.moTable = newMOObserverTable()
+		}
+		moTable = e.moTable
 	}
 	runConcurrentBeam := useShadow && isIdlePrompt && e.cfg.BeamWidth > 0 && thinkBudget >= 80*time.Millisecond && len(rootEdges) >= 3
 	runConcurrentRHEA := useShadow && isIdlePrompt && !e.cfg.DisableRHEA && e.cfg.RHEAGenerations >= 0 && thinkBudget >= 100*time.Millisecond && len(rootEdges) >= 3 && (st == nil || st.Turn <= 2)
@@ -1606,7 +1618,16 @@ func (e *Engine) runTreeEpisodeWithTables(
 		if moTable != nil {
 			moLookupFn = moTable.Lookup
 		}
-		child, chosen, expanded, ok := selectOrExpandChild(treeMu, curNode, curPlayer, edges, rootPerspective, e.cfg.ExplorationC,
+		posture := computeLivePosture(st, rootPerspective)
+		effC := e.cfg.ExplorationC * posture.ExplorationCMult
+		effSmoothGamma := e.cfg.SmoothUCTGamma
+		if effSmoothGamma > 0 {
+			effSmoothGamma *= posture.SmoothGammaMult
+			if effSmoothGamma > 0.45 {
+				effSmoothGamma = 0.45
+			}
+		}
+		child, chosen, expanded, ok := selectOrExpandChild(treeMu, curNode, curPlayer, edges, rootPerspective, effC,
 			childSelectionContext{
 				promptType:     promptType,
 				stateHash:      stateHash,
@@ -1619,7 +1640,7 @@ func (e *Engine) runTreeEpisodeWithTables(
 				moLookup:       moLookupFn,
 				pwConst:        e.cfg.PWConstant,
 				pwExp:          e.cfg.PWExponent,
-				smoothGamma:    e.cfg.SmoothUCTGamma,
+				smoothGamma:    effSmoothGamma,
 				smoothD:        e.cfg.SmoothUCTD,
 				graveRefThresh: e.cfg.GRAVERefThreshold,
 				enableGRAVE:    !e.cfg.DisableGRAVE,
@@ -2673,26 +2694,28 @@ var inferenceGenericStaples = map[uint32]bool{
 }
 
 // InferOpponentArchetype inspects all revealed opponent cards in st (Hand, MZone, SZone, Grave,
-// Removed, Extra) and matches non-staple cards + Setcodes against liveCtx.OppDeckProfiles.
-// When a confident match is found (>= 2 matching archetype cards, >= 1 unique signature card,
-// or >= 1 direct card + >= 2 overlapping archetype setcode cards), it returns the archetype name
-// and the inferred remaining Main Deck pool (with already-revealed copies subtracted).
+// Removed, Extra) plus any Bo3 match carryover cards in liveCtx.OppMatchSeenCards, and matches
+// non-staple cards + Setcodes against liveCtx.OppDeckProfiles.
+// When a confident catalog match is found, it returns the archetype name and the inferred remaining
+// Main Deck pool (with only current-game revealed copies subtracted).
+// When no preloaded catalog profile matches (e.g. rogue/homebrew/hybrid decks), it dynamically
+// synthesizes an opponent Main Deck pool from observed cards and matching-setcode Main Deck cards.
 func InferOpponentArchetype(
 	st *state.BoardState,
 	opp uint8,
 	liveCtx *LiveContext,
 	lookup *CardLookup,
 ) (string, []uint32) {
-	if st == nil || liveCtx == nil || len(liveCtx.OppDeckProfiles) == 0 {
+	if st == nil || liveCtx == nil {
 		return "", nil
 	}
 	oppP := opp & 0x1
 	ps := &st.Players[oppP]
 
-	revealedCounts := make(map[uint32]int)
+	currentRevealed := make(map[uint32]int)
 	addRevealed := func(code uint32) {
 		if code != 0 {
-			revealedCounts[code]++
+			currentRevealed[code]++
 		}
 	}
 	for _, c := range ps.Hand {
@@ -2717,13 +2740,40 @@ func InferOpponentArchetype(
 	for _, c := range ps.Extra {
 		addRevealed(c.Code)
 	}
-	if len(revealedCounts) == 0 {
+
+	// Use Bo3 match carryover cards while the current game has < 2 non-staple reveals.
+	// Once >= 2 non-staple cards are revealed in the current game, prioritize current-game
+	// evidence so a rematch where the opponent switches decks immediately overrides stale carryover.
+	currentNonStaples := 0
+	for code := range currentRevealed {
+		if !inferenceGenericStaples[code] {
+			currentNonStaples++
+		}
+	}
+	evidenceCounts := make(map[uint32]int, len(currentRevealed)+len(liveCtx.OppMatchSeenCards))
+	for code, cnt := range currentRevealed {
+		evidenceCounts[code] = cnt
+	}
+	if currentNonStaples < 2 && len(liveCtx.OppMatchSeenCards) > 0 {
+		matchCounts := make(map[uint32]int, len(liveCtx.OppMatchSeenCards))
+		for _, code := range liveCtx.OppMatchSeenCards {
+			if code != 0 {
+				matchCounts[code]++
+			}
+		}
+		for code, cnt := range matchCounts {
+			if cnt > evidenceCounts[code] {
+				evidenceCounts[code] = cnt
+			}
+		}
+	}
+	if len(evidenceCounts) == 0 {
 		return "", nil
 	}
 
-	nonStapleRevealed := make([]uint32, 0, len(revealedCounts))
+	nonStapleRevealed := make([]uint32, 0, len(evidenceCounts))
 	revealedSetcodes := make(map[uint16]int)
-	for code := range revealedCounts {
+	for code := range evidenceCounts {
 		if inferenceGenericStaples[code] {
 			continue
 		}
@@ -2741,99 +2791,141 @@ func InferOpponentArchetype(
 			}
 		}
 	}
-	if len(nonStapleRevealed) == 0 {
-		return "", nil
-	}
-
-	// Count how many profiles contain each non-staple card to identify unique signature cards.
-	cardProfileFreq := make(map[uint32]int)
-	archNames := make([]string, 0, len(liveCtx.OppDeckProfiles))
-	for name, cards := range liveCtx.OppDeckProfiles {
-		archNames = append(archNames, name)
-		seenInProf := make(map[uint32]bool, len(cards))
-		for _, c := range cards {
-			if c == 0 || inferenceGenericStaples[c] || seenInProf[c] {
-				continue
-			}
-			seenInProf[c] = true
-			cardProfileFreq[c]++
-		}
-	}
-	sort.Strings(archNames)
 
 	bestArch := ""
-	bestScore := 0.0
-	for _, name := range archNames {
-		profCards := liveCtx.OppDeckProfiles[name]
-		profSet := make(map[uint32]bool, len(profCards))
-		profSetcodes := make(map[uint16]bool)
-		for _, c := range profCards {
-			if c == 0 {
-				continue
+	if len(liveCtx.OppDeckProfiles) > 0 && len(nonStapleRevealed) > 0 {
+		// Count how many profiles contain each non-staple card to identify unique signature cards.
+		cardProfileFreq := make(map[uint32]int)
+		archNames := make([]string, 0, len(liveCtx.OppDeckProfiles))
+		for name, cards := range liveCtx.OppDeckProfiles {
+			archNames = append(archNames, name)
+			seenInProf := make(map[uint32]bool, len(cards))
+			for _, c := range cards {
+				if c == 0 || inferenceGenericStaples[c] || seenInProf[c] {
+					continue
+				}
+				seenInProf[c] = true
+				cardProfileFreq[c]++
 			}
-			profSet[c] = true
-			if lookup != nil && !inferenceGenericStaples[c] {
-				if cd := lookup.Get(c); cd != nil {
-					for _, sc := range cd.Setcodes {
-						if sc != 0 {
-							profSetcodes[sc] = true
-							if base := sc & 0x0fff; base != 0 {
-								profSetcodes[base] = true
+		}
+		sort.Strings(archNames)
+
+		bestScore := 0.0
+		for _, name := range archNames {
+			profCards := liveCtx.OppDeckProfiles[name]
+			profSet := make(map[uint32]bool, len(profCards))
+			profSetcodes := make(map[uint16]bool)
+			for _, c := range profCards {
+				if c == 0 {
+					continue
+				}
+				profSet[c] = true
+				if lookup != nil && !inferenceGenericStaples[c] {
+					if cd := lookup.Get(c); cd != nil {
+						for _, sc := range cd.Setcodes {
+							if sc != 0 {
+								profSetcodes[sc] = true
+								if base := sc & 0x0fff; base != 0 {
+									profSetcodes[base] = true
+								}
 							}
 						}
 					}
 				}
 			}
-		}
 
-		directMatches := 0
-		uniqueSigMatches := 0
-		setcodeMatches := 0
-		for _, rev := range nonStapleRevealed {
-			if profSet[rev] {
-				directMatches++
-				if cardProfileFreq[rev] <= 2 {
-					uniqueSigMatches++
-				}
-			} else if lookup != nil {
-				if cd := lookup.Get(rev); cd != nil {
-					matchedSC := false
-					for _, sc := range cd.Setcodes {
-						if sc != 0 && (profSetcodes[sc] || profSetcodes[sc&0x0fff]) {
-							matchedSC = true
-							break
-						}
+			directMatches := 0
+			uniqueSigMatches := 0
+			setcodeMatches := 0
+			for _, rev := range nonStapleRevealed {
+				if profSet[rev] {
+					directMatches++
+					if cardProfileFreq[rev] <= 2 {
+						uniqueSigMatches++
 					}
-					if matchedSC {
-						setcodeMatches++
+				} else if lookup != nil {
+					if cd := lookup.Get(rev); cd != nil {
+						matchedSC := false
+						for _, sc := range cd.Setcodes {
+							if sc != 0 && (profSetcodes[sc] || profSetcodes[sc&0x0fff]) {
+								matchedSC = true
+								break
+							}
+						}
+						if matchedSC {
+							setcodeMatches++
+						}
 					}
 				}
 			}
-		}
 
-		confident := directMatches >= 2 || uniqueSigMatches >= 1 || (directMatches >= 1 && setcodeMatches >= 1) || setcodeMatches >= 2
-		if !confident {
-			continue
-		}
-		sc := float64(directMatches)*3.0 + float64(uniqueSigMatches)*2.5 + float64(setcodeMatches)*1.5
-		if sc > bestScore {
-			bestScore = sc
-			bestArch = name
+			confident := directMatches >= 2 || uniqueSigMatches >= 1 || (directMatches >= 1 && setcodeMatches >= 1) || setcodeMatches >= 2
+			if !confident {
+				continue
+			}
+			sc := float64(directMatches)*3.0 + float64(uniqueSigMatches)*2.5 + float64(setcodeMatches)*1.5
+			if sc > bestScore {
+				bestScore = sc
+				bestArch = name
+			}
 		}
 	}
-	if bestArch == "" {
+
+	const extraMask = protocol.TypeFusion | protocol.TypeSynchro | protocol.TypeXyz | protocol.TypeLink | protocol.TypeToken
+	if bestArch != "" {
+		// Build remaining opponent Main Deck pool from the matched profile minus current-game revealed copies.
+		remRevealed := make(map[uint32]int, len(currentRevealed))
+		for k, v := range currentRevealed {
+			remRevealed[k] = v
+		}
+		profCards := liveCtx.OppDeckProfiles[bestArch]
+		remaining := make([]uint32, 0, len(profCards))
+		for _, code := range profCards {
+			if code == 0 {
+				continue
+			}
+			if lookup != nil {
+				if cd := lookup.Get(code); cd != nil && (cd.Type&extraMask) != 0 {
+					continue
+				}
+			}
+			if remRevealed[code] > 0 {
+				remRevealed[code]--
+				continue
+			}
+			remaining = append(remaining, code)
+		}
+		return bestArch, remaining
+	}
+
+	// Do not infer an archetype or rogue deck from generic staples alone (e.g. Ash Blossom).
+	if len(nonStapleRevealed) == 0 {
 		return "", nil
 	}
 
-	// Build remaining opponent Main Deck pool from the matched profile minus already-revealed copies.
-	const extraMask = protocol.TypeFusion | protocol.TypeSynchro | protocol.TypeXyz | protocol.TypeLink
-	remRevealed := make(map[uint32]int, len(revealedCounts))
-	for k, v := range revealedCounts {
-		remRevealed[k] = v
+	// Dynamic rogue/unlisted deck fallback: synthesize a Main Deck pool from observed cards + setcode siblings.
+	return synthesizeRogueOpponentPool(evidenceCounts, currentRevealed, revealedSetcodes, lookup)
+}
+
+// synthesizeRogueOpponentPool builds a dynamic remaining Main Deck pool when the opponent is
+// playing an unlisted/homebrew/hybrid deck not present in OppDeckProfiles.
+func synthesizeRogueOpponentPool(
+	evidenceCounts map[uint32]int,
+	currentRevealed map[uint32]int,
+	revealedSetcodes map[uint16]int,
+	lookup *CardLookup,
+) (string, []uint32) {
+	const extraMask = protocol.TypeFusion | protocol.TypeSynchro | protocol.TypeXyz | protocol.TypeLink | protocol.TypeToken
+	var remaining []uint32
+	added := make(map[uint32]int, 48)
+
+	// 1. Add remaining plausible copies (up to 2-3x) of every observed Main Deck card.
+	observedCodes := make([]uint32, 0, len(evidenceCounts))
+	for code := range evidenceCounts {
+		observedCodes = append(observedCodes, code)
 	}
-	profCards := liveCtx.OppDeckProfiles[bestArch]
-	remaining := make([]uint32, 0, len(profCards))
-	for _, code := range profCards {
+	sort.Slice(observedCodes, func(i, j int) bool { return observedCodes[i] < observedCodes[j] })
+	for _, code := range observedCodes {
 		if code == 0 {
 			continue
 		}
@@ -2842,13 +2934,69 @@ func InferOpponentArchetype(
 				continue
 			}
 		}
-		if remRevealed[code] > 0 {
-			remRevealed[code]--
-			continue
+		targetCopies := 2
+		if evidenceCounts[code] >= 2 || inferenceGenericStaples[code] {
+			targetCopies = 3
 		}
-		remaining = append(remaining, code)
+		rem := targetCopies - currentRevealed[code]
+		if rem < 0 {
+			rem = 0
+		}
+		for i := 0; i < rem; i++ {
+			remaining = append(remaining, code)
+			added[code]++
+		}
 	}
-	return bestArch, remaining
+
+	// 2. Expand with Main Deck siblings sharing the opponent's top observed setcode(s).
+	var bestSC uint16
+	bestSCFreq := 0
+	if lookup != nil && len(revealedSetcodes) > 0 {
+		type scEntry struct {
+			sc   uint16
+			freq int
+		}
+		scs := make([]scEntry, 0, len(revealedSetcodes))
+		for sc, freq := range revealedSetcodes {
+			scs = append(scs, scEntry{sc: sc, freq: freq})
+		}
+		sort.Slice(scs, func(i, j int) bool {
+			if scs[i].freq != scs[j].freq {
+				return scs[i].freq > scs[j].freq
+			}
+			return scs[i].sc < scs[j].sc
+		})
+		bestSC = scs[0].sc
+		bestSCFreq = scs[0].freq
+		limit := 3
+		if len(scs) < limit {
+			limit = len(scs)
+		}
+		for _, entry := range scs[:limit] {
+			siblings := lookup.CardsBySetcode(entry.sc)
+			// Prefer higher-utility siblings when the archetype has many cards.
+			addedForSC := 0
+			for _, sib := range siblings {
+				if addedForSC >= 12 || len(remaining) >= 40 {
+					break
+				}
+				if added[sib] > 0 || currentRevealed[sib] >= 3 {
+					continue
+				}
+				remaining = append(remaining, sib)
+				added[sib]++
+				addedForSC++
+			}
+		}
+	}
+
+	if len(remaining) < 2 {
+		return "", nil
+	}
+	if bestSC != 0 && bestSCFreq >= 1 {
+		return fmt.Sprintf("Rogue(0x%x)", bestSC), remaining
+	}
+	return "Rogue/Custom", remaining
 }
 
 func (e *Engine) buildShadowStateConfig(
@@ -3004,6 +3152,14 @@ func (e *Engine) buildShadowStateConfigWithInferred(
 	htProb := 0.45
 	if !e.cfg.DisableBeliefTracking && e.belief != nil {
 		htProb = e.belief.HandTrapInjectionProb(htProb)
+	}
+	posture := computeLivePosture(st, me)
+	htProb *= posture.HandTrapProbMult
+	if htProb < 0.05 {
+		htProb = 0.05
+	}
+	if htProb > 0.92 {
+		htProb = 0.92
 	}
 	if (st.TurnPlayer&0x1) == (me&0x1) && hiddenOppSlots >= 2 && len(pinnedHand) < hiddenOppSlots && rng != nil && rng.Float64() < htProb {
 		var rp *ReplayPriors

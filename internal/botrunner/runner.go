@@ -361,6 +361,32 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 	board := state.NewBoardState()
 	cycleGuard := NewIdleCycleDetector()
 	var liveMu sync.Mutex
+	matchOppSeen := make(map[uint32]int)
+	mergeMatchOppSeen := func(codes []uint32) {
+		if len(codes) == 0 {
+			return
+		}
+		counts := make(map[uint32]int, len(codes))
+		for _, c := range codes {
+			if c != 0 {
+				counts[c]++
+			}
+		}
+		liveMu.Lock()
+		for c, cnt := range counts {
+			if cnt > matchOppSeen[c] {
+				matchOppSeen[c] = cnt
+			}
+		}
+		flat := make([]uint32, 0, len(matchOppSeen)*2)
+		for c, cnt := range matchOppSeen {
+			for i := 0; i < cnt; i++ {
+				flat = append(flat, c)
+			}
+		}
+		liveCtx.OppMatchSeenCards = flat
+		liveMu.Unlock()
+	}
 
 	emitLog := func(line string) {
 		if r != nil {
@@ -401,6 +427,17 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 			board.Reset()
 			cycleGuard.Reset()
 			engine.ResetSearchMemory()
+			liveMu.Lock()
+			carryover := append([]uint32(nil), liveCtx.OppMatchSeenCards...)
+			liveMu.Unlock()
+			if len(carryover) > 0 {
+				engine.BeliefTracker().SeedMatchSeenCards(carryover, cfg.Lookup)
+			}
+			carriedArch := ""
+			if len(carryover) > 0 {
+				oppP := 1 - (board.SelfPlayer & 0x1)
+				carriedArch, _ = search.InferOpponentArchetype(board, oppP, liveCtx, cfg.Lookup)
+			}
 			if r != nil {
 				r.mu.Lock()
 				r.connected = true
@@ -408,15 +445,21 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 				r.selfLP = 8000
 				r.oppLP = 8000
 				r.phase = "Start"
-				r.inferredOppArchetype = ""
+				r.inferredOppArchetype = carriedArch
 				r.mu.Unlock()
+			}
+			if carriedArch != "" {
+				emitLog(fmt.Sprintf("[intel] Bo3 carryover opponent archetype: %s (%d seen cards)", carriedArch, len(carryover)))
 			}
 		},
 		OnDuelEnd: func() {
 			updateFromBoard()
+			oppP := 1 - (board.SelfPlayer & 0x1)
+			mergeMatchOppSeen(collectRevealedPlayerCards(board, oppP))
 			engine.ResetSearchMemory()
 		},
 		OnChangeSide: func(lastWon bool, oppSeenCards []uint32, main, extra, side []uint32) ([]uint32, []uint32, []uint32) {
+			mergeMatchOppSeen(oppSeenCards)
 			if cfg.Lookup == nil || len(side) == 0 {
 				return main, extra, side
 			}
@@ -456,12 +499,13 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 		},
 		OnGameMsg: func(msg protocol.RawMsg) {
 			board.ApplyMsgWithDialect(msg, cfg.Client.Protocol)
+			engine.BeliefTracker().ObserveProtocolMsg(msg, cfg.Client.Protocol, board, board.SelfPlayer, cfg.Lookup)
 			updateFromBoard()
 			if msg.Type == protocol.MsgWin {
 				emitLog(fmt.Sprintf("[duel] MSG_WIN: winner=%d reason=%d (Turn %d, LP %d vs %d)",
 					board.Winner, board.WinReason, board.Turn, board.Players[0].LP, board.Players[1].LP))
 			}
-			if len(liveCtx.OppDeckProfiles) > 0 && (msg.Type == protocol.MsgMove || msg.Type == protocol.MsgChaining || msg.Type == protocol.MsgPosChange) {
+			if msg.Type == protocol.MsgMove || msg.Type == protocol.MsgChaining || msg.Type == protocol.MsgPosChange {
 				oppP := 1 - (board.SelfPlayer & 0x1)
 				if arch, _ := search.InferOpponentArchetype(board, oppP, liveCtx, cfg.Lookup); arch != "" {
 					changed := false
@@ -529,6 +573,42 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 		},
 	})
 	return cli.Run(ctx)
+}
+
+func collectRevealedPlayerCards(st *state.BoardState, player uint8) []uint32 {
+	if st == nil {
+		return nil
+	}
+	ps := &st.Players[player&0x1]
+	var out []uint32
+	add := func(code uint32) {
+		if code != 0 {
+			out = append(out, code)
+		}
+	}
+	for _, c := range ps.Hand {
+		add(c.Code)
+	}
+	for _, c := range ps.MZone {
+		if c != nil {
+			add(c.Code)
+		}
+	}
+	for _, c := range ps.SZone {
+		if c != nil {
+			add(c.Code)
+		}
+	}
+	for _, c := range ps.Grave {
+		add(c.Code)
+	}
+	for _, c := range ps.Removed {
+		add(c.Code)
+	}
+	for _, c := range ps.Extra {
+		add(c.Code)
+	}
+	return out
 }
 
 func countDeckDiffs(before, after []uint32) int {

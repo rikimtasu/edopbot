@@ -1,10 +1,13 @@
 package search
 
 import (
+	"encoding/binary"
 	"math"
 	"math/rand"
 	"sync"
 
+	"edopbot/internal/carddb"
+	"edopbot/internal/protocol"
 	"edopbot/internal/state"
 )
 
@@ -47,21 +50,32 @@ var (
 
 // BeliefTracker maintains action-conditioned Bayesian posterior weights over unseen opponent cards
 // for weighted ISMCTS / SDMCTS determinization sampling.
+//
+// Effective weight for card c = clamp(priorWeights[c] * passDecayWeights[c] * copyMultiplier(seenCopies[c]), 0.05, 4.0).
+// - priorWeights: positive evidence (e.g. hand traps seen in Game 1/2 of a Bo3 match or chained live).
+// - passDecayWeights: likelihood decay when opponent passes priority windows without disrupting.
+// - seenCopies: live public-zone copy count depletion (max 3 copies per card).
 type BeliefTracker struct {
-	mu                sync.RWMutex
-	cardWeights       map[uint32]float64
-	lastTurn          int
-	lastSelfActions   int
-	lastSelfSummons   int
-	lastOppActivity   int
-	passedFifthSummon bool
-	passedWindows     int
+	mu                      sync.RWMutex
+	priorWeights            map[uint32]float64
+	passDecayWeights        map[uint32]float64
+	seenCopies              map[uint32]int
+	pendingWindows          []PassWindowKind
+	protocolWindowsThisTurn bool
+	lastTurn                int
+	lastSelfActions         int
+	lastSelfSummons         int
+	lastOppActivity         int
+	passedFifthSummon       bool
+	passedWindows           int
 }
 
 func NewBeliefTracker() *BeliefTracker {
 	return &BeliefTracker{
-		cardWeights: make(map[uint32]float64, 32),
-		lastTurn:    -1,
+		priorWeights:     make(map[uint32]float64, 32),
+		passDecayWeights: make(map[uint32]float64, 32),
+		seenCopies:       make(map[uint32]int, 32),
+		lastTurn:         -1,
 	}
 }
 
@@ -70,7 +84,11 @@ func (b *BeliefTracker) Reset() {
 		return
 	}
 	b.mu.Lock()
-	b.cardWeights = make(map[uint32]float64, 32)
+	b.priorWeights = make(map[uint32]float64, 32)
+	b.passDecayWeights = make(map[uint32]float64, 32)
+	b.seenCopies = make(map[uint32]int, 32)
+	b.pendingWindows = nil
+	b.protocolWindowsThisTurn = false
 	b.lastTurn = -1
 	b.lastSelfActions = 0
 	b.lastSelfSummons = 0
@@ -80,17 +98,107 @@ func (b *BeliefTracker) Reset() {
 	b.mu.Unlock()
 }
 
+// SeedMatchSeenCards boosts prior weights for hand traps and interactive disruption cards
+// that were actually observed from this opponent in previous games of a Bo3 match.
+func (b *BeliefTracker) SeedMatchSeenCards(codes []uint32, lookup *CardLookup) {
+	if b == nil || len(codes) == 0 {
+		return
+	}
+	counts := make(map[uint32]int, len(codes))
+	for _, code := range codes {
+		if code != 0 {
+			counts[code]++
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.priorWeights == nil {
+		b.priorWeights = make(map[uint32]float64, 32)
+	}
+	for code, cnt := range counts {
+		isInteractive := isTrackedHandTrap(code)
+		if !isInteractive && lookup != nil {
+			if cd := lookup.Get(code); cd != nil {
+				if cd.RoleMask.Has(carddb.RoleHandTrap) || cd.Scores[carddb.IdxHandTrap] >= 0.5 ||
+					cd.RoleMask.Has(carddb.RoleBoardBreaker) || cd.Scores[carddb.IdxBoardBreaker] >= 0.6 {
+					isInteractive = true
+				}
+			}
+		}
+		if !isInteractive {
+			continue
+		}
+		boost := 1.60
+		if cnt >= 2 {
+			boost = 2.00
+		}
+		if cur := b.priorWeights[code]; boost > cur {
+			b.priorWeights[code] = boost
+		}
+	}
+}
+
+func isTrackedHandTrap(code uint32) bool {
+	for _, list := range [][]uint32{
+		searchWindowHandTraps,
+		summonWindowHandTraps,
+		specialSummonWindowHandTraps,
+		fifthSummonWindowHandTraps,
+		spellTrapWindowHandTraps,
+	} {
+		for _, c := range list {
+			if c == code {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func copyDepletionMultiplier(seen int) float64 {
+	switch {
+	case seen <= 0:
+		return 1.0
+	case seen == 1:
+		return 0.67
+	case seen == 2:
+		return 0.33
+	default:
+		return 0.05
+	}
+}
+
+func (b *BeliefTracker) weightLocked(code uint32) float64 {
+	if code == 0 {
+		return 1.0
+	}
+	prior := 1.0
+	if w, ok := b.priorWeights[code]; ok && w > 0 {
+		prior = w
+	}
+	decay := 1.0
+	if w, ok := b.passDecayWeights[code]; ok && w > 0 {
+		decay = w
+	}
+	copyMult := copyDepletionMultiplier(b.seenCopies[code])
+	w := prior * decay * copyMult
+	if w < 0.05 {
+		w = 0.05
+	}
+	if w > 4.0 {
+		w = 4.0
+	}
+	return w
+}
+
 // Weight returns the current Bayesian likelihood multiplier for code in [0.05, 4.0].
 func (b *BeliefTracker) Weight(code uint32) float64 {
 	if b == nil || code == 0 {
 		return 1.0
 	}
 	b.mu.RLock()
-	w, ok := b.cardWeights[code]
+	w := b.weightLocked(code)
 	b.mu.RUnlock()
-	if !ok {
-		return 1.0
-	}
 	return w
 }
 
@@ -106,12 +214,12 @@ func (b *BeliefTracker) RecordOpponentPassWindow(kind PassWindowKind) {
 }
 
 func (b *BeliefTracker) recordPassWindowLocked(kind PassWindowKind) {
-	if b.cardWeights == nil {
-		b.cardWeights = make(map[uint32]float64, 32)
+	if b.passDecayWeights == nil {
+		b.passDecayWeights = make(map[uint32]float64, 32)
 	}
 	decay := func(codes []uint32, factor float64) {
 		for _, c := range codes {
-			cur, ok := b.cardWeights[c]
+			cur, ok := b.passDecayWeights[c]
 			if !ok {
 				cur = 1.0
 			}
@@ -119,7 +227,7 @@ func (b *BeliefTracker) recordPassWindowLocked(kind PassWindowKind) {
 			if next < 0.05 {
 				next = 0.05
 			}
-			b.cardWeights[c] = next
+			b.passDecayWeights[c] = next
 		}
 	}
 	b.passedWindows++
@@ -138,8 +246,203 @@ func (b *BeliefTracker) recordPassWindowLocked(kind PassWindowKind) {
 	}
 }
 
-// ObserveStateDelta inspects progression in st on our turn and infers uncontested pass windows
-// when we performed actions/summons while the opponent held >= 2 hidden cards without responding.
+func (b *BeliefTracker) updateSeenCopiesLocked(st *state.BoardState, me uint8) {
+	if st == nil {
+		return
+	}
+	opp := 1 - (me & 0x1)
+	ps := &st.Players[opp]
+	counts := make(map[uint32]int, 16)
+	add := func(code uint32) {
+		if code != 0 {
+			counts[code]++
+		}
+	}
+	for _, c := range ps.Hand {
+		add(c.Code)
+	}
+	for _, c := range ps.MZone {
+		if c != nil {
+			add(c.Code)
+		}
+	}
+	for _, c := range ps.SZone {
+		if c != nil {
+			add(c.Code)
+		}
+	}
+	for _, c := range ps.Grave {
+		add(c.Code)
+	}
+	for _, c := range ps.Removed {
+		add(c.Code)
+	}
+	b.seenCopies = counts
+}
+
+func (b *BeliefTracker) armPendingWindowLocked(kind PassWindowKind) {
+	for _, existing := range b.pendingWindows {
+		if existing == kind {
+			return
+		}
+	}
+	b.pendingWindows = append(b.pendingWindows, kind)
+}
+
+func (b *BeliefTracker) flushPendingWindowsLocked(st *state.BoardState, me uint8) {
+	if len(b.pendingWindows) == 0 || st == nil {
+		return
+	}
+	me &= 0x1
+	opp := 1 - me
+	if (st.TurnPlayer & 0x1) != me {
+		b.pendingWindows = nil
+		return
+	}
+	hiddenOpp := 0
+	for _, h := range st.Players[opp].Hand {
+		if h.Code == 0 {
+			hiddenOpp++
+		}
+	}
+	if hiddenOpp >= 1 {
+		for _, kind := range b.pendingWindows {
+			if kind == PassWindowFifthSummon && b.passedFifthSummon {
+				continue
+			}
+			b.recordPassWindowLocked(kind)
+			b.protocolWindowsThisTurn = true
+		}
+	}
+	b.pendingWindows = nil
+}
+
+// FlushPendingWindows commits any armed protocol pass windows that went uncontested
+// before our next prompt decision.
+func (b *BeliefTracker) FlushPendingWindows(st *state.BoardState, me uint8) {
+	if b == nil || st == nil {
+		return
+	}
+	b.mu.Lock()
+	b.flushPendingWindowsLocked(st, me)
+	b.mu.Unlock()
+}
+
+// ObserveProtocolMsg processes live EDOPro/YGOPro game messages to detect exact opponent
+// pass windows, hand-trap activations (positive evidence), and public-zone copy depletion.
+func (b *BeliefTracker) ObserveProtocolMsg(
+	msg protocol.RawMsg,
+	dialect protocol.ProtocolDialect,
+	st *state.BoardState,
+	me uint8,
+	lookup *CardLookup,
+) {
+	if b == nil || st == nil {
+		return
+	}
+	me &= 0x1
+	opp := 1 - me
+	body := msg.Body
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if st.Turn != b.lastTurn {
+		b.lastTurn = st.Turn
+		b.lastSelfActions = st.SelfActionsThisTurn
+		b.lastSelfSummons = st.SelfSummonsThisTurn
+		b.lastOppActivity = opponentActivitySignature(st, me)
+		b.passedFifthSummon = false
+		b.pendingWindows = nil
+		b.protocolWindowsThisTurn = false
+	}
+
+	b.updateSeenCopiesLocked(st, me)
+
+	switch msg.Type {
+	case protocol.MsgMove:
+		// Detect our searches/adds from Deck -> Hand on our turn.
+		var prevCon, prevLoc, currCon, currLoc uint8
+		if dialect == protocol.DialectYGOPro && len(body) >= 12 {
+			prevCon = body[4] & 0x1
+			prevLoc = body[5]
+			currCon = body[8] & 0x1
+			currLoc = body[9]
+		} else if len(body) >= 24 {
+			prevCon = body[4] & 0x1
+			prevLoc = body[5]
+			currCon = body[14] & 0x1
+			currLoc = body[15]
+		} else {
+			return
+		}
+		if (st.TurnPlayer&0x1) == me && prevCon == me && currCon == me &&
+			uint32(prevLoc) == protocol.LocationDeck && uint32(currLoc) == protocol.LocationHand {
+			b.armPendingWindowLocked(PassWindowSearch)
+		}
+
+	case protocol.MsgSummoning:
+		if len(body) >= 5 && (st.TurnPlayer&0x1) == me && (body[4]&0x1) == me {
+			b.armPendingWindowLocked(PassWindowNormalSummon)
+			if st.SelfSummonsThisTurn >= 5 && !b.passedFifthSummon {
+				b.armPendingWindowLocked(PassWindowFifthSummon)
+			}
+		}
+
+	case protocol.MsgSpSummoning:
+		if len(body) >= 5 && (st.TurnPlayer&0x1) == me && (body[4]&0x1) == me {
+			b.armPendingWindowLocked(PassWindowSpecialSummon)
+			if st.SelfSummonsThisTurn >= 5 && !b.passedFifthSummon {
+				b.armPendingWindowLocked(PassWindowFifthSummon)
+			}
+		}
+
+	case protocol.MsgChaining:
+		var code uint32
+		var cc, cl uint8
+		if dialect == protocol.DialectYGOPro && len(body) >= 12 {
+			code = binary.LittleEndian.Uint32(body[0:4])
+			cc = body[8] & 0x1
+			cl = body[9]
+		} else if len(body) >= 20 {
+			code = binary.LittleEndian.Uint32(body[0:4])
+			cc = body[14] & 0x1
+			cl = body[15]
+		} else {
+			return
+		}
+		if cc == opp {
+			// Opponent responded! Cancel pending uncontested pass windows.
+			b.pendingWindows = nil
+			// Positive evidence: opponent confirmed running this card if activated from hand or tracked HT.
+			if code != 0 && (uint32(cl) == protocol.LocationHand || isTrackedHandTrap(code)) {
+				if b.priorWeights == nil {
+					b.priorWeights = make(map[uint32]float64, 32)
+				}
+				if b.priorWeights[code] < 1.65 {
+					b.priorWeights[code] = 1.65
+				}
+			}
+		} else if (st.TurnPlayer & 0x1) == me {
+			// We activated a Spell/Trap or continuous effect on our turn.
+			isST := uint32(cl) == protocol.LocationSZone
+			if !isST && lookup != nil && code != 0 {
+				if cd := lookup.Get(code); cd != nil && (cd.Type&(protocol.TypeSpell|protocol.TypeTrap)) != 0 {
+					isST = true
+				}
+			}
+			if isST {
+				b.armPendingWindowLocked(PassWindowSpellTrap)
+			}
+		}
+
+	case protocol.MsgChainEnd, protocol.MsgChainSolved, protocol.MsgSummoned, protocol.MsgSpSummoned:
+		b.flushPendingWindowsLocked(st, me)
+	}
+}
+
+// ObserveStateDelta inspects progression in st on our turn, updates seen copy counts,
+// and infers uncontested pass windows as a fallback when protocol-level hooks aren't active.
 func (b *BeliefTracker) ObserveStateDelta(st *state.BoardState, me uint8, lookup *CardLookup) {
 	if b == nil || st == nil {
 		return
@@ -151,17 +454,22 @@ func (b *BeliefTracker) ObserveStateDelta(st *state.BoardState, me uint8, lookup
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	b.updateSeenCopiesLocked(st, me)
+	b.flushPendingWindowsLocked(st, me)
+
 	if st.Turn != b.lastTurn {
 		b.lastTurn = st.Turn
 		b.lastSelfActions = st.SelfActionsThisTurn
 		b.lastSelfSummons = st.SelfSummonsThisTurn
 		b.lastOppActivity = oppActivity
 		b.passedFifthSummon = false
+		b.pendingWindows = nil
+		b.protocolWindowsThisTurn = false
 		return
 	}
 
-	// Only infer opponent pass windows on our turn when opponent has hidden hand cards and stayed quiet.
-	if (st.TurnPlayer & 0x1) == me {
+	// Only run heuristic delta inference when protocol-level pass windows weren't already recorded this turn.
+	if !b.protocolWindowsThisTurn && (st.TurnPlayer&0x1) == me {
 		hiddenOpp := 0
 		for _, h := range st.Players[opp].Hand {
 			if h.Code == 0 {
@@ -192,32 +500,33 @@ func (b *BeliefTracker) ObserveStateDelta(st *state.BoardState, me uint8, lookup
 }
 
 // HandTrapInjectionProb scales the baseline hand-trap injection probability by the average
-// remaining Bayesian posterior weight of common hand traps.
+// remaining Bayesian posterior weight of common hand traps (supporting both downward decay
+// on pass windows/copy depletion and upward scaling when positive Bo3/live evidence exists).
 func (b *BeliefTracker) HandTrapInjectionProb(baseProb float64) float64 {
 	if b == nil || baseProb <= 0 {
 		return baseProb
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	if len(b.cardWeights) == 0 {
+	if len(b.passDecayWeights) == 0 && len(b.priorWeights) == 0 && len(b.seenCopies) == 0 {
 		return baseProb
 	}
 	coreHTs := []uint32{14558127, 97268402, 10045474, 27204311, 94145021}
 	sum := 0.0
 	for _, c := range coreHTs {
-		w, ok := b.cardWeights[c]
-		if !ok {
-			w = 1.0
-		}
-		sum += w
+		sum += b.weightLocked(c)
 	}
 	avg := sum / float64(len(coreHTs))
 	scaled := baseProb * avg
 	if scaled < 0.08 {
 		scaled = 0.08
 	}
-	if scaled > baseProb {
-		scaled = baseProb
+	maxProb := baseProb * 1.35
+	if maxProb > 0.92 {
+		maxProb = 0.92
+	}
+	if scaled > maxProb {
+		scaled = maxProb
 	}
 	return scaled
 }
@@ -271,4 +580,85 @@ func opponentActivitySignature(st *state.BoardState, me uint8) int {
 	opp := 1 - (me & 0x1)
 	ps := &st.Players[opp]
 	return st.OpponentInterruptionCount*1000 + len(ps.Grave)*10 + len(ps.Removed)
+}
+
+// SearchPosture represents the bot's dynamic macro-strategy risk posture derived from live game state.
+type SearchPosture uint8
+
+const (
+	PostureNeutral SearchPosture = iota
+	PostureAhead
+	PostureBehind
+)
+
+// liveSearchPosture carries adaptive search multipliers for exploration, Smooth-UCT mixing,
+// and hand-trap paranoia based on whether we are ahead, even, or behind.
+type liveSearchPosture struct {
+	Mode             SearchPosture
+	ExplorationCMult float64
+	SmoothGammaMult  float64
+	HandTrapProbMult float64
+}
+
+func computeLivePosture(st *state.BoardState, me uint8) liveSearchPosture {
+	neutral := liveSearchPosture{
+		Mode:             PostureNeutral,
+		ExplorationCMult: 1.0,
+		SmoothGammaMult:  1.0,
+		HandTrapProbMult: 1.0,
+	}
+	if st == nil {
+		return neutral
+	}
+	selfP := me & 0x1
+	oppP := 1 - selfP
+	selfPS := &st.Players[selfP]
+	oppPS := &st.Players[oppP]
+
+	countField := func(ps *state.PlayerState) int {
+		n := 0
+		for _, c := range ps.MZone {
+			if c != nil {
+				n++
+			}
+		}
+		for _, c := range ps.SZone {
+			if c != nil {
+				n++
+			}
+		}
+		return n
+	}
+
+	selfField := countField(selfPS)
+	oppField := countField(oppPS)
+	selfRes := len(selfPS.Hand) + selfField
+	oppRes := len(oppPS.Hand) + oppField
+	resDiff := selfRes - oppRes
+	lpDiff := selfPS.LP - oppPS.LP
+	adv := float64(resDiff) + float64(lpDiff)/2500.0
+
+	// Behind / comeback mode: widen search, sharpen exploitation of high-upside lines,
+	// and avoid playing scared around every hypothetical hand trap when already losing.
+	if adv <= -2.0 || (selfPS.LP <= 2500 && oppPS.LP >= selfPS.LP+2500) {
+		return liveSearchPosture{
+			Mode:             PostureBehind,
+			ExplorationCMult: 1.18,
+			SmoothGammaMult:  0.80,
+			HandTrapProbMult: 0.78,
+		}
+	}
+
+	// Ahead / protecting a lead: tighten exploration, prefer high-floor consistent lines,
+	// and respect unseen hand traps/disruption slightly more.
+	if adv >= 2.0 || (st.Turn == 1 && (st.TurnPlayer&0x1) == selfP && selfRes >= 5 && oppField == 0) {
+		return liveSearchPosture{
+			Mode:             PostureAhead,
+			ExplorationCMult: 0.90,
+			SmoothGammaMult:  1.15,
+			HandTrapProbMult: 1.12,
+		}
+	}
+
+	return neutral
 }

@@ -104,11 +104,13 @@ type OfflineCardDetail struct {
 	Desc          string            `json:"desc"`
 	JapaneseDesc  string            `json:"japanese_desc,omitempty"`
 	Section       string            `json:"section"`
+	CardType      uint32            `json:"card_type"`
 	TypeLabel     string            `json:"type_label"`
 	ATK           int               `json:"atk"`
 	DEF           int               `json:"def"`
 	Level         int               `json:"level"`
 	PendulumScale int               `json:"pendulum_scale,omitempty"`
+	RScale        int               `json:"rscale,omitempty"`
 	IsPendulum    bool              `json:"is_pendulum,omitempty"`
 	LinkMarkers   uint32            `json:"link_markers,omitempty"`
 	LinkArrows    string            `json:"link_arrows,omitempty"`
@@ -668,6 +670,7 @@ func BuildOfflineCardDetail(
 		Name:         cd.Name,
 		Desc:         cd.Desc,
 		Section:      sec,
+		CardType:     cd.Type,
 		TypeLabel:    FormatCardTypeLabel(cd),
 		ATK:          int(cd.ATK),
 		DEF:          int(cd.DEF),
@@ -685,6 +688,7 @@ func BuildOfflineCardDetail(
 	}
 	if det.IsPendulum {
 		det.PendulumScale = int(cd.LScale)
+		det.RScale = int(cd.RScale)
 	}
 	if (cd.Type & protocol.TypeLink) != 0 {
 		det.LinkMarkers = cd.LinkMarker

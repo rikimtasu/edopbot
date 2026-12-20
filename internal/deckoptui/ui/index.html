@@ -456,8 +456,8 @@
   }
   .modal-grid {
     display: grid;
-    grid-template-columns: 196px minmax(0, 1fr);
-    gap: 16px;
+    grid-template-columns: 224px minmax(0, 1fr);
+    gap: 18px;
     align-items: start;
   }
   .modal-meta-grid {
@@ -467,6 +467,146 @@
     font-size: 13px;
     padding-bottom: 8px;
     border-bottom: 1px solid var(--border);
+  }
+  .modal-art-tabs {
+    display: flex;
+    gap: 4px;
+    margin-bottom: 6px;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2px;
+  }
+  .modal-art-tabs button {
+    flex: 1;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .modal-art-tabs button.active {
+    background: var(--panel-hover);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  }
+  .modal-ban-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 8px;
+    align-items: center;
+  }
+  .ban-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--panel2);
+    color: var(--text);
+    letter-spacing: 0.2px;
+  }
+  .ban-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+  .ban-unlimited { border-color: rgba(52, 211, 153, 0.35); background: rgba(16, 185, 129, 0.12); color: #a7f3d0; }
+  .ban-unlimited .ban-dot { background: #10b981; }
+  .ban-semi-limited { border-color: rgba(250, 204, 21, 0.4); background: rgba(234, 179, 8, 0.14); color: #fef08a; }
+  .ban-semi-limited .ban-dot { background: #eab308; }
+  .ban-limited { border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.16); color: #fde68a; }
+  .ban-limited .ban-dot { background: #f59e0b; }
+  .ban-forbidden { border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.16); color: #fecaca; }
+  .ban-forbidden .ban-dot { background: #ef4444; }
+  .ban-unreleased { border-style: dashed; border-color: var(--border-strong); color: var(--muted); }
+  .ban-unreleased .ban-dot { background: var(--subtle); }
+  :root[data-theme="light"] .ban-unlimited { color: #065f46; background: rgba(16, 185, 129, 0.14); }
+  :root[data-theme="light"] .ban-semi-limited { color: #854d0e; background: rgba(234, 179, 8, 0.16); }
+  :root[data-theme="light"] .ban-limited { color: #92400e; background: rgba(245, 158, 11, 0.16); }
+  :root[data-theme="light"] .ban-forbidden { color: #991b1b; background: rgba(239, 68, 68, 0.14); }
+  .dossier-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 8px;
+  }
+  .psct-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    letter-spacing: 0.2px;
+    white-space: nowrap;
+  }
+  .psct-badge-opt { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.38); color: #fcd34d; }
+  .psct-badge-opd { background: rgba(244, 63, 94, 0.16); border-color: rgba(244, 63, 94, 0.4); color: #fda4af; }
+  .psct-badge-opc { background: rgba(168, 85, 247, 0.16); border-color: rgba(168, 85, 247, 0.4); color: #d8b4fe; }
+  .psct-badge-restriction { background: rgba(180, 142, 173, 0.18); border-color: rgba(180, 142, 173, 0.42); color: #e9d5ff; }
+  .psct-badge-material { background: rgba(148, 163, 184, 0.16); border-color: rgba(148, 163, 184, 0.35); color: var(--text); }
+  .psct-badge-summon { background: rgba(99, 102, 241, 0.18); border-color: rgba(99, 102, 241, 0.42); color: #c7d2fe; }
+  .psct-badge-quick { background: rgba(2, 132, 199, 0.26); border-color: rgba(56, 189, 248, 0.45); color: #e0f2fe; }
+  .psct-badge-target { background: rgba(234, 179, 8, 0.16); border-color: rgba(234, 179, 8, 0.4); color: #fef08a; }
+  .psct-badge-miss { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.42); color: #fecaca; }
+  :root[data-theme="light"] .psct-badge-opt { color: #92400e; }
+  :root[data-theme="light"] .psct-badge-opd { color: #9f1239; }
+  :root[data-theme="light"] .psct-badge-opc { color: #6b21a8; }
+  :root[data-theme="light"] .psct-badge-restriction { color: #6b21a8; }
+  :root[data-theme="light"] .psct-badge-summon { color: #3730a3; }
+  :root[data-theme="light"] .psct-badge-quick { color: #075985; background: rgba(2, 132, 199, 0.14); }
+  :root[data-theme="light"] .psct-badge-target { color: #854d0e; }
+  :root[data-theme="light"] .psct-badge-miss { color: #991b1b; }
+  .pre-psct-warning {
+    margin-top: 8px;
+    padding: 7px 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(245, 158, 11, 0.42);
+    background: rgba(245, 158, 11, 0.1);
+    color: var(--warn);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .lore-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .lore-mode-tabs {
+    display: inline-flex;
+    gap: 3px;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2px;
+  }
+  .lore-mode-tabs button {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .lore-mode-tabs button.active {
+    background: var(--panel-hover);
+    color: var(--text);
   }
   .lore-split {
     display: grid;
@@ -488,9 +628,11 @@
   }
   .modal-art {
     width: 100%;
-    border-radius: 6px;
+    display: block;
+    border-radius: 7px;
     border: 1px solid var(--border);
     background: var(--panel2);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
   }
   .lore-box {
     background: var(--panel2);
@@ -505,17 +647,54 @@
   .lore-legend {
     display: flex;
     flex-wrap: wrap;
-    gap: 10px;
-    margin-top: 6px;
-    font-size: 12.5px;
+    gap: 8px 10px;
+    margin-top: 0;
+    font-size: 12px;
     color: var(--muted);
   }
   .lore-legend span { display: inline-flex; align-items: center; gap: 4px; }
   .ct-clause { display: block; margin-bottom: 6px; }
   .ct-clause:last-child { margin-bottom: 0; }
+  .psct-block {
+    display: block;
+    padding: 7px 10px;
+    margin-bottom: 7px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    background: rgba(15, 23, 42, 0.24);
+  }
+  :root[data-theme="light"] .psct-block { background: rgba(255, 255, 255, 0.55); }
+  .psct-block:last-child { margin-bottom: 0; }
+  .psct-block-material { border-left-color: #94a3b8; font-weight: 700; color: var(--text); }
+  .psct-block-summon { border-left-color: #818cf8; }
+  .psct-block-restriction { border-left-color: #c084fc; }
+  .psct-block-activated { border-left-color: #38bdf8; }
+  .psct-block-continuous { border-left-color: #10b981; }
+  .psct-block-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    margin-bottom: 4px;
+  }
+  .psct-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 19px;
+    height: 19px;
+    border-radius: 999px;
+    background: rgba(96, 165, 250, 0.2);
+    color: #93c5fd;
+    font-size: 11px;
+    font-weight: 800;
+    font-family: var(--font-mono);
+  }
+  :root[data-theme="light"] .psct-num { color: #1d4ed8; background: rgba(37, 99, 235, 0.14); }
   .ct-section {
     display: inline-block;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 700;
     color: var(--text);
     background: var(--panel-hover);
@@ -541,8 +720,56 @@
     font-style: italic;
     color: var(--muted);
   }
-  .ct-cond { color: var(--accent); border-bottom: 1px dotted var(--accent); }
-  .ct-cost { color: var(--accent2); font-weight: 600; }
+  .ct-cond {
+    color: #38bdf8;
+    background: rgba(56, 189, 248, 0.12);
+    border-bottom: 1px dotted rgba(56, 189, 248, 0.65);
+    border-radius: 3px;
+    padding: 0 3px;
+  }
+  .ct-cost {
+    color: #f59e0b;
+    background: rgba(245, 158, 11, 0.14);
+    font-weight: 600;
+    border-radius: 3px;
+    padding: 0 3px;
+  }
+  .ct-conj {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+    color: #a5b4fc;
+    background: rgba(99, 102, 241, 0.18);
+    border: 1px solid rgba(129, 140, 248, 0.38);
+    border-radius: 4px;
+    padding: 0 4px;
+    font-weight: 700;
+    margin: 0 1px;
+  }
+  .ct-conj-tag {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: #38bdf8;
+    background: rgba(15, 23, 42, 0.55);
+    border-radius: 3px;
+    padding: 0 4px;
+    letter-spacing: 0.1px;
+  }
+  .ct-entity {
+    color: #d8b4fe;
+    background: rgba(192, 132, 252, 0.14);
+    border: 1px solid rgba(192, 132, 252, 0.34);
+    border-radius: 4px;
+    padding: 0 4px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+  .ct-entity:hover {
+    background: rgba(192, 132, 252, 0.26);
+    border-color: rgba(192, 132, 252, 0.65);
+  }
   .ct-timing {
     background: rgba(235, 203, 139, 0.16);
     color: var(--warn);
@@ -551,8 +778,8 @@
     border-radius: 3px;
   }
   .ct-adv {
-    background: rgba(163, 190, 140, 0.16);
-    color: var(--ok);
+    background: rgba(16, 185, 129, 0.15);
+    color: #34d399;
     font-weight: 600;
     padding: 0 3px;
     border-radius: 3px;
@@ -571,10 +798,28 @@
     padding: 0 3px;
     border-radius: 3px;
   }
+  :root[data-theme="light"] .ct-cond { color: #0369a1; background: rgba(2, 132, 199, 0.12); border-bottom-color: rgba(2, 132, 199, 0.5); }
+  :root[data-theme="light"] .ct-cost { color: #b45309; background: rgba(217, 119, 6, 0.13); }
+  :root[data-theme="light"] .ct-conj { color: #3730a3; background: rgba(79, 70, 229, 0.12); border-color: rgba(79, 70, 229, 0.35); }
+  :root[data-theme="light"] .ct-conj-tag { color: #0369a1; background: rgba(255, 255, 255, 0.85); }
+  :root[data-theme="light"] .ct-entity { color: #6b21a8; background: rgba(147, 51, 234, 0.11); border-color: rgba(147, 51, 234, 0.32); }
   :root[data-theme="light"] .ct-timing { background: rgba(167, 125, 44, 0.14); }
-  :root[data-theme="light"] .ct-adv { background: rgba(102, 140, 99, 0.14); }
+  :root[data-theme="light"] .ct-adv { background: rgba(16, 185, 129, 0.14); color: #047857; }
   :root[data-theme="light"] .ct-disrupt { background: rgba(191, 97, 106, 0.14); }
   :root[data-theme="light"] .ct-lock { background: rgba(138, 92, 148, 0.14); color: #7c4d8a; }
+  .modal-credit {
+    margin-top: 12px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    font-size: 11.5px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .modal-credit a { color: var(--accent); text-decoration: none; }
+  .modal-credit a:hover { text-decoration: underline; }
   .modal-links a {
     color: var(--accent);
     font-size: 12px;
@@ -1216,8 +1461,17 @@
   .deck-visual-section { grid-column: 1 / -1; min-width: 0; }
   .deck-visual-section h3 { margin: 4px 0 10px; color: var(--text); font-size: 14px; font-weight: 700; }
   .deck-visual-section-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
-  .deck-visual-card { position: relative; overflow: hidden; min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); transition: border-color 150ms ease; }
-  .deck-visual-card:hover { border-color: var(--accent); }
+  .deck-visual-card { position: relative; overflow: hidden; min-width: 0; border: 1px solid var(--border); border-top: 3px solid var(--frame-effect); border-radius: 8px; background: var(--panel2); transition: border-color 150ms ease, transform 150ms ease; }
+  .deck-visual-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .deck-visual-card.frame-normal { border-top-color: #D5B56E; }
+  .deck-visual-card.frame-effect { border-top-color: #C87543; }
+  .deck-visual-card.frame-ritual { border-top-color: #5B84B8; }
+  .deck-visual-card.frame-fusion { border-top-color: #7D5296; }
+  .deck-visual-card.frame-synchro { border-top-color: #E6E8EB; }
+  .deck-visual-card.frame-xyz { border-top-color: #F4C430; }
+  .deck-visual-card.frame-link { border-top-color: #1E4C8A; }
+  .deck-visual-card.frame-spell { border-top-color: #1D8274; }
+  .deck-visual-card.frame-trap { border-top-color: #9E336E; }
   .deck-visual-card .art { display: block; width: 100%; aspect-ratio: .72; object-fit: cover; background: var(--panel-hover); cursor: pointer; }
   .deck-visual-card svg.art { width: 100%; height: auto; }
   .deck-visual-card .art-placeholder { display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12.5px; }
@@ -2988,15 +3242,42 @@ function cardTypeLabelFromBits(cardType) {
 
 function cardFramePalette(typeLabel) {
   const tl = String(typeLabel || '');
-  if (tl.includes('Spell')) return { bgTop: '#0f766e', bgBot: '#115e59', accent: '#2dd4bf', tag: 'SP' };
-  if (tl.includes('Trap')) return { bgTop: '#9d174d', bgBot: '#701a49', accent: '#f472b6', tag: 'TR' };
-  if (tl.includes('Fusion')) return { bgTop: '#6d28d9', bgBot: '#4c1d95', accent: '#c4b5fd', tag: 'FU' };
-  if (tl.includes('Synchro')) return { bgTop: '#cbd5e1', bgBot: '#64748b', accent: '#f8fafc', tag: 'SY' };
-  if (tl.includes('Xyz')) return { bgTop: '#1e293b', bgBot: '#0f172a', accent: '#facc15', tag: 'XZ' };
-  if (tl.includes('Link')) return { bgTop: '#0369a1', bgBot: '#0c4a6e', accent: '#38bdf8', tag: 'LK' };
-  if (tl.includes('Ritual')) return { bgTop: '#1d4ed8', bgBot: '#1e3a8a', accent: '#93c5fd', tag: 'RI' };
-  if (tl.includes('Normal')) return { bgTop: '#b89452', bgBot: '#7c5f2c', accent: '#fde68a', tag: 'NM' };
-  return { bgTop: '#9a5b2c', bgBot: '#5b3316', accent: '#f59e0b', tag: 'EF' };
+  if (tl.includes('Spell')) return { bgTop: '#1D8274', bgBot: '#11584E', accent: '#5EEAD4', ink: '#f8fafc', tag: 'SP' };
+  if (tl.includes('Trap')) return { bgTop: '#9E336E', bgBot: '#6B1D4A', accent: '#F472B6', ink: '#f8fafc', tag: 'TR' };
+  if (tl.includes('Fusion')) return { bgTop: '#7D5296', bgBot: '#533269', accent: '#D8B4FE', ink: '#f8fafc', tag: 'FU' };
+  if (tl.includes('Synchro')) return { bgTop: '#E6E8EB', bgBot: '#B6BDC8', accent: '#94A3B8', ink: '#0F172A', tag: 'SY' };
+  if (tl.includes('Xyz')) return { bgTop: '#23262F', bgBot: '#111319', accent: '#F4C430', ink: '#f8fafc', tag: 'XZ' };
+  if (tl.includes('Link')) return { bgTop: '#1E4C8A', bgBot: '#102B52', accent: '#38BDF8', ink: '#f8fafc', tag: 'LK' };
+  if (tl.includes('Ritual')) return { bgTop: '#5B84B8', bgBot: '#385782', accent: '#BAE6FD', ink: '#f8fafc', tag: 'RI' };
+  if (tl.includes('Normal')) return { bgTop: '#D5B56E', bgBot: '#A48441', accent: '#FEF08A', ink: '#1E1B16', tag: 'NM' };
+  return { bgTop: '#C87543', bgBot: '#8F4E26', accent: '#FDBA74', ink: '#f8fafc', tag: 'EF' };
+}
+
+function cardAttributeStyle(attr, typeLabel) {
+  const a = String(attr || '').toUpperCase();
+  if (a === 'DARK') return { bg: '#6D28D9', fg: '#F5F3FF', sym: 'DK' };
+  if (a === 'LIGHT') return { bg: '#CA8A04', fg: '#FEFCE8', sym: 'LT' };
+  if (a === 'FIRE') return { bg: '#DC2626', fg: '#FEF2F2', sym: 'FI' };
+  if (a === 'WATER') return { bg: '#0284C7', fg: '#F0F9FF', sym: 'WA' };
+  if (a === 'WIND') return { bg: '#15803D', fg: '#F0FDF4', sym: 'WI' };
+  if (a === 'EARTH') return { bg: '#92400E', fg: '#FFFBEB', sym: 'EA' };
+  if (a === 'DIVINE') return { bg: '#B45309', fg: '#FEF3C7', sym: 'DV' };
+  if (String(typeLabel || '').includes('Spell')) return { bg: '#0F766E', fg: '#CCFBF1', sym: 'SP' };
+  if (String(typeLabel || '').includes('Trap')) return { bg: '#9D174D', fg: '#FCE7F3', sym: 'TR' };
+  return { bg: '#334155', fg: '#E2E8F0', sym: 'YG' };
+}
+
+function spellTrapPropertyLabel(typeLabel) {
+  const tl = String(typeLabel || '');
+  if (tl.includes('Quick-Play')) return 'QUICK-PLAY ⚡';
+  if (tl.includes('Continuous')) return 'CONTINUOUS ∞';
+  if (tl.includes('Equip')) return 'EQUIP +';
+  if (tl.includes('Field')) return 'FIELD ✦';
+  if (tl.includes('Ritual')) return 'RITUAL 🔥';
+  if (tl.includes('Counter')) return 'COUNTER ↩';
+  if (tl.includes('Spell')) return 'NORMAL SPELL';
+  if (tl.includes('Trap')) return 'NORMAL TRAP';
+  return '';
 }
 
 function buildCompactThumbSVG(code, title, typeLabel, sizeClass) {
@@ -3052,37 +3333,137 @@ function renderCardThumb(code, title, typeLabel, size) {
   return `<img class="card-thumb${sizeClass}" src="/api/cards/art?code=${numCode}" loading="lazy" decoding="async" alt="${safeTitle}" title="${safeTitle}" data-code="${numCode}" data-name="${safeTitle}" data-type-label="${safeType}" data-size-class="${sizeClass}" onclick="openCardInfo(${numCode}, this.dataset.name)" onerror="replaceThumbWithFallback(this)">`;
 }
 
-function buildCardPlaceholderSVG(c, svgClass = 'modal-art', clickable = false) {
+// Series-10 style offline vector SVG card renderer (inspired by YGOCardCompiler).
+function buildCardPlaceholderSVG(c, svgClass = 'modal-art', clickable = false, embedLocalArt = false) {
   const tl = String(c.type_label || '');
   const pal = cardFramePalette(tl);
-  const bgTop = pal.bgTop, bgBot = pal.bgBot, accent = pal.accent;
-  const isPend = !!c.is_pendulum;
-  const rawTitle = String(c.name || ('Card #' + c.code));
-  const titleText = escHtml(rawTitle.slice(0, 22));
-  const badgeText = escHtml(c.link_arrows || c.attribute || (tl.includes('Spell') ? 'SPELL' : tl.includes('Trap') ? 'TRAP' : 'CARD'));
-  const typeText = escHtml(tl.slice(0, 24));
+  const attr = cardAttributeStyle(c.attribute, tl);
+  const isPend = !!c.is_pendulum || tl.includes('Pendulum');
+  const isXyz = tl.includes('Xyz');
+  const isLink = tl.includes('Link');
+  const isSpellTrap = tl.includes('Spell') || tl.includes('Trap');
+  const isMonster = !isSpellTrap && (tl.includes('Monster') || !!c.race || !!c.attribute || c.level > 0);
+  const rawTitle = String(c.name || ('Card #' + (c.code || 0)));
+  const titleText = escHtml(rawTitle.length > 24 ? rawTitle.slice(0, 23) + '…' : rawTitle);
+  const typeText = escHtml(tl.slice(0, 28));
   const gid = 'cg' + String(c.code || 0) + '_' + (++cardSvgGradSeq);
   const clickAttrs = clickable
     ? ` data-name="${escHtml(rawTitle)}" onclick="openCardInfo(${Number(c.code) || 0}, this.dataset.name)"`
     : '';
-  return `<svg class="${escHtml(svgClass)}" viewBox="0 0 180 262" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${titleText}"${clickAttrs}>
+
+  // Level / Rank stars or Spell/Trap property line
+  let subHeaderSvg = '';
+  if (isSpellTrap) {
+    const prop = escHtml(spellTrapPropertyLabel(tl));
+    subHeaderSvg = `<text x="202" y="52" text-anchor="end" fill="${pal.ink}" font-size="9.5" font-weight="800" letter-spacing="0.4" font-family="system-ui,sans-serif">[ ${prop} ]</text>`;
+  } else if (isMonster && !isLink) {
+    const lvl = Math.max(0, Math.min(13, Number(c.level || 0)));
+    const stars = [];
+    for (let i = 0; i < lvl; i++) {
+      const cx = isXyz ? (24 + i * 13.5) : (196 - i * 13.5);
+      const fill = isXyz ? '#111827' : '#EA580C';
+      const stroke = isXyz ? '#F4C430' : '#FDE047';
+      stars.push(`<circle cx="${cx.toFixed(1)}" cy="48" r="5.4" fill="${fill}" stroke="${stroke}" stroke-width="1.2"/><text x="${cx.toFixed(1)}" y="51.2" text-anchor="middle" fill="#FDE047" font-size="8.5" font-weight="900">★</text>`);
+    }
+    subHeaderSvg = stars.join('');
+  } else if (isLink) {
+    const lr = Number(c.level || 0);
+    subHeaderSvg = `<text x="202" y="52" text-anchor="end" fill="#BAE6FD" font-size="9.5" font-weight="800" letter-spacing="0.6" font-family="ui-monospace,monospace">LINK-${lr || '?'}</text>`;
+  }
+
+  // Artwork frame geometry (widened for Pendulum)
+  const artX = isPend ? 15 : 22;
+  const artY = 58;
+  const artW = isPend ? 190 : 176;
+  const artH = isPend ? 132 : 154;
+
+  // Optional Link Arrow polygons around artwork border (standard YGOPro bitmask)
+  let linkArrowsSvg = '';
+  if (isLink) {
+    const m = Number(c.link_markers || 0);
+    const arrowDefs = [
+      { bit: 0x080, pts: '110,50 101,60 119,60' },       // T
+      { bit: 0x002, pts: '110,220 101,210 119,210' },     // B
+      { bit: 0x008, pts: '14,135 24,126 24,144' },        // L
+      { bit: 0x020, pts: '206,135 196,126 196,144' },     // R
+      { bit: 0x040, pts: '16,52 29,56 20,65' },           // TL
+      { bit: 0x100, pts: '204,52 191,56 200,65' },        // TR
+      { bit: 0x001, pts: '16,218 29,214 20,205' },        // BL
+      { bit: 0x004, pts: '204,218 191,214 200,205' },     // BR
+    ];
+    linkArrowsSvg = arrowDefs.map(a => {
+      const on = (m & a.bit) !== 0;
+      return `<polygon points="${a.pts}" fill="${on ? '#EF4444' : 'rgba(15,23,42,0.45)'}" stroke="${on ? '#FEF08A' : 'rgba(148,163,184,0.35)'}" stroke-width="1.2"/>`;
+    }).join('');
+  }
+
+  // Artwork interior
+  let artInnerSvg = '';
+  if (embedLocalArt && c.has_local_art && c.code) {
+    artInnerSvg = `<image href="/api/cards/art?code=${Number(c.code)}" x="${artX + 1}" y="${artY + 1}" width="${artW - 2}" height="${artH - 2}" preserveAspectRatio="xMidYMid slice"/>`;
+  } else {
+    const centerBadge = escHtml(c.link_arrows || c.attribute || pal.tag);
+    artInnerSvg = `<rect x="${artX}" y="${artY}" width="${artW}" height="${artH}" rx="3" fill="rgba(15,23,42,0.52)"/>
+      <text x="110" y="${artY + artH * 0.44}" text-anchor="middle" fill="${pal.accent}" font-size="22" font-weight="800" font-family="system-ui,sans-serif">${centerBadge}</text>
+      <text x="110" y="${artY + artH * 0.62}" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-weight="600" font-family="system-ui,sans-serif">${typeText}</text>
+      <text x="110" y="${artY + artH * 0.77}" text-anchor="middle" fill="#94a3b8" font-size="9.5" font-family="ui-monospace,monospace">#${Number(c.code) || 0}</text>`;
+  }
+
+  // Pendulum Scale diamonds & strip
+  let pendStripSvg = '';
+  if (isPend) {
+    const lScale = (c.pendulum_scale !== undefined && c.pendulum_scale !== null) ? c.pendulum_scale : 0;
+    const rScale = (c.rscale !== undefined && c.rscale !== null && c.rscale > 0) ? c.rscale : lScale;
+    pendStripSvg = `
+      <rect x="15" y="194" width="190" height="30" rx="3" fill="rgba(248,250,252,0.88)" stroke="#0F766E" stroke-width="1.4"/>
+      <polygon points="28,199 36,207 28,215 20,207" fill="#2563EB" stroke="#93C5FD" stroke-width="1"/>
+      <text x="28" y="221" text-anchor="middle" fill="#0F172A" font-size="10" font-weight="800" font-family="ui-monospace,monospace">${lScale}</text>
+      <polygon points="192,199 200,207 192,215 184,207" fill="#DC2626" stroke="#FCA5A5" stroke-width="1"/>
+      <text x="192" y="221" text-anchor="middle" fill="#0F172A" font-size="10" font-weight="800" font-family="ui-monospace,monospace">${rScale}</text>
+      <text x="110" y="212" text-anchor="middle" fill="#134E4A" font-size="9.5" font-weight="700" font-family="system-ui,sans-serif">PENDULUM SCALE ${lScale} / ${rScale}</text>`;
+  }
+
+  // Bottom lore/stat box
+  const boxY = isPend ? 228 : 220;
+  const boxH = isPend ? 78 : 86;
+  const rawRaceLine = isMonster
+    ? `[ ${[c.race, tl.replace(/Monster/i, '').trim()].filter(Boolean).join(' / ') || 'Monster'} ]`
+    : `[ ${tl || 'Card'} ]`;
+  const raceLine = escHtml(rawRaceLine.length > 34 ? rawRaceLine.slice(0, 33) + '…' : rawRaceLine);
+  let statLineSvg = `<text x="200" y="${boxY + boxH - 9}" text-anchor="end" fill="#475569" font-size="9" font-weight="700" font-family="ui-monospace,monospace">#${Number(c.code) || 0}</text>`;
+  if (isMonster && c.atk !== undefined && c.atk !== null) {
+    const atkTxt = c.atk < 0 ? '?' : c.atk;
+    const rightTxt = isLink
+      ? `LINK-${c.level || '?'}`
+      : `DEF / ${c.def < 0 ? '?' : (c.def ?? '?')}`;
+    statLineSvg = `<line x1="22" y1="${boxY + boxH - 22}" x2="198" y2="${boxY + boxH - 22}" stroke="rgba(15,23,42,0.28)" stroke-width="1"/>
+      <text x="198" y="${boxY + boxH - 9}" text-anchor="end" fill="#0F172A" font-size="10.5" font-weight="800" font-family="ui-monospace,monospace">ATK / ${atkTxt}   ${rightTxt}</text>`;
+  }
+
+  return `<svg class="${escHtml(svgClass)}" viewBox="0 0 220 320" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${titleText}"${clickAttrs}>
     <defs>
       <linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="${bgTop}"/>
-        <stop offset="${isPend ? '55%' : '100%'}" stop-color="${bgBot}"/>
-        ${isPend ? '<stop offset="100%" stop-color="#0f766e"/>' : ''}
+        <stop offset="0%" stop-color="${pal.bgTop}"/>
+        <stop offset="${isPend ? '54%' : '100%'}" stop-color="${pal.bgBot}"/>
+        ${isPend ? '<stop offset="62%" stop-color="#2E8B78"/><stop offset="100%" stop-color="#115E59"/>' : ''}
       </linearGradient>
     </defs>
-    <rect x="2" y="2" width="176" height="258" rx="9" fill="url(#${gid})" stroke="${accent}" stroke-width="2.5"/>
-    <rect x="10" y="10" width="160" height="22" rx="4" fill="rgba(15,23,42,0.55)" stroke="rgba(255,255,255,0.2)"/>
-    <text x="16" y="25" fill="#f8fafc" font-size="10.5" font-weight="700" font-family="system-ui,sans-serif">${titleText}</text>
-    <rect x="14" y="40" width="152" height="132" rx="5" fill="rgba(15,23,42,0.45)" stroke="${accent}" stroke-opacity="0.5"/>
-    <text x="90" y="98" text-anchor="middle" fill="${accent}" font-size="18" font-weight="700" font-family="system-ui,sans-serif">${badgeText}</text>
-    <text x="90" y="122" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-weight="600" font-family="system-ui,sans-serif">${typeText}</text>
-    <text x="90" y="142" text-anchor="middle" fill="#94a3b8" font-size="10" font-family="ui-monospace,monospace">#${c.code}</text>
-    <rect x="12" y="182" width="156" height="68" rx="4" fill="rgba(15,23,42,0.5)" stroke="rgba(255,255,255,0.18)"/>
-    <text x="90" y="210" text-anchor="middle" fill="#cbd5e1" font-size="10" font-family="system-ui,sans-serif">Offline Card Frame</text>
-    <text x="90" y="228" text-anchor="middle" fill="#94a3b8" font-size="9" font-family="system-ui,sans-serif">Import pics/ or Sync Deck Art</text>
+    <rect x="2" y="2" width="216" height="316" rx="10" fill="#111827" stroke="${pal.accent}" stroke-width="2"/>
+    <rect x="7" y="7" width="206" height="306" rx="7" fill="url(#${gid})" stroke="rgba(255,255,255,0.22)" stroke-width="1"/>
+    <rect x="14" y="14" width="192" height="24" rx="4" fill="rgba(15,23,42,0.22)" stroke="rgba(255,255,255,0.28)" stroke-width="1"/>
+    <text x="20" y="30" fill="${pal.ink}" font-size="11.5" font-weight="800" font-family="system-ui,sans-serif">${titleText}</text>
+    <circle cx="194" cy="26" r="9" fill="${attr.bg}" stroke="rgba(255,255,255,0.55)" stroke-width="1.2"/>
+    <text x="194" y="29.5" text-anchor="middle" fill="${attr.fg}" font-size="7.5" font-weight="900" font-family="system-ui,sans-serif">${attr.sym}</text>
+    ${subHeaderSvg}
+    <rect x="${artX - 2}" y="${artY - 2}" width="${artW + 4}" height="${artH + 4}" rx="4" fill="#0F172A" stroke="${pal.accent}" stroke-opacity="0.7" stroke-width="1.4"/>
+    ${artInnerSvg}
+    ${linkArrowsSvg}
+    ${pendStripSvg}
+    <rect x="15" y="${boxY}" width="190" height="${boxH}" rx="4" fill="rgba(248,250,252,0.9)" stroke="${pal.accent}" stroke-opacity="0.65" stroke-width="1.2"/>
+    <text x="22" y="${boxY + 15}" fill="#0F172A" font-size="9.5" font-weight="800" font-family="system-ui,sans-serif">${raceLine}</text>
+    <text x="22" y="${boxY + 31}" fill="#334155" font-size="8.5" font-family="system-ui,sans-serif">${c.has_local_art ? 'Series-10 Vector Frame' : 'Offline Vector Card Frame'}</text>
+    <text x="22" y="${boxY + 44}" fill="#64748B" font-size="8" font-family="system-ui,sans-serif">${c.has_local_art ? 'Click Artwork tab for full art' : 'Import pics/ or Sync Deck Art'}</text>
+    ${statLineSvg}
   </svg>`;
 }
 
@@ -3091,6 +3472,14 @@ const EN_CARD_TEXT_RULES = [
   { cls: 'ct-lock', re: /Cannot be Normal Summoned\/Set|Must (?:first )?be (?:Special|Fusion|Synchro|Xyz|Link|Ritual) Summoned[^.;]{0,55}|(?:also )?(?:you|your opponent|neither player) cannot (?:Special Summon|Normal Summon|activate|conduct|attack|target|destroy)[^.;]{0,70}|cannot be (?:destroyed|targeted|negated|Special Summoned|Normal Summoned|Tributed|used as)[^.;,]{0,45}|cannot attack(?: directly)?|unaffected by [^.;,]{1,45}|for the rest of this turn/gi },
   { cls: 'ct-disrupt', re: /negate(?:s|d)?(?: the (?:activation|effects?|Summon))?|destroy(?:s|ed|ing)?|banish(?:es|ed|ing)?|send [^.;,:]{1,36} to the (?:GY|Graveyard)|return [^.;,:]{1,36} to the (?:hand|Extra Deck)|shuffle [^.;,:]{1,36} into the Deck|discard(?:s|ed|ing)?|detach(?:es|ed|ing)?|Tribute(?:s|d)?|inflict [^.;,]{1,30} damage|halve(?:s|d)?(?: the)? (?:ATK|DEF|LP|battle damage)|take control of/gi },
   { cls: 'ct-adv', re: /(?:Special|Normal|Fusion|Synchro|Xyz|Link|Ritual|Pendulum) Summon(?:s|ed|ing)?|add [^.;,:]{1,48} to (?:your|their|the) hand|draw \d+ cards?|Set [^.;,:]{1,36} from your Deck|excavate(?:s|ed|ing)?|equip(?:s|ped|ping)?|attach(?:es|ed|ing)?|attack directly|piercing battle damage/gi },
+];
+
+// Official PSCT conjunction ruling tags (inspired by YGOCardCompiler).
+const PSCT_CONJUNCTIONS = [
+  { re: /\balso,\s*after that\b/gi, tag: 'seq · indep', tip: 'Sequential & independent: B happens after A, and still happens even if A does not' },
+  { re: /\band if you do\b/gi, tag: 'same · A→B', tip: 'Simultaneous & dependent: A must succeed for B to happen; both occur at the same time' },
+  { re: /\bthen\b/gi, tag: 'seq · A→B', tip: 'Sequential & dependent: A must succeed for B; B happens after A (can make optional "When" triggers miss timing)' },
+  { re: /\balso(?=,|\s)/gi, tag: 'same · indep', tip: 'Simultaneous & independent: B still happens even if A does not; both occur at the same time' },
 ];
 
 const JA_CARD_TEXT_RULES = [
@@ -3130,13 +3519,164 @@ function highlightEnglishKeywords(text) {
   return highlightByRules(text, EN_CARD_TEXT_RULES);
 }
 
+// Quote- and parenthesis-aware character search (prevents "Number 39: Utopia" or (Quick Effect) from breaking splits).
 function findUnquotedChar(str, ch, fromIdx) {
   let inQuotes = false;
+  let parenDepth = 0;
   for (let i = fromIdx || 0; i < str.length; i++) {
-    if (str[i] === '"') inQuotes = !inQuotes;
-    else if (!inQuotes && str[i] === ch) return i;
+    const c = str[i];
+    if (c === '"') inQuotes = !inQuotes;
+    else if (!inQuotes && c === '(') parenDepth++;
+    else if (!inQuotes && c === ')' && parenDepth > 0) parenDepth--;
+    else if (!inQuotes && parenDepth === 0 && c === ch) return i;
   }
   return -1;
+}
+
+// Quote- and parenthesis-aware sentence splitter (keeps "D.D. Crow" and parentheticals intact).
+function splitEnglishSentencesPSCT(line) {
+  const src = String(line || '');
+  const parts = [];
+  let inQuotes = false;
+  let parenDepth = 0;
+  let start = 0;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === '"') { inQuotes = !inQuotes; continue; }
+    if (!inQuotes) {
+      if (c === '(') { parenDepth++; continue; }
+      if (c === ')' && parenDepth > 0) { parenDepth--; continue; }
+      if (parenDepth === 0 && (c === '.' || c === '!' || c === '?')) {
+        const next = src.slice(i + 1);
+        const m = next.match(/^\s+(?=[A-Z●"(])/);
+        if (m) {
+          const seg = src.slice(start, i + 1).trim();
+          if (seg) parts.push(seg);
+          i += m[0].length;
+          start = i + 1;
+        }
+      }
+    }
+  }
+  const tail = src.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+// Highlights quoted card/archetype entities (clickable), PSCT conjunctions with ruling tags, and action keywords.
+function highlightEnglishRichPSCT(plainText, rules, includeConjunctions) {
+  const src = String(plainText || '');
+  if (!src) return '';
+  const hits = [];
+  // 1. Quoted card/archetype entities (highest priority)
+  const qRe = /"([^"]{2,64})"/g;
+  let qm;
+  while ((qm = qRe.exec(src)) !== null) {
+    hits.push({ start: qm.index, end: qm.index + qm[0].length, kind: 'entity', raw: qm[0], term: qm[1], prio: 3 });
+  }
+  // 2. Official PSCT conjunctions with ruling tags
+  if (includeConjunctions) {
+    for (const conj of PSCT_CONJUNCTIONS) {
+      conj.re.lastIndex = 0;
+      let cm;
+      while ((cm = conj.re.exec(src)) !== null) {
+        hits.push({ start: cm.index, end: cm.index + cm[0].length, kind: 'conj', tag: conj.tag, tip: conj.tip, prio: 2 });
+      }
+    }
+  }
+  // 3. Keyword rules
+  for (const rule of (rules || [])) {
+    rule.re.lastIndex = 0;
+    let m;
+    while ((m = rule.re.exec(src)) !== null) {
+      if (!m[0]) { rule.re.lastIndex++; continue; }
+      hits.push({ start: m.index, end: m.index + m[0].length, kind: 'rule', cls: rule.cls, prio: 1 });
+    }
+  }
+  if (hits.length === 0) return escHtml(src);
+  hits.sort((a, b) => a.start - b.start || b.prio - a.prio || (b.end - b.start) - (a.end - a.start));
+  let out = '';
+  let pos = 0;
+  for (const h of hits) {
+    if (h.start < pos) continue;
+    if (h.start > pos) out += escHtml(src.slice(pos, h.start));
+    const seg = src.slice(h.start, h.end);
+    if (h.kind === 'entity') {
+      out += `<span class="ct-entity" title="Search offline for ${escHtml(h.term)}" data-search="${escHtml(h.term)}" onclick="jumpToCardSearch(this.dataset.search)">${escHtml(seg)}</span>`;
+    } else if (h.kind === 'conj') {
+      out += `<span class="ct-conj" title="${escHtml(h.tip)}">${escHtml(seg)}<span class="ct-conj-tag">${escHtml(h.tag)}</span></span>`;
+    } else {
+      out += `<span class="${h.cls}">${escHtml(seg)}</span>`;
+    }
+    pos = h.end;
+  }
+  if (pos < src.length) out += escHtml(src.slice(pos));
+  return out;
+}
+
+function classifyClauseBadges(sentence) {
+  const s = String(sentence || '');
+  const badges = [];
+  if (/\(Quick Effect\)/i.test(s)) badges.push({ cls: 'psct-badge-quick', text: 'Quick Effect' });
+  if (/You can only use [^.;]*once per turn/i.test(s)) badges.push({ cls: 'psct-badge-opt', text: 'HOPT (Use)' });
+  else if (/You can only activate [^.;]*once per turn/i.test(s)) badges.push({ cls: 'psct-badge-opt', text: 'HOPT (Activate)' });
+  else if (/\bOnce per turn\b/i.test(s)) badges.push({ cls: 'psct-badge-opt', text: 'Soft OPT' });
+  if (/\bonce per Duel\b|You can only (?:use|activate) [^.;]*once per Duel/i.test(s)) badges.push({ cls: 'psct-badge-opd', text: '1/Duel' });
+  if (/\bOnce per Chain\b/i.test(s)) badges.push({ cls: 'psct-badge-opc', text: '1/Chain' });
+  if (/^Cannot be Normal Summoned\/Set|^Must (?:first )?be (?:Special|Fusion|Synchro|Xyz|Link|Ritual) Summoned/i.test(s)) {
+    badges.push({ cls: 'psct-badge-summon', text: 'Summon Cond.' });
+  }
+  if (/(?:you|neither player) cannot Special Summon|for the rest of this turn/i.test(s) && !badges.some(b => b.cls === 'psct-badge-summon')) {
+    badges.push({ cls: 'psct-badge-restriction', text: 'Restriction' });
+  }
+  return badges;
+}
+
+function extractCardRulingSummary(desc, card) {
+  const text = String(desc || '');
+  if (!text || isPureNormalMonster(card)) return { badges: [], prePsct: false };
+  const badges = [];
+  const seen = new Set();
+  const add = (cls, textLabel, tip) => {
+    if (seen.has(textLabel)) return;
+    seen.add(textLabel);
+    badges.push({ cls, text: textLabel, tip: tip || '' });
+  };
+  if (/\(Quick Effect\)/i.test(text)) add('psct-badge-quick', 'Quick Effect', 'Spell Speed 2 Monster effect (can chain during either turn)');
+  if (/You can only use [^.;]*once per turn/i.test(text)) add('psct-badge-opt', 'HOPT (Use)', 'Hard Once Per Turn (by card name, counts even if activation is negated)');
+  if (/You can only activate [^.;]*once per turn/i.test(text)) add('psct-badge-opt', 'HOPT (Activate)', 'Hard Once Per Turn activation limit');
+  if (/\bOnce per turn\b/i.test(text) && !/You can only (?:use|activate)/i.test(text)) add('psct-badge-opt', 'Soft OPT', 'Soft Once Per Turn (resets if the card leaves the field or flips face-down)');
+  if (/once per Duel/i.test(text)) add('psct-badge-opd', '1/Duel', 'Limited to once per Duel');
+  if (/Once per Chain/i.test(text)) add('psct-badge-opc', '1/Chain', 'Cannot be activated more than once in the same Chain');
+  if (/Cannot be Normal Summoned\/Set|Must (?:first )?be (?:Special|Fusion|Synchro|Xyz|Link|Ritual) Summoned/i.test(text)) add('psct-badge-summon', 'Summon Cond.', 'Has special summoning procedure or restriction');
+
+  // Check clauses for explicit targeting in cost (before ;) and optional "When ... : You can" timing
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  let hasTargets = false;
+  let canMissTiming = false;
+  for (const ln of lines) {
+    for (const s of splitEnglishSentencesPSCT(ln)) {
+      const cIdx = findUnquotedChar(s, ':', 0);
+      const sIdx = findUnquotedChar(s, ';', cIdx >= 0 ? cIdx + 1 : 0);
+      if (sIdx >= 0) {
+        const costSlice = s.slice(cIdx >= 0 ? cIdx + 1 : 0, sIdx);
+        if (/\btarget\b/i.test(costSlice)) hasTargets = true;
+      }
+      if (cIdx >= 0) {
+        const condSlice = s.slice(0, cIdx);
+        const effSlice = s.slice(sIdx >= 0 ? sIdx + 1 : cIdx + 1);
+        if (/^When\b/i.test(condSlice.trim()) && /\byou can\b/i.test(effSlice) && !/\(Quick Effect\)/i.test(condSlice)) {
+          canMissTiming = true;
+        }
+      }
+    }
+  }
+  if (hasTargets) add('psct-badge-target', 'Targets', 'Selects target(s) at activation (before semicolon ;)');
+  if (canMissTiming) add('psct-badge-miss', 'Can Miss Timing', 'Optional "When...: You can..." trigger — fails if the trigger is not the last thing to happen');
+
+  const hasPSCT = text.includes(':') || text.includes(';');
+  const prePsct = !hasPSCT && /\b(?:Remove from play|Magic Card|Magic\/Trap|Side of the field|Select \d+ card|Inflict \d+ points of Direct Damage)\b/i.test(text);
+  return { badges, prePsct };
 }
 
 function formatEnglishSentencePSCT(sentence) {
@@ -3148,22 +3688,22 @@ function formatEnglishSentencePSCT(sentence) {
   const colonIdx = findUnquotedChar(trimmed, ':', 0);
   const semiIdx = findUnquotedChar(trimmed, ';', colonIdx >= 0 ? colonIdx + 1 : 0);
   if (colonIdx < 0 && semiIdx < 0) {
-    return highlightByRules(trimmed, EN_CARD_TEXT_RULES);
+    return highlightEnglishRichPSCT(trimmed, EN_CARD_TEXT_RULES, true);
   }
   let out = '';
   let restStart = 0;
   if (colonIdx >= 0) {
     const condPart = trimmed.slice(0, colonIdx + 1);
-    out += `<span class="ct-cond">${highlightByRules(condPart, [EN_CARD_TEXT_RULES[0]])}</span>`;
+    out += `<span class="ct-cond">${highlightEnglishRichPSCT(condPart, [EN_CARD_TEXT_RULES[0]], false)}</span>`;
     restStart = colonIdx + 1;
   }
   if (semiIdx >= 0) {
     const costPart = trimmed.slice(restStart, semiIdx + 1);
-    out += `<span class="ct-cost">${escHtml(costPart)}</span>`;
+    out += `<span class="ct-cost">${highlightEnglishRichPSCT(costPart, [], false)}</span>`;
     restStart = semiIdx + 1;
   }
   if (restStart < trimmed.length) {
-    out += highlightByRules(trimmed.slice(restStart), EN_CARD_TEXT_RULES);
+    out += highlightEnglishRichPSCT(trimmed.slice(restStart), EN_CARD_TEXT_RULES, true);
   }
   return out;
 }
@@ -3215,9 +3755,9 @@ function formatCardTextHTML(raw, card) {
       out.push(`<span class="ct-clause ct-flavor">${escHtml(clean)}</span>`);
       continue;
     }
-    if (!seenFirstLine && isExtra && clean.length <= 120 && !clean.includes(':') && !clean.includes(';') && !clean.includes('.')) {
+    if (!seenFirstLine && isExtra && clean.length <= 120 && findUnquotedChar(clean, ':', 0) < 0 && findUnquotedChar(clean, ';', 0) < 0 && !clean.includes('.')) {
       seenFirstLine = true;
-      out.push(`<span class="ct-materials">${escHtml(clean)}</span>`);
+      out.push(`<span class="ct-materials">${highlightEnglishRichPSCT(clean, [], false)}</span>`);
       continue;
     }
     seenFirstLine = true;
@@ -3225,15 +3765,82 @@ function formatCardTextHTML(raw, card) {
       out.push(`<span class="ct-clause"><span class="ct-section">●</span>${formatEnglishSentencePSCT(clean.slice(1))}</span>`);
       continue;
     }
-    const parts = clean.split(/(?<=[.!?])\s+(?=[A-Z●"(])/);
-    for (const part of parts) {
-      const pt = part.trim();
-      if (!pt) continue;
+    const parts = splitEnglishSentencesPSCT(clean);
+    for (const pt of parts) {
       if (pt.startsWith('●')) {
         out.push(`<span class="ct-clause"><span class="ct-section">●</span>${formatEnglishSentencePSCT(pt.slice(1))}</span>`);
       } else {
         out.push(`<span class="ct-clause">${formatEnglishSentencePSCT(pt)}</span>`);
       }
+    }
+  }
+  return out.join('');
+}
+
+function formatCardTextStructuredHTML(raw, card) {
+  const text = String(raw || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return '';
+  if (isPureNormalMonster(card)) {
+    return `<div class="psct-block"><span class="ct-flavor">${escHtml(text)}</span></div>`;
+  }
+  const rawLines = text.split('\n');
+  const out = [];
+  let inFlavor = false;
+  let seenFirstLine = false;
+  const isExtra = isExtraDeckCard(card);
+  let effNum = 0;
+  const circled = ['①','②','③','④','⑤','⑥','⑦','⑧','⑨'];
+  for (const line of rawLines) {
+    const clean = line.trim();
+    if (!clean) continue;
+    if (/^-{4,}$/.test(clean)) {
+      out.push('<hr class="ct-sep">');
+      continue;
+    }
+    if (/^\[\s*Flavor\s+Text\s*\]$/i.test(clean)) {
+      inFlavor = true;
+      out.push(`<div class="ct-clause"><span class="ct-section">${escHtml(clean)}</span></div>`);
+      continue;
+    }
+    if (/^\[\s*(?:Pendulum|Monster)\s+Effect\s*\]$/i.test(clean)) {
+      inFlavor = false;
+      effNum = 0;
+      out.push(`<div class="ct-clause"><span class="ct-section">${escHtml(clean)}</span></div>`);
+      continue;
+    }
+    if (inFlavor) {
+      out.push(`<div class="psct-block"><span class="ct-flavor">${escHtml(clean)}</span></div>`);
+      continue;
+    }
+    if (!seenFirstLine && isExtra && clean.length <= 120 && findUnquotedChar(clean, ':', 0) < 0 && findUnquotedChar(clean, ';', 0) < 0 && !clean.includes('.')) {
+      seenFirstLine = true;
+      out.push(`<div class="psct-block psct-block-material"><div class="psct-block-head"><span class="psct-badge psct-badge-material">Materials</span></div><div>${highlightEnglishRichPSCT(clean, [], false)}</div></div>`);
+      continue;
+    }
+    seenFirstLine = true;
+    const parts = clean.startsWith('●') ? [clean] : splitEnglishSentencesPSCT(clean);
+    for (const pt of parts) {
+      const isBullet = pt.startsWith('●');
+      const body = isBullet ? pt.slice(1).trim() : pt;
+      const badges = classifyClauseBadges(body);
+      const hasAct = findUnquotedChar(body, ':', 0) >= 0 || findUnquotedChar(body, ';', 0) >= 0;
+      const isSummon = badges.some(b => b.cls === 'psct-badge-summon');
+      const isTrailingOpt = /^You can only (?:use|activate) /i.test(body);
+      let blockCls = 'psct-block-continuous';
+      if (isSummon) blockCls = 'psct-block-summon';
+      else if (isTrailingOpt) blockCls = 'psct-block-restriction';
+      else if (hasAct) blockCls = 'psct-block-activated';
+      let headHtml = '';
+      if (isBullet) {
+        headHtml = `<div class="psct-block-head"><span class="ct-section">●</span>${badges.map(b => `<span class="psct-badge ${b.cls}">${escHtml(b.text)}</span>`).join('')}</div>`;
+      } else if (!isTrailingOpt && !isSummon) {
+        const numLabel = circled[effNum] || String(effNum + 1);
+        effNum++;
+        headHtml = `<div class="psct-block-head"><span class="psct-num">${numLabel}</span>${badges.map(b => `<span class="psct-badge ${b.cls}">${escHtml(b.text)}</span>`).join('')}</div>`;
+      } else if (badges.length > 0) {
+        headHtml = `<div class="psct-block-head">${badges.map(b => `<span class="psct-badge ${b.cls}">${escHtml(b.text)}</span>`).join('')}</div>`;
+      }
+      out.push(`<div class="psct-block ${blockCls}">${headHtml}<div>${formatEnglishSentencePSCT(body)}</div></div>`);
     }
   }
   return out.join('');
@@ -3316,6 +3923,70 @@ function formatJapaneseCardTextHTML(raw, card) {
   }
   return out.join('');
 }
+
+function jumpToCardSearch(term) {
+  const clean = String(term || '').trim();
+  if (!clean) return;
+  closeCardInfo();
+  const inp = $('cardSearchInput');
+  if (inp) {
+    inp.value = clean;
+    inp.focus();
+    if (typeof runCardSearch === 'function') runCardSearch();
+  }
+}
+
+function renderBanlistPill(label, status) {
+  const st = String(status || '').trim();
+  if (!st) return '';
+  const low = st.toLowerCase();
+  let cls = 'ban-unlimited';
+  if (low.includes('forbidden')) cls = 'ban-forbidden';
+  else if (low.includes('semi')) cls = 'ban-semi-limited';
+  else if (low.includes('limited') && !low.includes('unlimited')) cls = 'ban-limited';
+  else if (low.includes('unreleased')) cls = 'ban-unreleased';
+  return `<span class="ban-pill ${cls}"><span class="ban-dot"></span>${escHtml(label)}: ${escHtml(st)}</span>`;
+}
+
+window._activeModalCard = null;
+window._modalArtMode = 'art';
+window._modalLoreMode = 'structured';
+
+function setModalArtMode(mode) {
+  window._modalArtMode = (mode === 'frame') ? 'frame' : 'art';
+  const c = window._activeModalCard;
+  if (!c) return;
+  const wrap = $('modalArtWrap');
+  if (wrap) {
+    if (window._modalArtMode === 'frame' || !c.has_local_art) {
+      wrap.innerHTML = buildCardPlaceholderSVG(c, 'modal-art', false, true);
+    } else {
+      const title = c.name || ('Card #' + c.code);
+      wrap.innerHTML = `<img class="modal-art" src="/api/cards/art?code=${c.code}" alt="${escHtml(title)}" onerror="this.parentElement.innerHTML=window._lastCardPlaceholderSvg">`;
+    }
+  }
+  const bArt = $('btnModalArtImg');
+  const bFrm = $('btnModalArtFrame');
+  if (bArt) bArt.classList.toggle('active', window._modalArtMode === 'art');
+  if (bFrm) bFrm.classList.toggle('active', window._modalArtMode === 'frame');
+}
+
+function setModalLoreMode(mode) {
+  window._modalLoreMode = (mode === 'compact') ? 'compact' : 'structured';
+  const c = window._activeModalCard;
+  if (!c || !c.desc) return;
+  const box = $('modalEnLoreBox');
+  if (box) {
+    box.innerHTML = window._modalLoreMode === 'structured'
+      ? formatCardTextStructuredHTML(c.desc, c)
+      : formatCardTextHTML(c.desc, c);
+  }
+  const bStruct = $('btnLoreStructured');
+  const bComp = $('btnLoreCompact');
+  if (bStruct) bStruct.classList.toggle('active', window._modalLoreMode === 'structured');
+  if (bComp) bComp.classList.toggle('active', window._modalLoreMode === 'compact');
+}
+
 async function openCardInfo(code, name) {
   $('cardInfoModal').classList.remove('hidden');
   $('modalTitle').textContent = name || ('Card #' + code);
@@ -3327,6 +3998,8 @@ async function openCardInfo(code, name) {
     const c = await res.json();
     if (!res.ok) throw new Error(c.error || res.statusText);
     if (c.code && c.japanese_name) currentJPNames[c.code] = c.japanese_name;
+    window._activeModalCard = c;
+    window._modalArtMode = c.has_local_art ? 'art' : 'frame';
 
     const title = c.name || name || ('Card #' + code);
     const subParts = [];
@@ -3335,30 +4008,49 @@ async function openCardInfo(code, name) {
     $('modalTitle').textContent = title;
     $('modalSubtitle').textContent = subParts.join(' · ');
 
-    const placeholderSvg = buildCardPlaceholderSVG(c);
-    const artHtml = c.has_local_art
-      ? `<div id="modalArtWrap"><img class="modal-art" src="/api/cards/art?code=${c.code}" alt="${escHtml(title)}" onerror="this.parentElement.innerHTML=window._lastCardPlaceholderSvg"></div>`
-      : placeholderSvg;
+    const placeholderSvg = buildCardPlaceholderSVG(c, 'modal-art', false, false);
     window._lastCardPlaceholderSvg = placeholderSvg;
+    const artTabsHtml = c.has_local_art
+      ? `<div class="modal-art-tabs">
+           <button id="btnModalArtImg" class="active" type="button" onclick="setModalArtMode('art')">Artwork</button>
+           <button id="btnModalArtFrame" type="button" onclick="setModalArtMode('frame')">Vector Frame</button>
+         </div>`
+      : '';
+    const artHtml = c.has_local_art
+      ? `${artTabsHtml}<div id="modalArtWrap"><img class="modal-art" src="/api/cards/art?code=${c.code}" alt="${escHtml(title)}" onerror="this.parentElement.innerHTML=window._lastCardPlaceholderSvg"></div>`
+      : `<div id="modalArtWrap">${placeholderSvg}</div>`;
+
+    const fs = c.format_status || {};
+    const banPillsHtml = [renderBanlistPill('TCG', fs.tcg), renderBanlistPill('OCG', fs.ocg), renderBanlistPill('MD', fs.md)].filter(Boolean).join('');
 
     const metaLines = [];
     if (c.type_label) metaLines.push(`<strong>Type:</strong> ${escHtml(c.type_label)}`);
     if (c.attribute || c.race) metaLines.push(`<strong>Attr / Race:</strong> ${escHtml([c.attribute, c.race].filter(Boolean).join(' / '))}`);
-    if (c.is_pendulum) metaLines.push(`<strong>Pendulum Scale:</strong> ${c.pendulum_scale}`);
+    if (c.is_pendulum) {
+      const rSc = (c.rscale && c.rscale !== c.pendulum_scale) ? ` / ${c.rscale}` : '';
+      metaLines.push(`<strong>Pendulum Scale:</strong> ${c.pendulum_scale}${rSc}`);
+    }
     if (c.link_arrows) metaLines.push(`<strong>Link Arrows:</strong> ${escHtml(c.link_arrows)}`);
     if (c.type_label && c.type_label.includes('Monster')) {
       const atkTxt = c.atk < 0 ? '?' : c.atk;
       const defTxt = c.type_label.startsWith('Link-') ? '-' : (c.def < 0 ? '?' : c.def);
       metaLines.push(`<strong>ATK / DEF:</strong> ${atkTxt} / ${defTxt}`);
     }
-    const fs = c.format_status || {};
-    if (fs.tcg || fs.ocg || fs.md) {
-      metaLines.push(`<strong>Banlist:</strong> TCG ${escHtml(fs.tcg || '-')} · OCG ${escHtml(fs.ocg || '-')} · MD ${escHtml(fs.md || '-')}`);
-    }
     if ((c.archetypes || []).length > 0) {
-      const jaArch = (c.archetypes_ja || []).length > 0 ? ` (${c.archetypes_ja.join(', ')})` : '';
-      metaLines.push(`<strong>Archetypes:</strong> ${escHtml(c.archetypes.join(', ') + jaArch)}`);
+      const archChips = c.archetypes.map((a, idx) => {
+        const ja = (c.archetypes_ja && c.archetypes_ja[idx]) ? ` (${c.archetypes_ja[idx]})` : '';
+        return `<span class="ct-entity" title="Search archetype ${escHtml(a)}" data-search="${escHtml(a)}" onclick="jumpToCardSearch(this.dataset.search)">${escHtml(a + ja)}</span>`;
+      }).join(' ');
+      metaLines.push(`<strong>Archetypes:</strong> ${archChips}`);
     }
+
+    const ruling = extractCardRulingSummary(c.desc, c);
+    const rulingBadgesHtml = ruling.badges.length > 0
+      ? `<div class="dossier-badges">${ruling.badges.map(b => `<span class="psct-badge ${b.cls}" title="${escHtml(b.tip)}">${escHtml(b.text)}</span>`).join('')}</div>`
+      : '';
+    const prePsctHtml = ruling.prePsct
+      ? `<div class="pre-psct-warning"><strong>Pre-PSCT Text Detected:</strong> This card uses older wording without modern colon/semicolon PSCT delimiters. Check official rulings for activation vs. resolution steps.</div>`
+      : '';
 
     const addTarget = (c.section === 'Extra') ? 'Extra' : 'Main';
     const syns = c.synergies || [];
@@ -3372,15 +4064,27 @@ async function openCardInfo(code, name) {
       : '';
     const hasBothDesc = Boolean(c.desc && c.japanese_desc);
     const hasAnyDesc = Boolean(c.desc || c.japanese_desc);
-    const legendHtml = hasAnyDesc && !isPureNormalMonster(c)
-      ? `<div class="lore-legend" style="margin-top:8px">
-           <span><span class="ct-cond">Condition</span></span>
-           <span><span class="ct-cost">Cost</span></span>
-           <span><span class="ct-timing">Timing / OPT</span></span>
-           <span><span class="ct-adv">Summon / Search</span></span>
-           <span><span class="ct-disrupt">Disrupt</span></span>
-           <span><span class="ct-lock">Restriction</span></span>
+    const isStructured = window._modalLoreMode !== 'compact';
+    const toolbarHtml = hasAnyDesc && !isPureNormalMonster(c)
+      ? `<div class="lore-toolbar">
+           <div class="lore-legend">
+             <span><span class="ct-cond">Condition :</span></span>
+             <span><span class="ct-cost">Cost / Target ;</span></span>
+             <span><span class="ct-conj">Conjunction<span class="ct-conj-tag">ruling</span></span></span>
+             <span><span class="ct-entity">"Entity"</span></span>
+             <span><span class="ct-adv">Summon / Search</span></span>
+             <span><span class="ct-disrupt">Disrupt</span></span>
+             <span><span class="ct-lock">Lock</span></span>
+           </div>
+           ${c.desc ? `<div class="lore-mode-tabs">
+             <button id="btnLoreStructured" class="${isStructured ? 'active' : ''}" type="button" onclick="setModalLoreMode('structured')">Structured</button>
+             <button id="btnLoreCompact" class="${!isStructured ? 'active' : ''}" type="button" onclick="setModalLoreMode('compact')">Compact</button>
+           </div>` : ''}
          </div>`
+      : '';
+
+    const enLoreHtml = c.desc
+      ? (isStructured ? formatCardTextStructuredHTML(c.desc, c) : formatCardTextHTML(c.desc, c))
       : '';
 
     $('modalBody').innerHTML = `
@@ -3394,13 +4098,20 @@ async function openCardInfo(code, name) {
           ${(c.roles || []).length > 0 ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:8px">${c.roles.map(r => `<span class="pill">${escHtml(r)}</span>`).join('')}</div>` : ''}
         </div>
         <div>
+          ${banPillsHtml ? `<div class="modal-ban-row">${banPillsHtml}</div>` : ''}
           <div class="modal-meta-grid">${metaLines.map(x => `<div>${x}</div>`).join('')}</div>
-          ${legendHtml}
+          ${rulingBadgesHtml}
+          ${prePsctHtml}
+          ${toolbarHtml}
           ${hasAnyDesc ? `<div class="lore-split${hasBothDesc ? '' : ' single'}">
-            ${c.desc ? `<div class="lore-pane"><div class="lore-pane-title">English</div><div class="lore-box">${formatCardTextHTML(c.desc, c)}</div></div>` : ''}
+            ${c.desc ? `<div class="lore-pane"><div class="lore-pane-title">English PSCT</div><div id="modalEnLoreBox" class="lore-box">${enLoreHtml}</div></div>` : ''}
             ${c.japanese_desc ? `<div class="lore-pane"><div class="lore-pane-title">日本語</div><div class="lore-box">${formatJapaneseCardTextHTML(c.japanese_desc, c)}</div></div>` : ''}
           </div>` : ''}
           ${synHtml}
+          <div class="modal-credit">
+            <span>100% Offline Card Inspector</span>
+            <span>Series-10 frame &amp; PSCT breakdown inspired by <a href="https://github.com/jjangsangy/YGOCardCompiler" target="_blank" rel="noopener noreferrer">YGOCardCompiler (@jjangsangy)</a></span>
+          </div>
         </div>
       </div>`;
   } catch (e) {
@@ -3635,7 +4346,12 @@ function renderReport(rep, sim) {
     const jpName = currentJPNames[c.code] || '';
     const image = `/api/cards/art?code=${c.code}`;
     const section = escHtml(String(c.section || 'Main').toLowerCase());
-    return `<article class="deck-visual-card">
+    const type = Number(c.card_type || 0);
+    const frame = (type & 0x2) ? 'spell' : (type & 0x4) ? 'trap' :
+      (type & 0x800000) ? 'xyz' : (type & 0x4000000) ? 'link' :
+      (type & 0x2000) ? 'synchro' : (type & 0x40) ? 'fusion' :
+      (type & 0x80) ? 'ritual' : (type & 0x10) && !(type & 0x20) ? 'normal' : 'effect';
+    return `<article class="deck-visual-card frame-${frame}">
       <img class="art" src="${image}" alt="${safeTitle}" loading="lazy" decoding="async" data-code="${c.code}" data-name="${safeTitle}" data-type-label="${typeLabel}" onclick="openCardInfo(${c.code}, this.dataset.name)" onerror="replaceVisualArtWithFallback(this)">
       <span class="count">×${c.copies}</span>
       <div class="quick-actions">

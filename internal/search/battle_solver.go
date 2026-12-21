@@ -30,13 +30,14 @@ type BattlePlan struct {
 }
 
 type battleAttacker struct {
-	seq      uint8
-	code     uint32
-	atk      int32
-	direct   bool
-	piercing bool
-	value    float64
-	prot     ProtectionMask
+	seq           uint8
+	code          uint32
+	atk           int32
+	direct        bool
+	piercing      bool
+	reflectDamage bool
+	value         float64
+	prot          ProtectionMask
 }
 
 func hasPiercingBattleDamage(cd *carddb.CardRecord) bool {
@@ -47,15 +48,16 @@ func hasPiercingBattleDamage(cd *carddb.CardRecord) bool {
 }
 
 type battleDefender struct {
-	seq      int
-	code     uint32
-	atk      int32
-	def      int32
-	faceDown bool
-	isAttack bool
-	prot     ProtectionMask
-	value    float64
-	critical bool
+	seq           int
+	code          uint32
+	atk           int32
+	def           int32
+	faceDown      bool
+	isAttack      bool
+	prot          ProtectionMask
+	reflectDamage bool
+	value         float64
+	critical      bool
 }
 
 type battleOutcome struct {
@@ -93,18 +95,21 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 		if code == 0 {
 			code = ac.Code
 		}
-		atk := effectiveATK(m, lookup)
-		if atk <= 0 {
+		atk := effectiveAttackStat(m, lookup)
+		aProt := lookup.Protection(code)
+		attReflect := aProt.Has(ProtReflectBattleDamage) || sideHasBattleReflectBackrow(st, me, code, lookup)
+		if atk <= 0 && !attReflect {
 			continue
 		}
 		attackers = append(attackers, battleAttacker{
-			seq:      ac.Sequence,
-			code:     code,
-			atk:      atk,
-			direct:   ac.DirectAttackable,
-			piercing: hasPiercingBattleDamage(lookup.Get(code)),
-			value:    cardRetentionValue(code, me, uint8(protocol.LocationMZone), uint32(ac.Sequence), st, lookup),
-			prot:     lookup.Protection(code),
+			seq:           ac.Sequence,
+			code:          code,
+			atk:           atk,
+			direct:        ac.DirectAttackable,
+			piercing:      hasPiercingBattleDamage(lookup.Get(code)),
+			reflectDamage: attReflect,
+			value:         cardRetentionValue(code, me, uint8(protocol.LocationMZone), uint32(ac.Sequence), st, lookup),
+			prot:          aProt,
 		})
 	}
 	if len(attackers) == 0 {
@@ -135,16 +140,19 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 		}
 		atk := effectiveATK(m, lookup)
 		critical := isCriticalBattleTarget(cd)
+		dProt := lookup.Protection(m.Code)
+		reflectDmg := !faceDown && (dProt.Has(ProtReflectBattleDamage) || sideHasBattleReflectBackrow(st, opp, m.Code, lookup))
 		defenders = append(defenders, battleDefender{
-			seq:      seq,
-			code:     m.Code,
-			atk:      atk,
-			def:      def,
-			faceDown: faceDown,
-			isAttack: isAttack,
-			prot:     lookup.Protection(m.Code),
-			value:    opponentThreatValue(m.Code, opp, uint8(protocol.LocationMZone), uint32(seq), st, lookup),
-			critical: critical,
+			seq:           seq,
+			code:          m.Code,
+			atk:           atk,
+			def:           def,
+			faceDown:      faceDown,
+			isAttack:      isAttack,
+			prot:          dProt,
+			reflectDamage: reflectDmg,
+			value:         opponentThreatValue(m.Code, opp, uint8(protocol.LocationMZone), uint32(seq), st, lookup),
+			critical:      critical,
 		})
 	}
 	sort.SliceStable(defenders, func(i, j int) bool {
@@ -250,22 +258,24 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 		a := attackers[ai]
 		// Try low-ATK direct attackers first. Direct attacks by monsters without a
 		// direct-attack effect are kept only when the other attacks clear every blocker.
-		at := BattleAttack{
-			AttackerSeq:  a.seq,
-			AttackerCode: a.code,
-			TargetSeq:    -1,
-			Direct:       true,
-			Damage:       a.atk,
-		}
-		current = append(current, at)
-		nextIllegalDirect := illegalDirectCount
-		if !a.direct {
-			nextIllegalDirect++
-		}
-		dfs(ai+1, aliveMask, curDamage+a.atk, curScore+float64(a.atk)*0.0025, nextIllegalDirect)
-		current = current[:len(current)-1]
-		if foundLethal {
-			return
+		if a.atk > 0 {
+			at := BattleAttack{
+				AttackerSeq:  a.seq,
+				AttackerCode: a.code,
+				TargetSeq:    -1,
+				Direct:       true,
+				Damage:       a.atk,
+			}
+			current = append(current, at)
+			nextIllegalDirect := illegalDirectCount
+			if !a.direct {
+				nextIllegalDirect++
+			}
+			dfs(ai+1, aliveMask, curDamage+a.atk, curScore+float64(a.atk)*0.0025, nextIllegalDirect)
+			current = current[:len(current)-1]
+			if foundLethal {
+				return
+			}
 		}
 
 		// Then attack surviving defenders.
@@ -424,7 +434,12 @@ func evaluateBattleOutcome(att battleAttacker, def battleDefender) battleOutcome
 				scoreContribution: sc,
 			}
 		case a < d:
-			// Attacking a higher-DEF monster inflicts recoil damage but does not destroy the attacker.
+			// Attacking a higher-DEF monster inflicts recoil damage unless our attacker reflects battle damage to the opponent.
+			if att.reflectDamage && !def.reflectDamage {
+				dmg := d - a
+				sc := float64(dmg) * 0.0025
+				return battleOutcome{damage: dmg, destroyAttacker: false, valid: true, scoreContribution: sc}
+			}
 			sc := -float64(d-a) * 0.0025
 			return battleOutcome{damage: -(d - a), destroyAttacker: false, valid: true, scoreContribution: sc}
 		default:
@@ -437,6 +452,28 @@ func evaluateBattleOutcome(att battleAttacker, def battleDefender) battleOutcome
 	switch {
 	case a > d:
 		destroyDef := !def.prot.Has(ProtBattleIndestructible)
+		if def.reflectDamage {
+			// Opponent reflects battle damage back to us (e.g. Yubel / Nightmare Pain / Mikanko).
+			dmg := -(a - d)
+			sc := float64(dmg) * 0.0025
+			if destroyDef {
+				sc += def.value
+			} else {
+				// Suiciding LP into an indestructible battle-damage reflector is strictly harmful.
+				return battleOutcome{
+					damage:            dmg,
+					destroyDefender:   false,
+					valid:             false,
+					scoreContribution: sc - 4.0,
+				}
+			}
+			return battleOutcome{
+				damage:            dmg,
+				destroyDefender:   destroyDef,
+				valid:             true,
+				scoreContribution: sc,
+			}
+		}
 		sc := float64(a-d) * 0.0025
 		if destroyDef {
 			sc += def.value
@@ -449,6 +486,20 @@ func evaluateBattleOutcome(att battleAttacker, def battleDefender) battleOutcome
 		}
 	case a < d:
 		destroyAtt := !att.prot.Has(ProtBattleIndestructible)
+		if att.reflectDamage && !def.reflectDamage {
+			// Our attacker reflects battle damage to the opponent (e.g. Yubel + Nightmare Pain, Mikanko, Loving Defender).
+			dmg := d - a
+			sc := float64(dmg) * 0.0025
+			if destroyAtt {
+				sc -= att.value
+			}
+			return battleOutcome{
+				damage:            dmg,
+				destroyAttacker:   destroyAtt,
+				valid:             true,
+				scoreContribution: sc,
+			}
+		}
 		sc := -float64(d-a) * 0.0025
 		if destroyAtt {
 			sc -= att.value

@@ -125,6 +125,7 @@ func (e *Engine) runMainPhaseBeamSearch(
 		if err := simState.SyncFromDuel(duel); err != nil {
 			return 0, 0, nil, nil, nil, false, false
 		}
+		copyActivatedThisTurn(st, simState)
 
 		// Replay each idle action in idleKeys, auto-resolving intermediate sub-prompts.
 		for stepIdx, wantKey := range idleKeys {
@@ -246,6 +247,7 @@ func (e *Engine) runMainPhaseBeamSearch(
 		if err := simState.SyncFromDuel(duel); err != nil {
 			return 0, 0, nil, nil, nil, false, false
 		}
+		copyActivatedThisTurn(st, simState)
 		sc := ScoreBoard(simState, rootPerspective, e.lookup)
 		sh := simState.StateHash()
 
@@ -253,6 +255,7 @@ func (e *Engine) runMainPhaseBeamSearch(
 		if curIdle != nil {
 			resps, lerr := protocol.LegalResponses(curIdle, decl)
 			if lerr == nil && len(resps) > 0 {
+				resps = filterShadowSummonLockResponses(curIdle, resps, simState, e.lookup)
 				filtered := make([][]byte, 0, len(resps))
 				for _, r := range resps {
 					if !isIdlePhaseTransition(r) {
@@ -278,6 +281,14 @@ func (e *Engine) runMainPhaseBeamSearch(
 			ok:         true,
 		}
 		return sc, sh, nextKeys, actionKeys, steps, term, true
+	}
+
+	// Evaluate root baseline (doing nothing) and calibrate Main-Phase-1 beam scores
+	// to the Turn-End MCTS rollout scale (~1 opponent draw card = -3.0).
+	baselineScore := math.Inf(-1)
+	const turnEndDelta = -3.0
+	if baseSc, _, _, _, _, _, ok := evalSequence(nil); ok {
+		baselineScore = baseSc
 	}
 
 	// Depth 1: expand top non-phase-transition root edges (up to beamWidth + 2).
@@ -416,6 +427,10 @@ func (e *Engine) runMainPhaseBeamSearch(
 	}
 	out := make([]beamLine, 0, len(bestByRoot))
 	for _, ln := range bestByRoot {
+		if !math.IsInf(baselineScore, -1) && ln.score <= baselineScore+1.5 {
+			continue
+		}
+		ln.score += turnEndDelta
 		out = append(out, ln)
 	}
 	sort.SliceStable(out, func(i, j int) bool {

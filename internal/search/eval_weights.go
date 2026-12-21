@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"edopbot/internal/carddb"
@@ -247,31 +248,71 @@ func ExtractBoardFeatures(st *state.BoardState, perspective uint8, lookup *CardL
 				stat = def * 0.75
 			}
 			faceDown := (m.Position&protocol.PosFaceDown) != 0 || ((m.Position&protocol.PosFaceUp) == 0 && !m.Public)
+			isToken := (m.Type & protocol.TypeToken) != 0
+			if !isToken && cd != nil && (cd.Type&protocol.TypeToken) != 0 {
+				isToken = true
+			}
 			scale := sign
 			if faceDown {
 				scale *= 0.65
 			}
+			if isToken {
+				// Temporary / bare Tokens (e.g. Battle Eagle Tokens, Swordsoul Token) are combo fodder,
+				// not permanent end-board bosses; heavily discount their raw body value.
+				scale *= 0.20
+			}
 			feats[FeatMonsterBase] += scale
 			feats[FeatMonsterStat] += scale * stat
 			feats[FeatMonsterOverlay] += scale * float64(m.OverlayCount)
-			if cd != nil && !faceDown {
+			if cd != nil && !faceDown && !isToken {
 				isPureHT := (cd.RoleMask.Has(carddb.RoleHandTrap) || cd.Scores[carddb.IdxHandTrap] >= 0.5) &&
-					!cd.RoleMask.Has(carddb.RoleStarter) && cd.Scores[carddb.IdxStarter] < 0.5
+					!cd.RoleMask.Has(carddb.RoleStarter|carddb.RoleExtender|carddb.RoleBossPayoff) &&
+					cd.Scores[carddb.IdxStarter] < 0.5 && cd.Scores[carddb.IdxExtender] < 0.5 &&
+					cd.Scores[carddb.IdxBossPayoff] < 0.5 && cd.ATK <= 1200
 				if !isPureHT {
 					negMultiplier := 1.0
+					bossMultiplier := 1.0
 					if (cd.Type&protocol.TypeXyz) != 0 && m.OverlayCount == 0 {
 						negMultiplier = 0.35
 					}
+					// Counter-gated negates (e.g. Jizukiru removing 3 Kaiju Counters) are offline when
+					// no counter-generating card is face-up on field.
+					if isCounterGatedNegate(cd) && !hasFaceUpCounterGenerator(ps, lookup) {
+						negMultiplier = 0.0
+						bossMultiplier = 0.25
+					}
+					effNeg := cd.Scores[carddb.IdxNegate]
+					if effNeg < 0.5 && cd.Scores[carddb.IdxOmniNegate] < 0.5 && cd.Scores[carddb.IdxQuickDisruption] < 0.5 &&
+						!isCounterGatedNegate(cd) && strings.Contains(strings.ToLower(cd.Desc), "the activated effect becomes") {
+						effNeg = 0.85
+					}
 					feats[FeatMonsterOmniNegate] += scale * cd.Scores[carddb.IdxOmniNegate] * negMultiplier
-					feats[FeatMonsterNegate] += scale * cd.Scores[carddb.IdxNegate] * negMultiplier
+					feats[FeatMonsterNegate] += scale * effNeg * negMultiplier
 					feats[FeatMonsterQuickDisrupt] += scale * cd.Scores[carddb.IdxQuickDisruption] * negMultiplier
 					feats[FeatMonsterFloodgate] += scale * cd.Scores[carddb.IdxFloodgate]
-					feats[FeatMonsterBossPayoff] += scale * cd.Scores[carddb.IdxBossPayoff]
+					feats[FeatMonsterBossPayoff] += scale * cd.Scores[carddb.IdxBossPayoff] * bossMultiplier
+					// Credit recurring Standby-Phase Deck summoners (e.g. Kashtira Shangri-Ira) and
+					// End-Phase searchers (e.g. Sky Striker Ace - Shizuku) whose triggers fire outside the Main Phase window.
+					lowDesc := strings.ToLower(cd.Desc)
+					if strings.Contains(lowDesc, "during each standby phase: you can special summon") {
+						fixedBias += scale * 2.2
+					} else if st.Turn <= 1 && strings.Contains(lowDesc, "during the end phase") && strings.Contains(lowDesc, "add 1") {
+						fixedBias += scale * 2.0
+					}
 				} else if cd.ATK <= 1000 {
 					// Pure hand traps (Ash/Veiler/Purulia/Fuwalos) stranded on field are a net loss.
 					fixedBias -= scale * 2.2
 				}
 			}
+		}
+		// Tiny Extra Deck resource conservation tie-breaker (+0.25/card) so MCTS never burns extra
+		// Link-1 / Extra Deck slots (e.g. Kagari -> Hayate -> Shizuku on Turn 1) for zero board gain.
+		if len(ps.Extra) > 0 {
+			ex := len(ps.Extra)
+			if ex > 15 {
+				ex = 15
+			}
+			fixedBias += sign * float64(ex) * 0.25
 		}
 
 		// 3. Spell/Trap Zone presence (with diminishing returns for duplicate/clogged backrow)
@@ -702,6 +743,43 @@ func endBoardProtectionAndWipeBias(st *state.BoardState, player uint8, lookup *C
 	}
 
 	return bias
+}
+
+func isCounterGatedNegate(cd *carddb.CardRecord) bool {
+	if cd == nil || cd.Desc == "" {
+		return false
+	}
+	low := strings.ToLower(cd.Desc)
+	return strings.Contains(low, "remove ") && strings.Contains(low, " counter") &&
+		(strings.Contains(low, "negate") || strings.Contains(low, "destroy"))
+}
+
+func hasFaceUpCounterGenerator(ps *state.PlayerState, lookup *CardLookup) bool {
+	if ps == nil || lookup == nil {
+		return false
+	}
+	check := func(c *state.CardInstance) bool {
+		if c == nil || c.Code == 0 || !isFaceUpFieldCard(c) {
+			return false
+		}
+		cd := lookup.Get(c.Code)
+		if cd == nil || cd.Desc == "" {
+			return false
+		}
+		low := strings.ToLower(cd.Desc)
+		return strings.Contains(low, "place ") && strings.Contains(low, " counter")
+	}
+	for _, m := range ps.MZone {
+		if check(m) {
+			return true
+		}
+	}
+	for _, s := range ps.SZone {
+		if check(s) {
+			return true
+		}
+	}
+	return false
 }
 
 // taperedFeatureMultiplier returns a smooth phase-conditioned multiplier for feature idx

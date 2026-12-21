@@ -136,6 +136,9 @@ func (e *Engine) runMainPhaseRHEA(
 	statTree := newRHEAStatTree()
 	evalCache := make(map[string]rheaIndividual, popSize*(gens+1))
 
+	baselineScore := math.Inf(-1)
+	hasBaseline := false
+
 	// rolloutGenome executes a guided gene sequence (preferredIdleKeys) up to maxDepth Main Phase
 	// actions, applying macro-action compression whenever a single forced/dominant follow-up exists,
 	// and extending with UCB/prior-guided moves if the genome ends early.
@@ -171,6 +174,11 @@ func (e *Engine) runMainPhaseRHEA(
 		res = nextRes
 		if err := simState.SyncFromDuel(duel); err != nil {
 			return rheaIndividual{}, false
+		}
+		copyActivatedThisTurn(st, simState)
+		if !hasBaseline {
+			baselineScore = ScoreBoard(simState, rootPerspective, e.lookup)
+			hasBaseline = true
 		}
 
 		var (
@@ -281,6 +289,7 @@ func (e *Engine) runMainPhaseRHEA(
 			} else {
 				resps, lerr := protocol.LegalResponses(curIdle, decl)
 				if lerr == nil && len(resps) > 0 {
+					resps = filterShadowSummonLockResponses(curIdle, resps, simState, e.lookup)
 					filtered := make([][]byte, 0, len(resps))
 					for _, r := range resps {
 						if !isIdlePhaseTransition(r) {
@@ -493,6 +502,11 @@ func (e *Engine) runMainPhaseRHEA(
 	}
 	out := make([]beamLine, 0, len(bestByRoot))
 	for _, ln := range bestByRoot {
+		if hasBaseline && ln.score <= baselineScore+1.5 {
+			continue
+		}
+		// Calibrate Main-Phase-1 RHEA fitness to the Turn-End rollout scale (~1 opponent draw card).
+		ln.score -= 3.0
 		out = append(out, ln)
 	}
 	sort.SliceStable(out, func(i, j int) bool {

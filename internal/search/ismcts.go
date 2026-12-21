@@ -498,8 +498,16 @@ func effectiveThinkBudgetWithLookup(base time.Duration, st *state.BoardState, pr
 			return 0
 		}
 	}
-	if _, isBattle := prompt.(*protocol.SelectBattleCmdPrompt); isBattle && len(rootEdges) <= 2 && hasDominantPrior(rootEdges, 4.0) {
-		return 0
+	if bp, isBattle := prompt.(*protocol.SelectBattleCmdPrompt); isBattle {
+		if len(rootEdges) <= 2 && hasDominantPrior(rootEdges, 4.0) {
+			return 0
+		}
+		// When Battle Phase has no Quick-Effect Activatables and either only 1 attacker or
+		// monsters with modified live ATK/DEF (e.g. Chimeratech, Accesscode, Chengying) that
+		// NewDuelFromState resets to base stats, trust exact SolveBattlePhase immediately.
+		if len(bp.Activatables) == 0 && (len(bp.Attackables) == 1 || hasModifiedBattleStats(st, bp, lookup)) && hasDominantPrior(rootEdges, 4.0) {
+			return 0
+		}
 	}
 
 	if idle, ok := prompt.(*protocol.SelectIdleCmdPrompt); ok && st != nil && st.Phase == protocol.PhaseMain1 && len(st.CurrentChain) == 0 &&
@@ -533,6 +541,27 @@ func effectiveThinkBudgetWithLookup(base time.Duration, st *state.BoardState, pr
 		return fast
 	}
 	return base
+}
+
+func hasModifiedBattleStats(st *state.BoardState, bp *protocol.SelectBattleCmdPrompt, lookup *CardLookup) bool {
+	if st == nil || bp == nil || lookup == nil {
+		return false
+	}
+	for p := 0; p < 2; p++ {
+		for _, m := range st.Players[p].MZone {
+			if m == nil || m.Code == 0 || (m.Position&protocol.PosFaceDown) != 0 {
+				continue
+			}
+			cd := lookup.Get(m.Code)
+			if cd == nil {
+				continue
+			}
+			if m.Attack > 0 && cd.ATK >= 0 && m.Attack != cd.ATK {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isClearLethalPrompt(prompt protocol.Prompt, st *state.BoardState, lookup *CardLookup) bool {
@@ -608,13 +637,13 @@ func (e *Engine) plannedAction(st *state.BoardState, prompt protocol.Prompt, edg
 		return zeroEdge, zeroStep, false
 	}
 	step := e.activePlan[0]
+	if st.StateHash() != step.expectedStateHash {
+		clearPlan()
+		return zeroEdge, zeroStep, false
+	}
 	for _, edge := range edges {
 		if edge.key != step.actionKey {
 			continue
-		}
-		if st.StateHash() != step.expectedStateHash && edge.rawPrior < 0 {
-			clearPlan()
-			return zeroEdge, zeroStep, false
 		}
 		e.activePlan = e.activePlan[1:]
 		if len(e.activePlan) == 0 {
@@ -968,9 +997,23 @@ func (e *Engine) ChooseAction(
 		}, nil
 	}
 
-	// Robust child selection: highest visits, tie-breaking by mean + 0.05*prior.
+	// Confidence-bounded root selection (LCB) over well-visited children so MCTS picks
+	// genuinely higher-EV moves discovered during search without letting low-visit noise hijack the choice.
+	maxVisits := 0
+	for _, re := range rootEdges {
+		if ch := root.children[re.key]; ch != nil && ch.visits > maxVisits {
+			maxVisits = ch.visits
+		}
+	}
+	minEligibleVisits := 6
+	if scaled := maxVisits / 3; scaled > minEligibleVisits {
+		minEligibleVisits = scaled
+	}
+	useLCB := maxVisits >= 12
+
 	bestVisits := -1
 	bestTieScore := math.Inf(-1)
+	bestLCB := math.Inf(-1)
 	bestResp := rootEdges[0].rootResp
 	bestKey := rootEdges[0].key
 	for _, re := range rootEdges {
@@ -980,11 +1023,39 @@ func (e *Engine) ChooseAction(
 		}
 		mean := ch.sumVal / float64(ch.visits)
 		tieScore := mean + 0.05*ch.rawPrior
-		if ch.visits > bestVisits || (ch.visits == bestVisits && tieScore > bestTieScore) {
-			bestVisits = ch.visits
-			bestTieScore = tieScore
-			bestResp = re.rootResp
-			bestKey = re.key
+		if useLCB && ch.visits >= minEligibleVisits {
+			lcb := mean - 4.0/math.Sqrt(float64(ch.visits)) + 0.03*ch.rawPrior
+			if lcb > bestLCB || (lcb == bestLCB && ch.visits > bestVisits) {
+				bestLCB = lcb
+				bestVisits = ch.visits
+				bestTieScore = tieScore
+				bestResp = re.rootResp
+				bestKey = re.key
+			}
+		} else if !useLCB {
+			if ch.visits > bestVisits || (ch.visits == bestVisits && tieScore > bestTieScore) {
+				bestVisits = ch.visits
+				bestTieScore = tieScore
+				bestResp = re.rootResp
+				bestKey = re.key
+			}
+		}
+	}
+	// Safety fallback if no child passed minEligibleVisits.
+	if useLCB && bestVisits < 0 {
+		for _, re := range rootEdges {
+			ch := root.children[re.key]
+			if ch == nil || ch.visits == 0 {
+				continue
+			}
+			mean := ch.sumVal / float64(ch.visits)
+			tieScore := mean + 0.05*ch.rawPrior
+			if ch.visits > bestVisits || (ch.visits == bestVisits && tieScore > bestTieScore) {
+				bestVisits = ch.visits
+				bestTieScore = tieScore
+				bestResp = re.rootResp
+				bestKey = re.key
+			}
 		}
 	}
 
@@ -1417,6 +1488,7 @@ func (e *Engine) runTreeEpisodeWithTables(
 			if err := simState.SyncFromDuel(duel); err != nil {
 				return false
 			}
+			copyActivatedThisTurn(st, simState)
 
 			// Map root live edges onto this shadow determinization's valid responses.
 			depth0Edges = make([]legalEdge, 0, len(rootEdges))
@@ -1454,6 +1526,7 @@ func (e *Engine) runTreeEpisodeWithTables(
 			if err := simState.SyncFromDuel(duel); err != nil {
 				return false
 			}
+			copyActivatedThisTurn(st, simState)
 
 			depth0Edges = make([]legalEdge, 0, len(rootEdges))
 			for _, re := range rootEdges {
@@ -1599,6 +1672,9 @@ func (e *Engine) runTreeEpisodeWithTables(
 				return true
 			}
 			resps = filterBlockedBattleResponses(pr, resps, simState, blockedAttackers)
+			if replayCfg == nil {
+				resps = filterShadowSummonLockResponses(pr, resps, simState, e.lookup)
+			}
 			edges = e.buildPromptEdgesFromResps(pr, resps, simState, e.cfg.MaxBranching)
 			if len(edges) == 0 {
 				recordFailure = true
@@ -1689,7 +1765,7 @@ func (e *Engine) runTreeEpisodeWithTables(
 	if remRollout < 2 {
 		remRollout = 2
 	}
-	val, ok, coreErr, rolloutMoves := e.runRolloutWithDepthAndNST(ctx, duel, simState, res, rootPerspective, remRollout, rng, blockedAttackers, prev2, prev1)
+	val, ok, coreErr, rolloutMoves := e.runRolloutWithDepthAndNST(ctx, duel, simState, res, rootPerspective, remRollout, rng, blockedAttackers, prev2, prev1, replayCfg == nil)
 	if len(rolloutMoves) > 0 {
 		selfActionSeq = append(selfActionSeq, rolloutMoves...)
 	}
@@ -1737,6 +1813,28 @@ func (e *Engine) buildPromptEdgesFromResps(
 			break
 		}
 	}
+	// Always retain critical phase-transition / pass actions (e.g. idle:7 End Phase, idle:6 Battle Phase,
+	// battle:2 MP2, battle:3 EP, chain:pass) so MCTS is never forced to over-extend when 12+ Extra Deck
+	// summons fill the top-K prior slots.
+	if limit > 0 && len(dedup) >= limit {
+		for _, c := range scored {
+			if seen[c.key] || !isStructuralExitKey(c.key) {
+				continue
+			}
+			seen[c.key] = true
+			replaced := false
+			for j := len(dedup) - 1; j >= 0; j-- {
+				if !isStructuralExitKey(dedup[j].key) {
+					dedup[j] = c
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				dedup = append(dedup, c)
+			}
+		}
+	}
 
 	sa := make([]scoredAction, len(dedup))
 	for i, c := range dedup {
@@ -1763,7 +1861,7 @@ func normalizeQ(q float64) float64 {
 	if q <= -5000.0 {
 		return -1.0
 	}
-	return 0.85 * math.Tanh(q/30.0)
+	return 0.85 * math.Tanh(q/18.0)
 }
 
 func selectOrExpandChild(
@@ -1991,8 +2089,53 @@ func (e *Engine) runRolloutWithDepth(
 	rng *rand.Rand,
 	blockedAttackers map[blockedAttackKey]bool,
 ) (float64, bool, bool) {
-	val, ok, coreErr, _ := e.runRolloutWithDepthAndNST(ctx, duel, simState, res, perspective, maxDepth, rng, blockedAttackers, "", "")
+	val, ok, coreErr, _ := e.runRolloutWithDepthAndNST(ctx, duel, simState, res, perspective, maxDepth, rng, blockedAttackers, "", "", false)
 	return val, ok, coreErr
+}
+
+func isStructuralExitKey(key string) bool {
+	switch key {
+	case "idle:7", "idle:6", "battle:2", "battle:3", "chain:pass":
+		return true
+	default:
+		return false
+	}
+}
+
+func copyActivatedThisTurn(src, dst *state.BoardState) {
+	if src == nil || dst == nil {
+		return
+	}
+	if len(src.ActivatedThisTurn) > 0 {
+		if dst.ActivatedThisTurn == nil {
+			dst.ActivatedThisTurn = make(map[uint32]int, len(src.ActivatedThisTurn))
+		}
+		for code, cnt := range src.ActivatedThisTurn {
+			if cnt > 0 {
+				dst.ActivatedThisTurn[code] += cnt
+			}
+		}
+	}
+	if len(src.ActivatedEffectsThisTurn) > 0 {
+		if dst.ActivatedEffectsThisTurn == nil {
+			dst.ActivatedEffectsThisTurn = make(map[uint64]int, len(src.ActivatedEffectsThisTurn))
+		}
+		for k, cnt := range src.ActivatedEffectsThisTurn {
+			if cnt > 0 {
+				dst.ActivatedEffectsThisTurn[k] += cnt
+			}
+		}
+	}
+	if len(src.SpecialSummonedThisTurn) > 0 {
+		if dst.SpecialSummonedThisTurn == nil {
+			dst.SpecialSummonedThisTurn = make(map[uint32]int, len(src.SpecialSummonedThisTurn))
+		}
+		for code, cnt := range src.SpecialSummonedThisTurn {
+			if cnt > 0 {
+				dst.SpecialSummonedThisTurn[code] += cnt
+			}
+		}
+	}
 }
 
 func (e *Engine) runRolloutWithDepthAndNST(
@@ -2006,6 +2149,7 @@ func (e *Engine) runRolloutWithDepthAndNST(
 	blockedAttackers map[blockedAttackKey]bool,
 	prev2 string,
 	prev1 string,
+	isShadow bool,
 ) (float64, bool, bool, []string) {
 	var selfMoves []string
 
@@ -2015,6 +2159,9 @@ func (e *Engine) runRolloutWithDepthAndNST(
 			return nil, false
 		}
 		resps = filterBlockedBattleResponses(pr, resps, simState, blockedAttackers)
+		if isShadow {
+			resps = filterShadowSummonLockResponses(pr, resps, simState, e.lookup)
+		}
 
 		var nstBonusFn func(actionKey string) float64
 		isSelf := (pr.Player() & 0x1) == perspective
@@ -2033,7 +2180,19 @@ func (e *Engine) runRolloutWithDepthAndNST(
 		return choice, true
 	}
 
-	for depth := 0; depth < maxDepth; depth++ {
+	// Zero-horizon-bias Turn-End rollout: run our current turn to completion (up to selfTurnCap plies,
+	// including Battle Phase and End Phase triggers like Shizuku/Branded/White Stone), and stop cleanly
+	// as soon as the turn passes to the opponent (before the opponent takes free uncontested turn plies).
+	// This evaluates fast clean boards (e.g. Baronne + EP, Shizuku + EP) on the exact same footing as
+	// longer combo lines, while opponent hand traps & quick disruptions still fire inside our turn.
+	startTurn := simState.Turn
+	startTurnPlayer := simState.TurnPlayer & 0x1
+	selfTurnCap := maxDepth
+	if selfTurnCap < 18 {
+		selfTurnCap = 18
+	}
+
+	for depth := 0; depth < selfTurnCap; depth++ {
 		if res.Status == ocgcore.StatusEnd {
 			simState.Winner = int8(res.Winner)
 			simState.WinReason = res.WinReason
@@ -2044,6 +2203,11 @@ func (e *Engine) runRolloutWithDepthAndNST(
 		}
 		if res.Status != ocgcore.StatusAwaiting {
 			return 0, false, true, selfMoves
+		}
+
+		// Stop as soon as our turn finishes (End Phase resolved and turn passed to opponent).
+		if len(simState.CurrentChain) == 0 && (simState.Turn > startTurn || (simState.TurnPlayer&0x1) != startTurnPlayer) {
+			break
 		}
 
 		pr, ok := extractLastPrompt(res.Messages)
@@ -2201,6 +2365,13 @@ func CanonicalActionKey(p protocol.Prompt, resp []byte) string {
 	return canonicalActionKey(p, resp)
 }
 
+func canonicalLocSeq(loc uint8, seq uint32) uint32 {
+	if (uint32(loc) & protocol.LocationOnField) != 0 {
+		return seq
+	}
+	return 0
+}
+
 // canonicalActionKey maps a prompt + response to a semantic key that stays stable across
 // shadow determinizations even when prompt list indices shift.
 func canonicalActionKey(p protocol.Prompt, resp []byte) string {
@@ -2216,32 +2387,32 @@ func canonicalActionKey(p protocol.Prompt, resp []byte) string {
 		case 0:
 			if idx < len(pr.Summonable) {
 				c := pr.Summonable[idx]
-				return fmt.Sprintf("idle:0:%d:%d:%d:0", c.Code, c.Location, c.Sequence)
+				return fmt.Sprintf("idle:0:%d:%d:%d:0", c.Code, c.Location, canonicalLocSeq(c.Location, c.Sequence))
 			}
 		case 1:
 			if idx < len(pr.SpSummonable) {
 				c := pr.SpSummonable[idx]
-				return fmt.Sprintf("idle:1:%d:%d:%d:0", c.Code, c.Location, c.Sequence)
+				return fmt.Sprintf("idle:1:%d:%d:%d:0", c.Code, c.Location, canonicalLocSeq(c.Location, c.Sequence))
 			}
 		case 2:
 			if idx < len(pr.Reposable) {
 				c := pr.Reposable[idx]
-				return fmt.Sprintf("idle:2:%d:%d:%d:0", c.Code, c.Location, c.Sequence)
+				return fmt.Sprintf("idle:2:%d:%d:%d:0", c.Code, c.Location, canonicalLocSeq(c.Location, c.Sequence))
 			}
 		case 3:
 			if idx < len(pr.MSetable) {
 				c := pr.MSetable[idx]
-				return fmt.Sprintf("idle:3:%d:%d:%d:0", c.Code, c.Location, c.Sequence)
+				return fmt.Sprintf("idle:3:%d:%d:%d:0", c.Code, c.Location, canonicalLocSeq(c.Location, c.Sequence))
 			}
 		case 4:
 			if idx < len(pr.SSetable) {
 				c := pr.SSetable[idx]
-				return fmt.Sprintf("idle:4:%d:%d:%d:0", c.Code, c.Location, c.Sequence)
+				return fmt.Sprintf("idle:4:%d:%d:%d:0", c.Code, c.Location, canonicalLocSeq(c.Location, c.Sequence))
 			}
 		case 5:
 			if idx < len(pr.Activatables) {
 				c := pr.Activatables[idx]
-				return fmt.Sprintf("idle:5:%d:%d:%d:%d", c.Code, c.Location, c.Sequence, c.Desc)
+				return fmt.Sprintf("idle:5:%d:%d:%d:%d", c.Code, c.Location, canonicalLocSeq(c.Location, c.Sequence), c.Desc)
 			}
 		case 6, 7, 8:
 			return fmt.Sprintf("idle:%d", cmdType)
@@ -2258,7 +2429,7 @@ func canonicalActionKey(p protocol.Prompt, resp []byte) string {
 		case 0:
 			if idx < len(pr.Activatables) {
 				c := pr.Activatables[idx]
-				return fmt.Sprintf("battle:0:%d:%d:%d:%d", c.Code, c.Location, c.Sequence, c.Desc)
+				return fmt.Sprintf("battle:0:%d:%d:%d:%d", c.Code, c.Location, canonicalLocSeq(c.Location, c.Sequence), c.Desc)
 			}
 		case 1:
 			if idx < len(pr.Attackables) {
@@ -2279,7 +2450,7 @@ func canonicalActionKey(p protocol.Prompt, resp []byte) string {
 		}
 		if int(choice) < len(pr.Chains) {
 			c := pr.Chains[choice]
-			return fmt.Sprintf("chain:%d:%d:%d:%d", c.Code, c.Loc.Location, c.Loc.Sequence, c.Desc)
+			return fmt.Sprintf("chain:%d:%d:%d:%d", c.Code, c.Loc.Location, canonicalLocSeq(c.Loc.Location, c.Loc.Sequence), c.Desc)
 		}
 
 	case *protocol.SelectCardPrompt:
@@ -3546,7 +3717,7 @@ func softmaxPriors(cands []scoredAction) []float64 {
 	}
 	sum := 0.0
 	for i, c := range cands {
-		v := math.Exp((c.prior - maxP) / 3.0)
+		v := math.Exp((c.prior - maxP) / 4.0)
 		priors[i] = v
 		sum += v
 	}
@@ -3557,8 +3728,9 @@ func softmaxPriors(cands []scoredAction) []float64 {
 		}
 		return priors
 	}
+	u := 1.0 / float64(len(cands))
 	for i := range priors {
-		priors[i] /= sum
+		priors[i] = 0.85*(priors[i]/sum) + 0.15*u
 	}
 	return priors
 }

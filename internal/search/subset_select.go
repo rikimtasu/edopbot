@@ -1,7 +1,9 @@
 package search
 
 import (
+	"encoding/binary"
 	"sort"
+	"strings"
 
 	"edopbot/internal/protocol"
 	"edopbot/internal/state"
@@ -22,6 +24,123 @@ func LegalResponsesForSearch(p protocol.Prompt, st *state.BoardState, lookup *Ca
 		decl = lookup.Declarable
 	}
 	switch pr := p.(type) {
+	case *protocol.SelectIdleCmdPrompt:
+		out, err := protocol.LegalResponses(p, decl)
+		if err != nil || len(out) <= 1 {
+			return out, err
+		}
+		me := pr.Player() & 0x1
+		opp := 1 - me
+		myMonsters := 0
+		oppMonsters := 0
+		maxMyATK := int32(0)
+		minOppATK := int32(1 << 20)
+		if st != nil {
+			for _, m := range st.Players[me].MZone {
+				if m != nil {
+					myMonsters++
+					if atk := effectiveATK(m, lookup); atk > maxMyATK {
+						maxMyATK = atk
+					}
+				}
+			}
+			for _, m := range st.Players[opp].MZone {
+				if m != nil {
+					oppMonsters++
+					atk := effectiveATK(m, lookup)
+					if (m.Position&protocol.PosFaceUpAttack) != 0 && atk < minOppATK {
+						minOppATK = atk
+					} else if (m.Position & protocol.PosDefense) != 0 {
+						if def := effectiveDEF(m, lookup); def < minOppATK {
+							minOppATK = def
+						}
+					}
+				}
+			}
+			if oppMonsters == 0 {
+				minOppATK = 0
+			}
+		}
+		hasBoard := st != nil && myMonsters > 0
+		filtered := make([][]byte, 0, len(out))
+		for _, r := range out {
+			if len(r) >= 4 {
+				v := binary.LittleEndian.Uint32(r[:4])
+				cmdType := v & 0xffff
+				idx := int(v >> 16)
+				if cmdType == 8 {
+					continue // Never search or sample no-op Shuffle Hand (idle:8)
+				}
+				if cmdType == 4 && st != nil && lookup != nil && len(st.Players[me].Hand) <= 6 && idx >= 0 && idx < len(pr.SSetable) {
+					// Never waste S/T zones or MCTS visits setting non-Quick-Play Spells face-down
+					// (e.g. Normal, Continuous, Field, Equip, Ritual Spells like Kashtiratheosis or Kashtira Birth).
+					if cd := lookup.Get(pr.SSetable[idx].Code); cd != nil && (cd.Type&protocol.TypeSpell) != 0 &&
+						(cd.Type&protocol.TypeQuickPlay) == 0 {
+						continue
+					}
+				}
+				// Filter out strictly self-sabotaging Link-1 summons on Turn 1 / Main Phase 2
+				// (e.g. Kagari with 0 Spells in GY, or Battle-Phase-only Hayate when no BP exists)
+				// when our sole monster is already on board and another legal play (e.g. Shizuku or End Phase) exists.
+				if cmdType == 1 && st != nil && lookup != nil && myMonsters == 1 &&
+					(st.Turn == 1 || !pr.CanBP || st.Phase == protocol.PhaseMain2) &&
+					idx >= 0 && idx < len(pr.SpSummonable) {
+					if cd := lookup.Get(pr.SpSummonable[idx].Code); cd != nil && (cd.Type&protocol.TypeLink) != 0 && (cd.Level&0xff) == 1 {
+						lowDesc := strings.ToLower(cd.Desc)
+						needsGYSpell := (strings.Contains(lowDesc, "spell in your gy") || strings.Contains(lowDesc, "spell card in your gy")) &&
+							!hasSpellInGY(st.Players[me], lookup)
+						battleOnlyNoBP := (strings.Contains(lowDesc, "can attack directly") || strings.Contains(lowDesc, "if this card battled")) &&
+							!strings.Contains(lowDesc, "during the end phase")
+						if needsGYSpell || battleOnlyNoBP {
+							continue
+						}
+					}
+				}
+				if hasBoard && lookup != nil && (cmdType == 0 || cmdType == 3) {
+					var code uint32
+					if cmdType == 0 && idx >= 0 && idx < len(pr.Summonable) {
+						code = pr.Summonable[idx].Code
+					} else if cmdType == 3 && idx >= 0 && idx < len(pr.MSetable) {
+						code = pr.MSetable[idx].Code
+					}
+					if cd := lookup.Get(code); cd != nil && (cd.Level&0xff) >= 5 {
+						lowDesc := strings.ToLower(cd.Desc)
+						isTributePayoff := strings.Contains(lowDesc, "tribute summon") &&
+							(strings.Contains(lowDesc, "if this card is tribute summoned") ||
+								strings.Contains(lowDesc, "when this card is tribute summoned") ||
+								strings.Contains(lowDesc, "while this tribute summoned"))
+						unlocksLethal := cmdType == 0 && pr.CanBP && st.Turn >= 2 && st.Phase == protocol.PhaseMain1 &&
+							wouldUnlockLethalBySummon(st, me, cd.ATK, lookup)
+						clearsOpp := cmdType == 0 && oppMonsters > 0 && cd.ATK >= maxMyATK+1000 && cd.ATK >= minOppATK
+						if !isTributePayoff && !unlocksLethal && !clearsOpp {
+							continue // Never waste MCTS or Tribute away an established board for a non-payoff Level 5+ monster
+						}
+					}
+				}
+			}
+			filtered = append(filtered, r)
+		}
+		if len(filtered) > 0 {
+			return filtered, nil
+		}
+		return out, nil
+	case *protocol.SelectBattleCmdPrompt:
+		if pr.CanM2 && pr.CanEP {
+			out, err := protocol.LegalResponses(p, decl)
+			if err == nil && len(out) > 1 {
+				filtered := make([][]byte, 0, len(out)-1)
+				for _, r := range out {
+					if len(r) >= 4 && (uint32(r[0])|(uint32(r[1])<<8)) == 3 {
+						continue // Never skip Main Phase 2 (battle:3) when Main Phase 2 (battle:2) is legal
+					}
+					filtered = append(filtered, r)
+				}
+				if len(filtered) > 0 {
+					return filtered, nil
+				}
+			}
+			return out, err
+		}
 	case *protocol.SelectCardPrompt:
 		n := len(pr.Cards)
 		maxSel := int(pr.Max)

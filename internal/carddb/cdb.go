@@ -187,3 +187,46 @@ ORDER BY d.id;`
 	}
 	return records, nil
 }
+
+// LoadCardStrings loads texts.str1..str16 from cards.cdb keyed by card ID.
+func LoadCardStrings(cdbPath string) (map[uint32][16]string, error) {
+	db, err := sql.Open("sqlite", cdbPath+"?_pragma=busy_timeout(5000)&_pragma=query_only(ON)")
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+
+	const query = `
+SELECT id,
+       COALESCE(str1, ''), COALESCE(str2, ''), COALESCE(str3, ''), COALESCE(str4, ''),
+       COALESCE(str5, ''), COALESCE(str6, ''), COALESCE(str7, ''), COALESCE(str8, ''),
+       COALESCE(str9, ''), COALESCE(str10, ''), COALESCE(str11, ''), COALESCE(str12, ''),
+       COALESCE(str13, ''), COALESCE(str14, ''), COALESCE(str15, ''), COALESCE(str16, '')
+FROM texts;`
+
+	rows, err := db.Query(query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[uint32][16]string, 15000)
+	for rows.Next() {
+		var id uint32
+		var s [16]string
+		if err := rows.Scan(
+			&id,
+			&s[0], &s[1], &s[2], &s[3],
+			&s[4], &s[5], &s[6], &s[7],
+			&s[8], &s[9], &s[10], &s[11],
+			&s[12], &s[13], &s[14], &s[15],
+		); err != nil {
+			return nil, err
+		}
+		out[id] = s
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

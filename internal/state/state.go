@@ -68,7 +68,9 @@ type BoardState struct {
 	SelfActionsThisTurn       int
 	SelfSummonsThisTurn       int
 	ActivatedThisTurn         map[uint32]int
-	OppKnownHand              [2][]uint32 // revealed/known hand codes per player (multiset)
+	ActivatedEffectsThisTurn  map[uint64]int // (code<<32)|(desc&0xffffffff) activated by SelfPlayer this turn
+	SpecialSummonedThisTurn   map[uint32]int // monster codes Special Summoned by SelfPlayer this turn
+	OppKnownHand              [2][]uint32    // revealed/known hand codes per player (multiset)
 	LastHintType              uint8
 	LastHintCardCode          uint32
 	LastSelectHint            [2]uint64
@@ -79,10 +81,12 @@ type BoardState struct {
 
 func NewBoardState() *BoardState {
 	bs := &BoardState{
-		AttackedThisTurn:  make(map[uint32]bool),
-		ActiveAttackerSeq: -1,
-		ActivatedThisTurn: make(map[uint32]int),
-		Winner:            -1,
+		AttackedThisTurn:         make(map[uint32]bool),
+		ActiveAttackerSeq:        -1,
+		ActivatedThisTurn:        make(map[uint32]int),
+		ActivatedEffectsThisTurn: make(map[uint64]int),
+		SpecialSummonedThisTurn:  make(map[uint32]int),
+		Winner:                   -1,
 	}
 	bs.Players[0].LP = 8000
 	bs.Players[1].LP = 8000
@@ -105,6 +109,8 @@ func (bs *BoardState) Reset() {
 	bs.SelfActionsThisTurn = 0
 	bs.SelfSummonsThisTurn = 0
 	clear(bs.ActivatedThisTurn)
+	clear(bs.ActivatedEffectsThisTurn)
+	clear(bs.SpecialSummonedThisTurn)
 	bs.OppKnownHand = [2][]uint32{}
 	bs.LastHintType = 0
 	bs.LastHintCardCode = 0
@@ -153,6 +159,8 @@ func (bs *BoardState) Clone() *BoardState {
 		SelfActionsThisTurn:       bs.SelfActionsThisTurn,
 		SelfSummonsThisTurn:       bs.SelfSummonsThisTurn,
 		ActivatedThisTurn:         make(map[uint32]int, len(bs.ActivatedThisTurn)),
+		ActivatedEffectsThisTurn:  make(map[uint64]int, len(bs.ActivatedEffectsThisTurn)),
+		SpecialSummonedThisTurn:   make(map[uint32]int, len(bs.SpecialSummonedThisTurn)),
 		LastHintType:              bs.LastHintType,
 		LastHintCardCode:          bs.LastHintCardCode,
 		LastSelectHint:            bs.LastSelectHint,
@@ -168,6 +176,12 @@ func (bs *BoardState) Clone() *BoardState {
 	}
 	for k, v := range bs.ActivatedThisTurn {
 		cp.ActivatedThisTurn[k] = v
+	}
+	for k, v := range bs.ActivatedEffectsThisTurn {
+		cp.ActivatedEffectsThisTurn[k] = v
+	}
+	for k, v := range bs.SpecialSummonedThisTurn {
+		cp.SpecialSummonedThisTurn[k] = v
 	}
 	for p := 0; p < 2; p++ {
 		if len(bs.OppKnownHand[p]) > 0 {
@@ -676,6 +690,8 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			bs.SelfActionsThisTurn = 0
 			bs.SelfSummonsThisTurn = 0
 			clear(bs.ActivatedThisTurn)
+			clear(bs.ActivatedEffectsThisTurn)
+			clear(bs.SpecialSummonedThisTurn)
 			bs.LastHintType = 0
 			bs.LastHintCardCode = 0
 			bs.LastSelectHint = [2]uint64{}
@@ -907,12 +923,19 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 
 	case protocol.MsgSpSummoning:
 		if len(b) >= 5 {
-			if code := binary.LittleEndian.Uint32(b[0:4]); code != 0 {
+			code := binary.LittleEndian.Uint32(b[0:4])
+			if code != 0 {
 				bs.LastHintCardCode = code
 			}
 			controller := b[4] & 0x1
 			if controller == bs.TurnPlayer {
 				bs.SelfSummonsThisTurn++
+			}
+			if controller == bs.SelfPlayer && code != 0 {
+				if bs.SpecialSummonedThisTurn == nil {
+					bs.SpecialSummonedThisTurn = make(map[uint32]int)
+				}
+				bs.SpecialSummonedThisTurn[code]++
 			}
 			if controller != bs.SelfPlayer {
 				bs.OppExtraSummons++
@@ -943,6 +966,10 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 					bs.ActivatedThisTurn = make(map[uint32]int)
 				}
 				bs.ActivatedThisTurn[code]++
+				if bs.ActivatedEffectsThisTurn == nil {
+					bs.ActivatedEffectsThisTurn = make(map[uint64]int)
+				}
+				bs.ActivatedEffectsThisTurn[(uint64(code)<<32)|(desc&0xffffffff)]++
 			} else {
 				bs.OpponentInterruptionCount++
 			}

@@ -839,7 +839,8 @@ func (d *ygoDuel) respondRaw(resp []byte) error {
 	defer ygoDLLMu.Unlock()
 	ygoActiveEnv = d.env
 
-	var buf [64]byte
+	// Fluorohydride duel::set_responseb copies SIZE_RETURN_VALUE (256) bytes.
+	var buf [256]byte
 	copy(buf[:], resp)
 	d.env.dll.pSetResponseB.Call(d.handle, uintptr(unsafe.Pointer(&buf[0])))
 	return nil

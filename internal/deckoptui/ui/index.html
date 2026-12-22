@@ -16,7 +16,42 @@
   @font-face { font-family: "Inter"; font-style: normal; font-weight: 700; font-display: swap; src: url("/fonts/Inter-Bold.woff2") format("woff2"); }
   @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/JetBrainsMono-Regular.woff2") format("woff2"); }
   @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 600; font-display: swap; src: url("/fonts/JetBrainsMono-SemiBold.woff2") format("woff2"); }
+  /* Catppuccin Mocha Design System (EDOProMod Standard — Default) */
   :root {
+    color-scheme: dark;
+    --bg: #181825;
+    --panel: #1E1E2E;
+    --panel2: #262637;
+    --panel-hover: #313244;
+    --border: #45475A;
+    --border-strong: #585B70;
+    --text: #CDD6F4;
+    --text-body: #BAC2DE;
+    --muted: #9399B2;
+    --subtle: #6C7086;
+    --accent: #CBA6F7;
+    --accent-hover: #B4BEFE;
+    --accent2: #FAB387;
+    --ok: #A6E3A1;
+    --warn: #F9E2AF;
+    --bad: #F38BA8;
+    --button-ink: #11111B;
+    --zebra: rgba(49, 50, 68, 0.42);
+    --frame-effect: #FAB387;
+    --frame-normal: #F9E2AF;
+    --frame-ritual: #74C7EC;
+    --frame-fusion: #CBA6F7;
+    --frame-synchro: #CDD6F4;
+    --frame-xyz: #B4BEFE;
+    --frame-link: #89B4FA;
+    --frame-spell: #94E2D5;
+    --frame-trap: #F5C2E7;
+    --font-sans: "Katagami Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+    --font-jakarta: "Plus Jakarta Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+    --font-inter: "Inter", "Noto Sans JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+    --font-mono: "Katagami Mono", "JetBrains Mono", ui-monospace, Consolas, monospace;
+  }
+  :root[data-theme="nordic"] {
     color-scheme: dark;
     --bg: #191D24;
     --panel: #242933;
@@ -45,10 +80,6 @@
     --frame-link: #5E81AC;
     --frame-spell: #8FBCBB;
     --frame-trap: #BE9DB8;
-    --font-sans: "Katagami Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
-    --font-jakarta: "Plus Jakarta Sans", "Noto Sans JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
-    --font-inter: "Inter", "Noto Sans JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
-    --font-mono: "Katagami Mono", "JetBrains Mono", ui-monospace, Consolas, monospace;
   }
   :root[data-theme="light"] {
     color-scheme: light;
@@ -1711,13 +1742,57 @@
     .fc-custom-form { grid-template-columns: minmax(0, 1fr); }
     .fc-tree-node { width: 100%; }
   }
+
+  /* --- EDOProMod Standard Polish: Brand Emblem, Live Clock, Lightbox, Toasts & Shortcuts --- */
+  .brand-lockup { display: flex; align-items: center; gap: 10px; }
+  .brand-emblem { width: 26px; height: 26px; color: var(--accent); flex-shrink: 0; }
+  .brand-ver { font-size: 11px; font-weight: 700; color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 999px; padding: 1px 8px; letter-spacing: 0.3px; }
+  .header-clock { font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--text-body); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 4px 9px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .header-icon-btn { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 9px; font-size: 12px; font-weight: 700; cursor: pointer; }
+  .header-icon-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--panel-hover); }
+  button { color: var(--button-ink); transition: background 120ms ease, border-color 120ms ease, transform 80ms ease; }
+  button:hover:not(:disabled) { filter: brightness(1.06); }
+  button.primary2 { color: var(--button-ink); }
+  button.secondary { background: var(--panel2); color: var(--text); border: 1px solid var(--border); }
+  button.secondary:hover:not(:disabled) { background: var(--panel-hover); border-color: var(--accent); }
+  #modalArtWrap { cursor: zoom-in; position: relative; }
+  #modalArtWrap:hover .modal-art { box-shadow: 0 0 0 2px var(--accent); }
+  .art-zoom-hint { font-size: 11px; color: var(--muted); text-align: center; margin-top: 4px; }
+
+  /* Full-Screen Card Art Lightbox with Scrollable Side Card Text (EDOProMod Standard) */
+  .art-lightbox { position: fixed; inset: 0; z-index: 1200; background: rgba(17, 17, 27, 0.88); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 24px; }
+  .art-lightbox.hidden { display: none; }
+  .art-lightbox-card { width: min(1060px, 96vw); max-height: 90vh; background: var(--panel); border: 1px solid var(--accent); border-radius: 12px; padding: 20px; display: grid; grid-template-columns: minmax(280px, 420px) minmax(0, 1fr); gap: 22px; overflow: hidden; box-shadow: 0 24px 64px rgba(0,0,0,0.55); }
+  .art-lightbox-media { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 0; }
+  .art-lightbox-media img, .art-lightbox-media svg { max-width: 100%; max-height: 76vh; width: auto; height: auto; border-radius: 8px; border: 1px solid var(--border-strong); object-fit: contain; }
+  .art-lightbox-info { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; padding-right: 6px; }
+  .art-lightbox-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+  .art-lightbox-title { font-size: 20px; font-weight: 700; color: var(--text); line-height: 1.25; }
+  .art-lightbox-sub { font-size: 13px; color: var(--muted); margin-top: 3px; }
+  .art-lightbox-stats { display: flex; flex-wrap: wrap; gap: 6px; }
+  .art-lightbox-pill { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 6px; background: var(--panel2); border: 1px solid var(--border); color: var(--text); }
+  .art-lightbox-text { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px; font-size: 14px; line-height: 1.65; color: var(--text-body); overflow-y: auto; flex: 1; }
+  @media (max-width: 820px) { .art-lightbox-card { grid-template-columns: 1fr; max-height: 92vh; overflow-y: auto; } }
+
+  /* Shortcuts Modal & Toast Stack */
+  .shortcuts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-top: 8px; }
+  .shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 7px; background: var(--panel2); border: 1px solid var(--border); font-size: 13px; }
+  .kbd-chip { font-family: var(--font-mono); font-size: 11.5px; font-weight: 700; padding: 2px 7px; border-radius: 5px; background: var(--bg); border: 1px solid var(--border-strong); color: var(--accent); }
+  .toast-stack { position: fixed; right: 18px; bottom: 18px; z-index: 1300; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+  .toast-pill { background: var(--panel); color: var(--text); border: 1px solid var(--accent); border-radius: 8px; padding: 9px 14px; font-size: 13px; font-weight: 600; box-shadow: 0 10px 28px rgba(0,0,0,0.42); opacity: 0; transform: translateY(8px); transition: opacity 160ms ease, transform 160ms ease; max-width: 340px; }
+  .toast-pill.show { opacity: 1; transform: translateY(0); }
+  .toast-pill.ok { border-color: var(--ok); }
+  .toast-pill.warn { border-color: var(--warn); }
+  .toast-pill.bad { border-color: var(--bad); }
 </style>
 </head>
 <body>
 <header>
   <div class="header-inner">
-    <div>
+    <div class="brand-lockup">
+      <svg class="brand-emblem" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18L12 21 3 4z"/><path d="M8.5 10.5L12 8.5l3.5 2L12 12.5l-3.5-2z"/><circle cx="12" cy="10.5" r="1.1" fill="currentColor"/></svg>
       <h1>EDOPBot</h1>
+      <span class="brand-ver">v1.10</span>
     </div>
     <div class="header-controls">
       <nav class="top-tabs" aria-label="Primary workspace">
@@ -1729,6 +1804,7 @@
       <div class="readability-controls" aria-label="Appearance settings">
         <label>Theme
           <select id="themePreference" onchange="setThemePreference(this.value)">
+            <option value="mocha">Mocha (EDOProMod)</option>
             <option value="nordic">Nordic</option>
             <option value="light">Light</option>
           </select>
@@ -1747,6 +1823,8 @@
             <option value="large">Large (16px)</option>
           </select>
         </label>
+        <span id="headerClock" class="header-clock" title="Local time">--:--</span>
+        <button type="button" class="header-icon-btn" title="Keyboard Shortcuts (F1)" onclick="openShortcutsModal()">?</button>
       </div>
     </div>
   </div>
@@ -1761,6 +1839,10 @@
     <span id="statusLegalMount"></span>
   </div>
   <div class="deck-status-actions">
+    <span class="inline-tool-group">
+      <button id="btnUndoDeck" type="button" class="secondary" title="Undo Deck Change (Ctrl+Z)" onclick="undoDeck()" disabled>↶ Undo</button>
+      <button id="btnRedoDeck" type="button" class="secondary" title="Redo Deck Change (Ctrl+Y)" onclick="redoDeck()" disabled>↷ Redo</button>
+    </span>
     <span id="statusFileActions" class="inline-tool-group"></span>
     <span id="statusSnapshotActions" class="inline-tool-group"></span>
     <span id="statusMessage"></span>
@@ -2551,12 +2633,57 @@
         <div id="modalSubtitle" style="font-size:13px;color:var(--muted);margin-top:2px"></div>
       </div>
       <div style="display:flex;gap:6px">
+        <button class="secondary mini-btn" title="Open enlarged artwork with side card text" onclick="openArtLightbox()">Enlarge Art</button>
         <button class="secondary mini-btn" onclick="closeCardInfo()">Close</button>
       </div>
     </div>
     <div id="modalBody"></div>
   </div>
 </div>
+
+<!-- Full-Screen Enlarged Card Art Lightbox with Scrollable Side Card Text -->
+<div id="artLightbox" class="art-lightbox hidden" role="dialog" aria-modal="true" aria-label="Enlarged card artwork" onclick="if(event.target===this) closeArtLightbox()">
+  <div class="art-lightbox-card">
+    <div id="artLightboxMedia" class="art-lightbox-media"></div>
+    <div class="art-lightbox-info">
+      <div class="art-lightbox-head">
+        <div>
+          <div id="artLightboxTitle" class="art-lightbox-title"></div>
+          <div id="artLightboxSub" class="art-lightbox-sub"></div>
+        </div>
+        <button type="button" class="secondary mini-btn" onclick="closeArtLightbox()">Close (Esc)</button>
+      </div>
+      <div id="artLightboxStats" class="art-lightbox-stats"></div>
+      <div id="artLightboxText" class="art-lightbox-text"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Keyboard Shortcuts Help Modal -->
+<div id="shortcutsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shortcutsModalTitle" onclick="if(event.target===this) closeShortcutsModal()">
+  <div class="modal-card" style="max-width:560px">
+    <div class="modal-head">
+      <div>
+        <div id="shortcutsModalTitle" style="font-size:17px;font-weight:700">Keyboard Shortcuts</div>
+        <div style="font-size:12.5px;color:var(--muted);margin-top:2px">EDOProMod-aligned desktop &amp; deckbuilder hotkeys</div>
+      </div>
+      <button class="secondary mini-btn" onclick="closeShortcutsModal()">Close</button>
+    </div>
+    <div class="shortcuts-grid">
+      <div class="shortcut-row"><span>Undo Deck Change</span><span class="kbd-chip">Ctrl + Z</span></div>
+      <div class="shortcut-row"><span>Redo Deck Change</span><span class="kbd-chip">Ctrl + Y</span></div>
+      <div class="shortcut-row"><span>Save Deck (.ydk)</span><span class="kbd-chip">Ctrl + S</span></div>
+      <div class="shortcut-row"><span>Open Deck (.ydk)</span><span class="kbd-chip">Ctrl + O</span></div>
+      <div class="shortcut-row"><span>New Empty Deck</span><span class="kbd-chip">Ctrl + N</span></div>
+      <div class="shortcut-row"><span>Close Modal / Lightbox</span><span class="kbd-chip">Esc</span></div>
+      <div class="shortcut-row"><span>Keyboard Shortcuts</span><span class="kbd-chip">F1</span></div>
+      <div class="shortcut-row"><span>Enlarge Card Art</span><span class="kbd-chip">Click Art</span></div>
+    </div>
+  </div>
+</div>
+
+<!-- Toast Notification Stack -->
+<div id="toastStack" class="toast-stack" aria-live="polite"></div>
 
 <!-- Splash Engine Preview Modal -->
 <div id="splashPreviewModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="splashModalTitle" onclick="if(event.target===this) closeSplashPreview()">
@@ -4017,8 +4144,8 @@ async function openCardInfo(code, name) {
          </div>`
       : '';
     const artHtml = c.has_local_art
-      ? `${artTabsHtml}<div id="modalArtWrap"><img class="modal-art" src="/api/cards/art?code=${c.code}" alt="${escHtml(title)}" onerror="this.parentElement.innerHTML=window._lastCardPlaceholderSvg"></div>`
-      : `<div id="modalArtWrap">${placeholderSvg}</div>`;
+      ? `${artTabsHtml}<div id="modalArtWrap" title="Click to enlarge artwork with full card text" onclick="openArtLightbox()"><img class="modal-art" src="/api/cards/art?code=${c.code}" alt="${escHtml(title)}" onerror="this.parentElement.innerHTML=window._lastCardPlaceholderSvg"></div><div class="art-zoom-hint">Click artwork to enlarge</div>`
+      : `<div id="modalArtWrap" title="Click to enlarge card frame with full card text" onclick="openArtLightbox()">${placeholderSvg}</div><div class="art-zoom-hint">Click card to enlarge</div>`;
 
     const fs = c.format_status || {};
     const banPillsHtml = [renderBanlistPill('TCG', fs.tcg), renderBanlistPill('OCG', fs.ocg), renderBanlistPill('MD', fs.md)].filter(Boolean).join('');
@@ -5252,10 +5379,10 @@ function updateDeckStatusCounts() {
 }
 
 function setThemePreference(theme) {
-  const value = theme === 'light' ? 'light' : 'nordic';
-  if (value === 'light') document.documentElement.dataset.theme = 'light';
-  else delete document.documentElement.dataset.theme;
-  try { localStorage.setItem('mygo-theme', value); } catch (_) {}
+  const value = (theme === 'light' || theme === 'nordic') ? theme : 'mocha';
+  if (value === 'mocha') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = value;
+  try { localStorage.setItem('mygo-theme-v2', value); } catch (_) {}
   if (typeof drawFlowchartConnectors === 'function' && typeof lastFlowchartEdges !== 'undefined') {
     requestAnimationFrame(() => drawFlowchartConnectors(lastFlowchartEdges));
   }
@@ -5274,15 +5401,16 @@ function setTextSizePreference(size) {
 }
 
 function initAppearanceSettings() {
-  let theme = 'nordic';
+  let theme = 'mocha';
   let font = 'katagami';
   let textSize = 'normal';
   try {
-    theme = localStorage.getItem('mygo-theme') || theme;
+    theme = localStorage.getItem('mygo-theme-v2') || theme;
     font = localStorage.getItem('mygo-font-v2') || font;
     textSize = localStorage.getItem('mygo-text-size') || textSize;
   } catch (_) {}
-  $('themePreference').value = theme === 'light' ? 'light' : 'nordic';
+  const safeTheme = (theme === 'light' || theme === 'nordic') ? theme : 'mocha';
+  $('themePreference').value = safeTheme;
   $('fontPreference').value = ['katagami', 'jakarta', 'inter', 'system'].includes(font) ? font : 'katagami';
   $('textSizePreference').value = textSize === 'large' ? 'large' : 'normal';
   setThemePreference($('themePreference').value);
@@ -6983,11 +7111,199 @@ function openTurn1Flowchart() {
   setFlowchartMode('trace');
 }
 
+/* --- EDOProMod Standard: Toast, Live Clock, Lightbox, Shortcuts & 50-Step Undo/Redo --- */
+function showToast(msg, kind) {
+  const stack = $('toastStack');
+  if (!stack || !msg) return;
+  const el = document.createElement('div');
+  el.className = 'toast-pill' + (kind ? (' ' + kind) : '');
+  el.textContent = msg;
+  stack.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('show'));
+  setTimeout(() => {
+    el.classList.remove('show');
+    setTimeout(() => el.remove(), 220);
+  }, 2600);
+}
+window.showToast = showToast;
+
+function updateHeaderClock() {
+  const el = $('headerClock');
+  if (!el) return;
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  el.textContent = hh + ':' + mm;
+}
+updateHeaderClock();
+setInterval(updateHeaderClock, 15000);
+
+function openArtLightbox(card) {
+  const c = card || window._activeModalCard;
+  const lb = $('artLightbox');
+  if (!c || !lb) return;
+  const title = c.name || ('Card #' + c.code);
+  $('artLightboxTitle').textContent = title;
+  const subParts = [];
+  if (c.japanese_name) subParts.push(c.japanese_name);
+  subParts.push('Passcode: ' + c.code);
+  $('artLightboxSub').textContent = subParts.join(' · ');
+
+  const media = $('artLightboxMedia');
+  if (c.has_local_art) {
+    const fallback = buildCardPlaceholderSVG(c, 'modal-art', false, false);
+    window._lastLightboxFallbackSvg = fallback;
+    media.innerHTML = `<img src="/api/cards/art?code=${c.code}" alt="${escHtml(title)}" onerror="this.parentElement.innerHTML=window._lastLightboxFallbackSvg">`;
+  } else {
+    media.innerHTML = buildCardPlaceholderSVG(c, 'modal-art', false, false);
+  }
+
+  const pills = [];
+  if (c.type_label) pills.push(`<span class="art-lightbox-pill">${escHtml(c.type_label)}</span>`);
+  if (c.attribute) pills.push(`<span class="art-lightbox-pill">${escHtml(c.attribute)}</span>`);
+  if (c.race) pills.push(`<span class="art-lightbox-pill">${escHtml(c.race)}</span>`);
+  if (c.type_label && c.type_label.includes('Monster')) {
+    const atkTxt = c.atk < 0 ? '?' : c.atk;
+    const defTxt = c.type_label.startsWith('Link-') ? '-' : (c.def < 0 ? '?' : c.def);
+    pills.push(`<span class="art-lightbox-pill">ATK ${atkTxt} / DEF ${defTxt}</span>`);
+  }
+  if (c.is_pendulum) {
+    const rSc = (c.rscale && c.rscale !== c.pendulum_scale) ? ('/' + c.rscale) : '';
+    pills.push(`<span class="art-lightbox-pill">Scale ${c.pendulum_scale}${rSc}</span>`);
+  }
+  const fs = c.format_status || {};
+  [renderBanlistPill('TCG', fs.tcg), renderBanlistPill('OCG', fs.ocg), renderBanlistPill('MD', fs.md)].filter(Boolean).forEach(p => pills.push(p));
+  $('artLightboxStats').innerHTML = pills.join('');
+
+  let textHtml = '';
+  if (c.desc) {
+    textHtml += formatCardTextStructuredHTML(c.desc, c);
+  }
+  if (c.japanese_desc) {
+    textHtml += `<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)"><div class="lore-pane-title" style="margin-bottom:6px">日本語</div>${formatJapaneseCardTextHTML(c.japanese_desc, c)}</div>`;
+  }
+  $('artLightboxText').innerHTML = textHtml || '<span style="color:var(--muted)">No card text available.</span>';
+  lb.classList.remove('hidden');
+}
+function closeArtLightbox() {
+  const lb = $('artLightbox');
+  if (lb) lb.classList.add('hidden');
+}
+window.openArtLightbox = openArtLightbox;
+window.closeArtLightbox = closeArtLightbox;
+
+function openShortcutsModal() {
+  const m = $('shortcutsModal');
+  if (m) m.classList.remove('hidden');
+}
+function closeShortcutsModal() {
+  const m = $('shortcutsModal');
+  if (m) m.classList.add('hidden');
+}
+window.openShortcutsModal = openShortcutsModal;
+window.closeShortcutsModal = closeShortcutsModal;
+
+const deckUndoStack = [];
+const deckRedoStack = [];
+let lastRecordedYDK = '';
+let isApplyingHistory = false;
+
+function syncUndoRedoButtons() {
+  const u = $('btnUndoDeck');
+  const r = $('btnRedoDeck');
+  if (u) u.disabled = deckUndoStack.length === 0;
+  if (r) r.disabled = deckRedoStack.length === 0;
+}
+
+function recordDeckHistorySnapshot(prevYDK) {
+  if (isApplyingHistory) return;
+  const cur = ($('ydk') && $('ydk').value) || '';
+  const snap = (typeof prevYDK === 'string') ? prevYDK : lastRecordedYDK;
+  if (snap && snap !== cur) {
+    if (deckUndoStack[deckUndoStack.length - 1] !== snap) {
+      deckUndoStack.push(snap);
+      if (deckUndoStack.length > 50) deckUndoStack.shift();
+    }
+    deckRedoStack.length = 0;
+  }
+  lastRecordedYDK = cur;
+  syncUndoRedoButtons();
+}
+
+function applyDeckHistoryValue(ydkText, label) {
+  const el = $('ydk');
+  if (!el) return;
+  isApplyingHistory = true;
+  try {
+    el.value = ydkText;
+    lastRecordedYDK = ydkText;
+    if (typeof updateDeckStatusCounts === 'function') updateDeckStatusCounts();
+    if (typeof runAnalyze === 'function') runAnalyze();
+  } finally {
+    isApplyingHistory = false;
+    syncUndoRedoButtons();
+  }
+  showToast(label, 'ok');
+}
+
+function undoDeck() {
+  if (deckUndoStack.length === 0) return;
+  const cur = ($('ydk') && $('ydk').value) || '';
+  const prev = deckUndoStack.pop();
+  deckRedoStack.push(cur);
+  applyDeckHistoryValue(prev, 'Undid deck change');
+}
+function redoDeck() {
+  if (deckRedoStack.length === 0) return;
+  const cur = ($('ydk') && $('ydk').value) || '';
+  const next = deckRedoStack.pop();
+  deckUndoStack.push(cur);
+  applyDeckHistoryValue(next, 'Redid deck change');
+}
+window.undoDeck = undoDeck;
+window.redoDeck = redoDeck;
+
+(function hookDeckHistory() {
+  const origAdjust = window.adjustCardInDeck;
+  if (typeof origAdjust === 'function') {
+    window.adjustCardInDeck = function() {
+      const before = ($('ydk') && $('ydk').value) || '';
+      const res = origAdjust.apply(this, arguments);
+      recordDeckHistorySnapshot(before);
+      return res;
+    };
+  }
+  const origUpdateCounts = window.updateDeckStatusCounts;
+  if (typeof origUpdateCounts === 'function') {
+    window.updateDeckStatusCounts = function() {
+      const res = origUpdateCounts.apply(this, arguments);
+      recordDeckHistorySnapshot();
+      return res;
+    };
+  }
+})();
+
 document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape') return;
-  if ($('cardInfoModal') && !$('cardInfoModal').classList.contains('hidden')) { closeCardInfo(); return; }
-  if ($('splashPreviewModal') && !$('splashPreviewModal').classList.contains('hidden')) { closeSplashPreview(); return; }
-  if ($('snapshotsModal') && !$('snapshotsModal').classList.contains('hidden')) { closeSnapshotsModal(); return; }
+  if (e.key === 'F1') {
+    e.preventDefault();
+    openShortcutsModal();
+    return;
+  }
+  if (e.key === 'Escape') {
+    if ($('artLightbox') && !$('artLightbox').classList.contains('hidden')) { closeArtLightbox(); return; }
+    if ($('shortcutsModal') && !$('shortcutsModal').classList.contains('hidden')) { closeShortcutsModal(); return; }
+    if ($('cardInfoModal') && !$('cardInfoModal').classList.contains('hidden')) { closeCardInfo(); return; }
+    if ($('splashPreviewModal') && !$('splashPreviewModal').classList.contains('hidden')) { closeSplashPreview(); return; }
+    if ($('snapshotsModal') && !$('snapshotsModal').classList.contains('hidden')) { closeSnapshotsModal(); return; }
+    return;
+  }
+  const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+  const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select';
+  if ((e.ctrlKey || e.metaKey) && !isTyping) {
+    const k = e.key.toLowerCase();
+    if (k === 'z' && !e.shiftKey) { e.preventDefault(); undoDeck(); return; }
+    if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redoDeck(); return; }
+  }
 });
 
 customFlowNodes = loadCustomFlowNodes();

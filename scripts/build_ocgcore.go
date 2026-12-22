@@ -108,25 +108,33 @@ func main() {
 	var tasks []compileTask
 	var objs []string
 
+	var picFlag []string
+	if runtime.GOOS != "windows" {
+		picFlag = []string{"-fPIC"}
+	}
+
 	for _, name := range luaSources {
 		src := filepath.Join(luaSrcDir, name)
 		obj := filepath.Join(objDir, "lua_"+name+".o")
 		objs = append(objs, obj)
+		args := append([]string{
+			"-x", "c++",
+			"-std=c++17",
+			"-O3",
+			"-DNDEBUG",
+			"-w",
+		}, picFlag...)
+		args = append(args,
+			"-I", luaSrcDir,
+			"-include", luaCustomize,
+			"-c", src,
+			"-o", obj,
+		)
 		tasks = append(tasks, compileTask{
 			src:               src,
 			obj:               obj,
 			dependencyModTime: luaDependencyModTime,
-			args: []string{
-				"-x", "c++",
-				"-std=c++17",
-				"-O3",
-				"-DNDEBUG",
-				"-w",
-				"-I", luaSrcDir,
-				"-include", luaCustomize,
-				"-c", src,
-				"-o", obj,
-			},
+			args:              args,
 		})
 	}
 
@@ -134,22 +142,25 @@ func main() {
 		src := filepath.Join(ygoproDir, name)
 		obj := filepath.Join(objDir, "ocg_"+name+".o")
 		objs = append(objs, obj)
+		args := append([]string{
+			"-std=c++17",
+			"-O3",
+			"-DNDEBUG",
+			"-fno-rtti",
+			"-Wall",
+			"-Wextra",
+		}, picFlag...)
+		args = append(args,
+			"-I", ygoproDir,
+			"-I", luaSrcDir,
+			"-c", src,
+			"-o", obj,
+		)
 		tasks = append(tasks, compileTask{
 			src:               src,
 			obj:               obj,
 			dependencyModTime: ocgDependencyModTime,
-			args: []string{
-				"-std=c++17",
-				"-O3",
-				"-DNDEBUG",
-				"-fno-rtti",
-				"-Wall",
-				"-Wextra",
-				"-I", ygoproDir,
-				"-I", luaSrcDir,
-				"-c", src,
-				"-o", obj,
-			},
+			args:              args,
 		})
 	}
 

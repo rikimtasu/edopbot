@@ -133,8 +133,16 @@ func RunDesktopApp(cfg Config) error {
 		{
 			Label: "Edit",
 			Submenu: []*mygo.MenuItem{
-				{Role: mygo.RoleUndo},
-				{Role: mygo.RoleRedo},
+				{
+					Label:       "Undo Deck Change",
+					Accelerator: "CmdOrCtrl+Z",
+					Click:       func(_ *mygo.MenuItem, w *mygo.Window) { evalOnWin(w, "window.undoDeck && window.undoDeck()") },
+				},
+				{
+					Label:       "Redo Deck Change",
+					Accelerator: "CmdOrCtrl+Y",
+					Click:       func(_ *mygo.MenuItem, w *mygo.Window) { evalOnWin(w, "window.redoDeck && window.redoDeck()") },
+				},
 				mygo.Separator(),
 				{Role: mygo.RoleCut},
 				{Role: mygo.RoleCopy},
@@ -161,11 +169,11 @@ func RunDesktopApp(cfg Config) error {
 		w := mygo.NewWindow(mygo.WindowOptions{
 			Title:           "EDOPBot — Offline Deck Builder & Optimizer",
 			URL:             "edopbot://localhost/",
-			Width:           1320,
-			Height:          880,
-			MinWidth:        880,
-			MinHeight:       600,
-			BackgroundColor: "#191D24",
+			Width:           1440,
+			Height:          900,
+			MinWidth:        1024,
+			MinHeight:       640,
+			BackgroundColor: "#181825",
 			StateKey:        "edopbot_deckbuilder",
 		})
 		winMu.Lock()

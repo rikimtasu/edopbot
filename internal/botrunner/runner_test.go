@@ -11,6 +11,34 @@ import (
 	"edopbot/internal/state"
 )
 
+func TestIdleCycleDetectorIgnoresCancelledActionCounters(t *testing.T) {
+	det := NewIdleCycleDetector()
+	board := state.NewBoardState()
+	board.Turn = 1
+	idle := &protocol.SelectIdleCmdPrompt{CanEP: true, Activatables: []protocol.ActivatableCard{{Code: 123}}}
+	response := protocol.EncodeCmdResponse(5, 0)
+	for attempt := 1; attempt <= 3; attempt++ {
+		got, forced := det.Check(board, idle, response)
+		if forced != (attempt == 3) || forced && binary.LittleEndian.Uint32(got) != 7 {
+			t.Fatalf("attempt %d: forced=%v response=%x", attempt, forced, got)
+		}
+		RecordDecision(board, idle, got, nil)
+		board.SelfBoardBreakersUsed++
+	}
+	if board.SelfActionsThisTurn != 3 || board.SelfBoardBreakersUsed != 3 {
+		t.Fatal("cycle guard modified live counters")
+	}
+	board.Players[0].LP -= 100
+	if _, forced := det.Check(board, idle, response); forced {
+		t.Fatal("a changed board must be allowed to progress")
+	}
+	battle := &protocol.SelectBattleCmdPrompt{Attackables: []protocol.AttackableCard{{Sequence: 4}}}
+	RecordDecision(board, battle, protocol.EncodeCmdResponse(1, 0), nil)
+	if board.ActiveAttackerSeq != 4 {
+		t.Fatal("lost active attacker before target selection")
+	}
+}
+
 func TestIdleCycleDetectorBreaksRepeatedAction(t *testing.T) {
 	det := NewIdleCycleDetector()
 	board := &state.BoardState{Turn: 1}

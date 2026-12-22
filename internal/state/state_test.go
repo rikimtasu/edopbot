@@ -8,6 +8,93 @@ import (
 	"edopbot/internal/protocol"
 )
 
+func TestEquipmentStateAcrossDialects(t *testing.T) {
+	for _, dialect := range []protocol.ProtocolDialect{protocol.DialectEDOPro, protocol.DialectYGOPro} {
+		bs := NewBoardState()
+		bs.Players[1].SZone[2] = &CardInstance{Code: 19508728}
+		before := bs.StateHash()
+		body := []byte{1, byte(protocol.LocationSZone), 2, 0, 1, byte(protocol.LocationMZone), 3, 0}
+		width := 4
+		if dialect == protocol.DialectEDOPro {
+			width = 10
+			body = make([]byte, 20)
+			writeClassicLocCanonical(body, 1, byte(protocol.LocationSZone), 2, 0)
+			writeClassicLocCanonical(body[10:], 1, byte(protocol.LocationMZone), 3, 0)
+		}
+		bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgEquip, Body: body}, dialect)
+		want := protocol.LocInfo{Controller: 1, Location: byte(protocol.LocationMZone), Sequence: 3}
+		clone := bs.Clone()
+		if bs.StateHash() == before || clone.Players[1].SZone[2].EquipTarget != want || bs.StateHash() != clone.StateHash() {
+			t.Fatalf("%s: equipment missing from state or hash", dialect)
+		}
+		bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgUnequip, Body: body[:width]}, dialect)
+		if bs.StateHash() != before || clone.Players[1].SZone[2].EquipTarget != want {
+			t.Fatalf("%s: unequip did not restore original state or mutated clone", dialect)
+		}
+	}
+}
+
+func TestStateHashTracksTacticalHistory(t *testing.T) {
+	newState := func() *BoardState {
+		st := NewBoardState()
+		st.CurrentChain = []ChainLink{{Code: 123, Controller: 1, Location: uint8(protocol.LocationMZone), Sequence: 2, Desc: 456}}
+		return st
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(*BoardState)
+	}{
+		{"per-effect once per turn", func(st *BoardState) { st.ActivatedEffectsThisTurn[(uint64(123)<<32)|456] = 1 }},
+		{"special summons this turn", func(st *BoardState) { st.SpecialSummonedThisTurn[123] = 1 }},
+		{"resolving chain link", func(st *BoardState) { st.ResolvingChainIndex = 1 }},
+		{"negated chain link", func(st *BoardState) { st.CurrentChain[0].Negated = true }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := newState().StateHash()
+			st := newState()
+			tc.mutate(st)
+			if after := st.StateHash(); after == before {
+				t.Fatalf("tactical state change kept StateHash at %x", before)
+			}
+		})
+	}
+}
+
+func TestStateHashTacticalHistoryIsOrderIndependentAndCloneStable(t *testing.T) {
+	left := NewBoardState()
+	left.ResolvingChainIndex = 2
+	left.CurrentChain = []ChainLink{{Code: 1, Negated: true}, {Code: 2}}
+	left.ActivatedEffectsThisTurn[uint64(1)<<32|2] = 1
+	left.ActivatedEffectsThisTurn[uint64(3)<<32|4] = 2
+	left.SpecialSummonedThisTurn[10] = 1
+	left.SpecialSummonedThisTurn[20] = 2
+
+	right := NewBoardState()
+	right.ResolvingChainIndex = 2
+	right.CurrentChain = []ChainLink{{Code: 1, Negated: true}, {Code: 2}}
+	right.SpecialSummonedThisTurn[20] = 2
+	right.SpecialSummonedThisTurn[10] = 1
+	right.ActivatedEffectsThisTurn[uint64(3)<<32|4] = 2
+	right.ActivatedEffectsThisTurn[uint64(1)<<32|2] = 1
+
+	want := left.StateHash()
+	if got := right.StateHash(); got != want {
+		t.Fatalf("equivalent tactical history hashed differently: %x != %x", got, want)
+	}
+	if got := left.Clone().StateHash(); got != want {
+		t.Fatalf("cloned tactical history changed StateHash: %x != %x", got, want)
+	}
+
+	changedCount := left.Clone()
+	changedCount.ActivatedEffectsThisTurn[uint64(1)<<32|2]++
+	if got := changedCount.StateHash(); got == want {
+		t.Fatalf("changing an effect activation count kept StateHash at %x", want)
+	}
+}
+
 func TestBoardStateMsgTrackingAndDeterminize(t *testing.T) {
 	bs := NewBoardState()
 

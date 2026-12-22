@@ -4,14 +4,24 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"edopbot/internal/protocol"
 	"edopbot/internal/search"
 )
+
+// ShuffledMain creates a seeded copy for one duel. The source order stays
+// independent of the draw pile, including in the bot's own deck model.
+func ShuffledMain(main []uint32, a, b uint64) []uint32 {
+	cards := slices.Clone(main)
+	rand.New(rand.NewPCG(a, b)).Shuffle(len(cards), func(i, j int) { cards[i], cards[j] = cards[j], cards[i] })
+	return cards
+}
 
 // Deck represents a standard EDOPro/YGOPro .ydk decklist.
 type Deck struct {

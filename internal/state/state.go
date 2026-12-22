@@ -23,6 +23,7 @@ type CardInstance struct {
 	BaseAttack   int32
 	BaseDefense  int32
 	Position     uint32
+	EquipTarget  protocol.LocInfo
 	OverlayCount int
 	Overlays     []uint32
 	Public       bool
@@ -274,6 +275,11 @@ func (bs *BoardState) StateHash() uint64 {
 		h = mixU64(h, uint64(uint32(c.BaseAttack))|uint64(uint32(c.BaseDefense))<<32)
 		h = mixU64(h, uint64(c.Position)|uint64(uint32(c.OverlayCount))<<32)
 		h = mixU64(h, uint64(len(c.Overlays))|uint64(boolByte(c.Public))<<32)
+		if c.EquipTarget.Location != 0 {
+			h = mixU8(h, c.EquipTarget.Controller)
+			h = mixU8(h, c.EquipTarget.Location)
+			h = mixU32(h, c.EquipTarget.Sequence)
+		}
 		for _, code := range c.Overlays {
 			h = mixU32(h, code)
 		}
@@ -292,12 +298,19 @@ func (bs *BoardState) StateHash() uint64 {
 		z = (z ^ (z >> 27)) * 0x94d049bb133111eb
 		return z ^ (z >> 31)
 	}
+	mapEntryHash64 := func(key uint64, value uint32) uint64 {
+		z := key ^ (uint64(value) + 0x9e3779b97f4a7c15)
+		z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+		z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+		return z ^ (z >> 31)
+	}
 
 	h := fnvOffset64
 	h = mixU8(h, bs.SelfPlayer)
 	h = mixU32(h, uint32(bs.Turn))
 	h = mixU8(h, bs.TurnPlayer)
 	h = mixU32(h, uint32(bs.Phase))
+	h = mixU32(h, uint32(bs.ResolvingChainIndex))
 	h = mixU32(h, uint32(bs.ActiveAttackerSeq))
 	h = mixU8(h, boolByte(bs.OppNormalSummoned))
 	h = mixU32(h, uint32(bs.OppExtraSummons))
@@ -343,6 +356,36 @@ func (bs *BoardState) StateHash() uint64 {
 	h = mixU64(h, activatedXOR)
 	h = mixU64(h, activatedSum)
 
+	var effectXOR, effectSum uint64
+	effectCount := uint32(0)
+	for key, count := range bs.ActivatedEffectsThisTurn {
+		if count == 0 {
+			continue
+		}
+		entry := mapEntryHash64(key, uint32(count))
+		effectXOR ^= entry
+		effectSum += entry
+		effectCount++
+	}
+	h = mixU32(h, effectCount)
+	h = mixU64(h, effectXOR)
+	h = mixU64(h, effectSum)
+
+	var specialSummonXOR, specialSummonSum uint64
+	specialSummonCount := uint32(0)
+	for code, count := range bs.SpecialSummonedThisTurn {
+		if count == 0 {
+			continue
+		}
+		entry := mapEntryHash(code, uint32(count))
+		specialSummonXOR ^= entry
+		specialSummonSum += entry
+		specialSummonCount++
+	}
+	h = mixU32(h, specialSummonCount)
+	h = mixU64(h, specialSummonXOR)
+	h = mixU64(h, specialSummonSum)
+
 	h = mixU32(h, uint32(len(bs.CurrentChain)))
 	for _, link := range bs.CurrentChain {
 		h = mixU32(h, link.Code)
@@ -350,6 +393,7 @@ func (bs *BoardState) StateHash() uint64 {
 		h = mixU8(h, link.Location)
 		h = mixU32(h, link.Sequence)
 		h = mixU64(h, link.Desc)
+		h = mixU8(h, boolByte(link.Negated))
 	}
 
 	for p := 0; p < 2; p++ {
@@ -453,6 +497,20 @@ func (bs *BoardState) ApplyMsgWithDialect(msg protocol.RawMsg, dialect protocol.
 			}
 			binary.LittleEndian.PutUint32(canonical[5+i*8:9+i*8], code)
 			binary.LittleEndian.PutUint32(canonical[9+i*8:13+i*8], pos)
+		}
+		bs.ApplyMsg(protocol.RawMsg{Type: msg.Type, Body: canonical})
+	case protocol.MsgEquip, protocol.MsgUnequip:
+		n := 1
+		if msg.Type == protocol.MsgEquip {
+			n = 2
+		}
+		if len(b) < 4*n {
+			return
+		}
+		canonical := make([]byte, 10*n)
+		for i := 0; i < n; i++ {
+			v := b[i*4:]
+			writeClassicLocCanonical(canonical[i*10:], v[0], v[1], v[2], v[3])
 		}
 		bs.ApplyMsg(protocol.RawMsg{Type: msg.Type, Body: canonical})
 	case protocol.MsgMove:
@@ -763,6 +821,17 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			}
 		}
 
+	case protocol.MsgEquip, protocol.MsgUnequip:
+		if len(b) >= 10 {
+			from := readLocInfoBytes(b[:10])
+			if c := bs.getCard(from.Controller, from.Location, from.Sequence); c != nil {
+				if msg.Type == protocol.MsgUnequip {
+					c.EquipTarget = protocol.LocInfo{}
+				} else if len(b) >= 20 {
+					c.EquipTarget = readLocInfoBytes(b[10:20])
+				}
+			}
+		}
 	case protocol.MsgMove:
 		// u32 code, LocInfo prev(10B), LocInfo curr(10B), u32 reason = 28 bytes
 		if len(b) >= 24 {
@@ -781,6 +850,7 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			if prevOnField && !currOnField {
 				moved.Attack = moved.BaseAttack
 				moved.Defense = moved.BaseDefense
+				moved.EquipTarget = protocol.LocInfo{}
 				moved.OverlayCount = 0
 				moved.Overlays = nil
 				moved.Public = false
@@ -1482,6 +1552,9 @@ func mergeQueriedCard(dst *CardInstance, q protocol.QueriedCard) {
 	}
 	if (q.Flags & protocol.QueryBaseDefense) != 0 {
 		dst.BaseDefense = q.BaseDefense
+	}
+	if q.Flags&protocol.QueryEquipCard != 0 {
+		dst.EquipTarget = q.EquipCard
 	}
 	if (q.Flags & protocol.QueryOverlayCard) != 0 {
 		dst.OverlayCount = len(q.Overlays)

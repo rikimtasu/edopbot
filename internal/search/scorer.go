@@ -25,6 +25,8 @@ const (
 	ProtActivationLock
 	ProtBoardDestroyShield
 	ProtReflectBattleDamage
+	ProtControllerNoBattleDamage
+	ProtOpponentNoBattleDamage
 )
 
 const (
@@ -86,7 +88,42 @@ func CardProtections(cd *carddb.CardRecord) ProtectionMask {
 		strings.Contains(text, "if this card battled an opponent's monster: inflict damage") {
 		mask |= ProtReflectBattleDamage
 	}
+	for _, event := range []string{"attacks involving this card", "battles involving this card"} {
+		if hasUnconditionalTextPhrase(text, "you take no battle damage from "+event) {
+			mask |= ProtControllerNoBattleDamage
+		}
+		if hasUnconditionalTextPhrase(text, "your opponent takes no battle damage from "+event) {
+			mask |= ProtOpponentNoBattleDamage
+		}
+		if hasUnconditionalTextPhrase(text, "neither player takes battle damage from "+event) {
+			mask |= ProtControllerNoBattleDamage | ProtOpponentNoBattleDamage
+		}
+	}
 	return mask
+}
+
+func hasUnconditionalTextPhrase(text, phrase string) bool {
+	for _, sentence := range strings.FieldsFunc(text, func(r rune) bool { return r == '.' || r == '\n' }) {
+		sentence = strings.ToLower(sentence)
+		idx := strings.Index(sentence, phrase)
+		if idx < 0 {
+			continue
+		}
+		conditional := false
+		for _, word := range strings.Fields(sentence[:idx]) {
+			switch strings.Trim(word, ",:()") {
+			case "if", "when", "while", "during", "after", "before", "unless", "until", "once", "whenever":
+				conditional = true
+			}
+			if conditional {
+				break
+			}
+		}
+		if !conditional {
+			return true
+		}
+	}
+	return false
 }
 
 // MonsterEffectMask captures deck-agnostic monster effect categories parsed from PSCT text and Lua metadata.
@@ -852,6 +889,9 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 		switch cmdType {
 		case 0: // Normal Summon
 			if idx < len(pr.Summonable) {
+				if sc, ok := controlSummon(pr.Summonable[idx].Code, st, me); ok {
+					return capIfLethal(sc)
+				}
 				cd := lookup.Get(pr.Summonable[idx].Code)
 				sc := 6.0
 				if cd != nil {
@@ -912,11 +952,23 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				cd := lookup.Get(pr.SpSummonable[idx].Code)
 				sc := 8.5
 				if cd != nil {
-					sc += cd.Scores[carddb.IdxBossPayoff]*4.5 + cd.Scores[carddb.IdxOmniNegate]*4.0 + cd.Scores[carddb.IdxExtender]*2.5 + float64(cd.ATK)/900.0
+					// Extra Deck summons are often the point where a generic Cyberse,
+					// Branded, or Synchro line turns its material into interaction. Keep
+					// plain negates and quick disruptions visible to the prior instead of
+					// rewarding only omni-negates and large bodies.
+					sc += cd.Scores[carddb.IdxBossPayoff]*4.5 +
+						cd.Scores[carddb.IdxOmniNegate]*4.0 +
+						cd.Scores[carddb.IdxNegate]*2.0 +
+						cd.Scores[carddb.IdxQuickDisruption]*2.0 +
+						cd.Scores[carddb.IdxFloodgate]*2.0 +
+						cd.Scores[carddb.IdxExtender]*2.5 + float64(cd.ATK)/900.0
 					prot := lookup.Protection(cd.ID)
 					eff := lookup.MonsterEffects(cd.ID)
 					hasT1Protection := prot.Has(ProtUntargetable | ProtEffectIndestructible | ProtUnaffected | ProtActivationLock | ProtBoardDestroyShield)
 					hasT1EffectPayoff := eff.Has(EffSummonLock | EffMacroRedirect | EffNegateSpellTrap | EffNegateMonster | EffGYDisruption | EffSelfDodgeTagOut | EffFaceDownBanish | EffHandRip)
+					if hasT1EffectPayoff {
+						sc += 1.5
+					}
 					if (hasT1Protection || eff.Has(EffSummonLock|EffMacroRedirect|EffNegateSpellTrap|EffNegateMonster)) && (st == nil || st.Turn == 1 || st.Phase == protocol.PhaseMain2) {
 						// Prioritize summoning protected, lock, macro-redirect, negate, or destruction-shielding end-board bosses.
 						sc += 2.2
@@ -1171,6 +1223,13 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					}
 				}
 				// Defer setting backrow in MP1 until after live combo starters/summons are executed.
+				if st != nil && setBackrow(&st.Players[me]) == 0 && setBackrow(&st.Players[opp]) > 0 {
+					for _, c := range pr.Summonable {
+						if c.Code == denkoSekka {
+							return 0.1
+						}
+					}
+				}
 				if (st == nil || st.Phase == protocol.PhaseMain1) && hasLiveMainPhaseCombo(pr, lookup) {
 					sc -= 3.5
 				}
@@ -1178,6 +1237,9 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			}
 		case 5: // Activate
 			if idx < len(pr.Activatables) {
+				if sc, ok := controlActivation(pr.Activatables[idx], pr, st, me, lookup); ok {
+					return capIfLethal(sc)
+				}
 				cd := lookup.Get(pr.Activatables[idx].Code)
 				sc := 6.5
 				if lookup != nil && lookup.ReplayPriors != nil {
@@ -1410,6 +1472,16 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			if alreadyLethal {
 				return 18.0
 			}
+			if canBreakBoardInBattle(st, me) {
+				return 21
+			}
+			if st != nil && myMonsters > 0 && oppMonsters > 0 {
+				for i, m := range st.Players[me].MZone {
+					if m != nil && m.Position&protocol.PosFaceUpAttack != 0 && (hasEquip(st, me, uint32(i), moonMirrorShield) || hasEquip(st, me, uint32(i), powerOfGuardians)) {
+						return 6
+					}
+				}
+			}
 			if myMonsters > 0 && (oppMonsters == 0 || maxMyATK >= minOppATK || hasLiveReflectAttacker(st, me, opp, lookup)) {
 				return 5.0
 			}
@@ -1420,6 +1492,13 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			// over-extending into destructive Link/Tribute lines.
 			if st != nil && myMonsters >= 1 && (st.Turn == 1 || st.Phase == protocol.PhaseMain2) &&
 				hasEstablishedEndBoard(st, me, lookup) {
+				// An established interaction board is a good stopping point, but a
+				// live Extra Deck or engine extension should still be explored. This
+				// keeps a single negate plus an unused combo body from looking as good
+				// as a finished board in shallow rollouts.
+				if hasLiveMainPhaseCombo(pr, lookup) && st.Phase == protocol.PhaseMain1 && st.Turn == 1 {
+					return 2.4
+				}
 				return 4.2
 			}
 			return 1.2
@@ -1487,6 +1566,17 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 						}
 						return -3.0 // the solver omitted a crash or otherwise harmful attack
 					}
+					// A printed ATK comparison would undo the solver's decision
+					// to skip an attack into a battle-triggered equip.
+					if hasBattleEquip(st) && oppMonsters > 0 && !atkCard.DirectAttackable {
+						return -3
+					}
+					if atkCard.DirectAttackable {
+						if attacker, ok := attackerAt(st, me, atkCard.Sequence, atkCard.Code, lookup); ok &&
+							attacker.prot.Has(ProtOpponentNoBattleDamage) {
+							return -3.0
+						}
+					}
 				}
 				cd := lookup.Get(atkCard.Code)
 				myATK := int32(0)
@@ -1542,6 +1632,34 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 		}
 		if int(choice) < len(pr.Chains) {
 			ch := pr.Chains[choice]
+			if ch.Code == evenlyMatched && st != nil {
+				// During resolution we also control the copy played from hand.
+				ours := myMonsters + countSZone(st.Players[me])
+				if uint32(ch.Loc.Location) == protocol.LocationHand {
+					ours++
+				}
+				if oppMonsters+countSZone(st.Players[opp]) > ours {
+					return 14
+				}
+				return -2
+			}
+			// Counter Traps can negate an inherent Summon before a chain exists.
+			if topLink == nil && st != nil && st.TurnPlayer == opp && (ch.Code == solemnStrike || ch.Code == solemnJudgment || ch.Code == thunderKing) {
+				switch ch.Code {
+				case solemnStrike:
+					return 11
+				case solemnJudgment:
+					return 9
+				default:
+					return 7
+				}
+			}
+			if topIsOpponent && (ch.Code == darkBribe || ch.Code == solemnAccusation || ch.Code == redReboot) && !topLink.Negated {
+				return 10
+			}
+			if topLink != nil && !topIsOpponent && (ch.Code == mirrorForce || ch.Code == solemnAccusation || ch.Code == darkBribe || ch.Code == solemnJudgment || ch.Code == solemnStrike) {
+				return -4
+			}
 			cd := lookup.Get(ch.Code)
 			if cd == nil {
 				return 3.0
@@ -1928,7 +2046,7 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			if st != nil {
 				hint = st.LastSelectHint[me]
 			}
-			if isMaterialOrSummonHint(hint) {
+			if isMaterialOrSummonHint(hint) || hint == protocol.HintMsgAttackTarget {
 				return -1000.0
 			}
 			return 0.5
@@ -2028,8 +2146,11 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			}
 			uIdx := idx - len(pr.SelectCards)
 			if uIdx >= 0 && uIdx < len(pr.UnselectCards) {
-				// Strongly discourage unselecting to prevent select/unselect loops;
-				// use a tiny tie-breaker so unselecting a worse pick is preferred if forced.
+				// Undo is for dead ends. A legal forward step can have an
+				// arbitrarily high cost when the last material is a boss.
+				if len(pr.SelectCards) > 0 || pr.Finishable {
+					return -2000
+				}
 				undo := scoreSelectItemDelta(pr.UnselectCards[uIdx], me, opp, hint, st, lookup)
 				return -40.0 - 0.01*undo
 			}
@@ -2934,6 +3055,28 @@ func cardAcquireValue(cd *carddb.CardRecord, loc uint8, hint uint64) float64 {
 
 func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint64, st *state.BoardState, lookup *CardLookup) float64 {
 	ctrl := item.Loc.Controller & 0x1
+	// The server redacts even public opponent IDs in selection prompts.
+	// Resolve only visible field slots, leaving hidden targets anonymous.
+	if st != nil && item.Code == 0 && ctrl == opp {
+		var c *state.CardInstance
+		i := item.Loc.Sequence
+		switch uint32(item.Loc.Location) {
+		case protocol.LocationMZone:
+			if i < 7 {
+				c = st.Players[ctrl].MZone[i]
+			}
+		case protocol.LocationSZone:
+			if i < 8 {
+				c = st.Players[ctrl].SZone[i]
+			}
+		}
+		if isFaceUpFieldCard(c) {
+			item.Code = c.Code
+		}
+	}
+	if sc, ok := controlTarget(item, me, hint, st, lookup); ok {
+		return sc
+	}
 	var resolvingOwnEff MonsterEffectMask
 	var resolvingOwnCard *carddb.CardRecord
 	if hint == 0 && st != nil && lookup != nil {
@@ -3054,6 +3197,7 @@ func scoreBattleTarget(item protocol.SelectCardItem, me uint8, st *state.BoardSt
 	faceDown := (position&protocol.PosFaceDown) != 0 || (position&protocol.PosFaceUp) == 0 && (defCard == nil || !defCard.Public)
 	def := battleDefender{
 		seq:           int(item.Loc.Sequence),
+		shield:        hasEquip(st, ctrl, item.Loc.Sequence, moonMirrorShield),
 		code:          item.Code,
 		faceDown:      faceDown,
 		isAttack:      !faceDown && (position&protocol.PosFaceUpAttack) != 0,
@@ -3072,48 +3216,28 @@ func scoreBattleTarget(item protocol.SelectCardItem, me uint8, st *state.BoardSt
 		def.def = faceDownDefenseEstimate
 	}
 
+	if hasEquip(st, ctrl, item.Loc.Sequence, powerOfGuardians) {
+		def.atk += 500
+		def.def += 500
+		def.prot |= ProtBattleIndestructible
+	}
 	best := math.Inf(-1)
 	if st.ActiveAttackerSeq >= 0 && st.ActiveAttackerSeq < 7 {
-		if monster := st.Players[me&0x1].MZone[st.ActiveAttackerSeq]; monster != nil {
-			atk := effectiveAttackStat(monster, lookup)
-			aProt := lookup.Protection(monster.Code)
-			attReflect := aProt.Has(ProtReflectBattleDamage) || sideHasBattleReflectBackrow(st, me, monster.Code, lookup)
-			if atk > 0 || attReflect {
-				attacker := battleAttacker{
-					seq:           uint8(st.ActiveAttackerSeq),
-					code:          monster.Code,
-					atk:           atk,
-					reflectDamage: attReflect,
-					value:         cardRetentionValue(monster.Code, me, uint8(protocol.LocationMZone), uint32(st.ActiveAttackerSeq), st, lookup),
-					prot:          aProt,
-				}
-				if out := evaluateBattleOutcome(attacker, def); out.valid {
-					return 7.0 + out.scoreContribution + math.Min(threat, 10.0)*0.15
-				}
-				return 5.0 + math.Min(threat, 8.0)*0.1
+		if a, ok := attackerAt(st, me, uint8(st.ActiveAttackerSeq), 0, lookup); ok {
+			if out := evaluateBattleOutcome(a, def); out.valid {
+				return 7.0 + out.scoreContribution + math.Min(threat, 10.0)*0.15
 			}
+			return 5.0 + math.Min(threat, 8.0)*0.1
 		}
 	}
-	for seq, monster := range st.Players[me&0x1].MZone {
-		if monster == nil || (monster.Position&protocol.PosFaceUpAttack) == 0 || wasAttackedThisTurn(st, me, uint32(seq)) {
+	for seq, monster := range st.Players[me].MZone {
+		if monster == nil || monster.Position&protocol.PosFaceUpAttack == 0 || wasAttackedThisTurn(st, me, uint32(seq)) {
 			continue
 		}
-		atk := effectiveATK(monster, lookup)
-		aProt := lookup.Protection(monster.Code)
-		attReflect := aProt.Has(ProtReflectBattleDamage) || sideHasBattleReflectBackrow(st, me, monster.Code, lookup)
-		if atk <= 0 && !attReflect {
-			continue
-		}
-		attacker := battleAttacker{
-			seq:           uint8(seq),
-			code:          monster.Code,
-			atk:           atk,
-			reflectDamage: attReflect,
-			value:         cardRetentionValue(monster.Code, me, uint8(protocol.LocationMZone), uint32(seq), st, lookup),
-			prot:          aProt,
-		}
-		if out := evaluateBattleOutcome(attacker, def); out.valid && out.scoreContribution > best {
-			best = out.scoreContribution
+		if a, ok := attackerAt(st, me, uint8(seq), 0, lookup); ok {
+			if out := evaluateBattleOutcome(a, def); out.valid && out.scoreContribution > best {
+				best = out.scoreContribution
+			}
 		}
 	}
 	if math.IsInf(best, -1) {
@@ -3336,6 +3460,22 @@ func hasClearBoardLethal(st *state.BoardState, me uint8, lookup *CardLookup) boo
 	oppLP := st.Players[opp].LP
 	if oppLP <= 0 {
 		return false // Never skip MP1 if LP is 0 due to desync or cannot-lose-LP effect
+	}
+	if hasBattleEquip(st) {
+		// ATK can change with the chosen target. A single sorted list of
+		// printed ATK values cannot tell whether this board has lethal.
+		for _, m := range st.Players[opp].MZone {
+			if m != nil && !isFaceUpFieldCard(m) {
+				return false
+			}
+		}
+		bp := &protocol.SelectBattleCmdPrompt{PlayerID: me}
+		for i, m := range st.Players[me].MZone {
+			if m != nil && m.Position&protocol.PosFaceUpAttack != 0 && !wasAttackedThisTurn(st, me, uint32(i)) {
+				bp.Attackables = append(bp.Attackables, protocol.AttackableCard{Code: m.Code, Controller: me, Location: uint8(protocol.LocationMZone), Sequence: uint8(i)})
+			}
+		}
+		return SolveBattlePhase(st, me, bp, lookup).Lethal
 	}
 
 	type lethalAttacker struct {
@@ -3656,6 +3796,9 @@ func (l *CardLookup) LookupOptionText(desc uint64) string {
 }
 
 func scoreSelectOption(opt uint64, me, opp uint8, myMonsters, oppMonsters int, st *state.BoardState, lookup *CardLookup) float64 {
+	if sc, ok := controlOption(opt, me, st, lookup); ok {
+		return sc
+	}
 	txt := strings.ToLower(lookup.LookupOptionText(opt))
 	if txt == "" {
 		return 1.0
@@ -4135,6 +4278,7 @@ func hasEstablishedEndBoard(st *state.BoardState, me uint8, lookup *CardLookup) 
 	}
 	ps := &st.Players[me&0x1]
 	monCount := 0
+	interactive := 0
 	for _, m := range ps.MZone {
 		if m == nil || !isFaceUpFieldCard(m) {
 			continue
@@ -4145,11 +4289,18 @@ func hasEstablishedEndBoard(st *state.BoardState, me uint8, lookup *CardLookup) 
 				cd.Scores[carddb.IdxQuickDisruption] >= 0.5 || cd.Scores[carddb.IdxFloodgate] >= 0.5 ||
 				cd.Scores[carddb.IdxBossPayoff] >= 0.7 ||
 				strings.Contains(strings.ToLower(cd.Desc), "during the end phase") {
-				return true
+				interactive++
 			}
 		}
 	}
-	return monCount >= 2
+	if interactive > 0 || countLiveInterruptions(ps, lookup) > 0 {
+		return true
+	}
+	// Two ordinary bodies are only an established board when the player also
+	// retained a live hand trap or disruptive backrow. Otherwise the generic
+	// search should keep looking for the action that turns those bodies into a
+	// meaningful end board.
+	return monCount >= 2 && countDisruptionBuckets(ps, lookup) > 0
 }
 
 func hasOppContinuousOrBossThreat(st *state.BoardState, opp uint8, lookup *CardLookup) bool {

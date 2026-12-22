@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"encoding/csv"
 	"flag"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -14,6 +17,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,13 +33,7 @@ import (
 )
 
 type windbotSeat struct {
-	conn       net.Conn
-	seat       uint8
-	name       string
-	deckName   string
-	surrender  bool
-	retries    int
-	disconnect bool
+	conn net.Conn
 }
 
 func (w *windbotSeat) close() {
@@ -45,7 +44,7 @@ func (w *windbotSeat) close() {
 	}
 }
 
-func connectWindBot(ctx context.Context, windbotURL, botName, deckName string, seat uint8, oppName string) (*windbotSeat, error) {
+func connectWindBot(ctx context.Context, windbotURL, botName, deckName string, seat uint8, oppName string, deck *deckbuilder.Deck) (*windbotSeat, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("listen ephemeral tcp: %w", err)
@@ -83,12 +82,12 @@ func connectWindBot(ctx context.Context, windbotURL, botName, deckName string, s
 		return nil, fmt.Errorf("accept WindBot TCP: %w", err)
 	}
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
-	if err := handshakeWindBot(conn, seat, botName, oppName); err != nil {
+	if err := handshakeWindBot(conn, seat, botName, oppName, deck); err != nil {
 		conn.Close()
 		return nil, err
 	}
 	_ = conn.SetDeadline(time.Time{})
-	return &windbotSeat{conn: conn, seat: seat, name: botName, deckName: deckName}, nil
+	return &windbotSeat{conn: conn}, nil
 }
 
 func readWindBotResponse(w *windbotSeat, prompt protocol.Prompt, timeout time.Duration) ([]byte, error) {
@@ -97,15 +96,13 @@ func readWindBotResponse(w *windbotSeat, prompt protocol.Prompt, timeout time.Du
 	for {
 		op, payload, err := readClassicPacket(w.conn)
 		if err != nil {
-			w.disconnect = true
 			return nil, err
 		}
 		switch op {
 		case ctosResponse:
 			return translateClassicResponseToEDOPro(prompt, payload), nil
 		case ctosSurrender:
-			w.surrender = true
-			return nil, fmt.Errorf("windbot surrendered")
+			return nil, fmt.Errorf("WindBot surrendered without a core win message")
 		case ctosChat, ctosTimeConfirm:
 			continue
 		default:
@@ -114,27 +111,22 @@ func readWindBotResponse(w *windbotSeat, prompt protocol.Prompt, timeout time.Du
 	}
 }
 
-func fallbackPromptResponse(p protocol.Prompt, declarable []protocol.DeclarableCard) []byte {
-	legal, err := protocol.LegalResponses(p, declarable)
-	if err == nil && len(legal) > 0 {
-		switch p.(type) {
-		case *protocol.SelectChainPrompt, *protocol.SelectCardPrompt, *protocol.SelectTributePrompt, *protocol.SelectUnselectCardPrompt:
-			return legal[len(legal)-1]
-		}
-		return legal[0]
-	}
-	return protocol.EncodeI32Response(0)
+func duelSeed(base uint64, name string, pair uint64) [4]uint64 {
+	h := fnv.New64a()
+	h.Write([]byte(name))
+	r := rand.NewPCG(base^h.Sum64(), pair)
+	return [4]uint64{r.Uint64(), r.Uint64(), r.Uint64(), r.Uint64()}
 }
 
 type gameStats struct {
-	winner         int // 0 = seat 0, 1 = seat 1, -1 = draw
-	edopbotWon     int // +1 edopbot, -1 windbot, 0 draw
-	turns          int
-	lp0, lp1       int32
-	edopbotRetries int
-	windbotRetries int
-	elapsed        time.Duration
-	reason         string
+	decisions  int
+	endCode    int
+	winner     int // 0 or 1 = winning seat, 2 = draw, -1 = incomplete
+	edopbotWon int // +1 edopbot, -1 windbot, 0 draw
+	turns      int
+	lp0, lp1   int32
+	elapsed    time.Duration
+	reason     string
 }
 
 func playOneGame(
@@ -145,7 +137,8 @@ func playOneGame(
 	oppProfiles map[string][]uint32,
 	windbotURL string,
 	windbotDeckName string,
-	ydkDeck *deckbuilder.Deck,
+	edopDeck *deckbuilder.Deck,
+	windbotDeck *deckbuilder.Deck,
 	mode string, // "edopbot-vs-windbot" or "windbot-vs-windbot"
 	edopbotSeat int, // 0 or 1 (ignored in windbot-vs-windbot)
 	gameSeed [4]uint64,
@@ -166,12 +159,16 @@ func playOneGame(
 	var boards [2]*state.BoardState
 	var liveCtxs [2]*search.LiveContext
 	var guards [2]*botrunner.IdleCycleDetector
+	gameDecks := [2]*deckbuilder.Deck{windbotDeck, windbotDeck}
+	if mode == "edopbot-vs-windbot" {
+		gameDecks[edopbotSeat] = edopDeck
+	}
 	seatNames := [2]string{"EDOPBot", "WindBot"}
 
 	if mode == "windbot-vs-windbot" {
 		seatNames = [2]string{"WindBot0", "WindBot1"}
 		for p := 0; p < 2; p++ {
-			w, err := connectWindBot(gameCtx, windbotURL, seatNames[p], windbotDeckName, uint8(p), seatNames[1-p])
+			w, err := connectWindBot(gameCtx, windbotURL, seatNames[p], windbotDeckName, uint8(p), seatNames[1-p], windbotDeck)
 			if err != nil {
 				for q := 0; q < p; q++ {
 					wb[q].close()
@@ -184,7 +181,7 @@ func playOneGame(
 		wbSeat := 1 - edopbotSeat
 		seatNames[edopbotSeat] = "EDOPBot"
 		seatNames[wbSeat] = "WindBot"
-		w, err := connectWindBot(gameCtx, windbotURL, "WindBot", windbotDeckName, uint8(wbSeat), "EDOPBot")
+		w, err := connectWindBot(gameCtx, windbotURL, "WindBot", windbotDeckName, uint8(wbSeat), "EDOPBot", windbotDeck)
 		if err != nil {
 			return gameStats{winner: -1, elapsed: time.Since(start), reason: fmt.Sprintf("wb connect err: %v", err)}
 		}
@@ -194,11 +191,11 @@ func playOneGame(
 		boards[edopbotSeat].SelfPlayer = uint8(edopbotSeat)
 		boards[edopbotSeat].Players[0].LP = 8000
 		boards[edopbotSeat].Players[1].LP = 8000
-		boards[edopbotSeat].Players[0].DeckCount = len(ydkDeck.Main)
-		boards[edopbotSeat].Players[1].DeckCount = len(ydkDeck.Main)
+		boards[edopbotSeat].Players[0].DeckCount = len(gameDecks[0].Main)
+		boards[edopbotSeat].Players[1].DeckCount = len(gameDecks[1].Main)
 		liveCtxs[edopbotSeat] = &search.LiveContext{
-			SelfMainDeck:    append([]uint32(nil), ydkDeck.Main...),
-			SelfExtraDeck:   append([]uint32(nil), ydkDeck.Extra...),
+			SelfMainDeck:    append([]uint32(nil), gameDecks[edopbotSeat].Main...),
+			SelfExtraDeck:   append([]uint32(nil), gameDecks[edopbotSeat].Extra...),
 			OppDeckProfiles: oppProfiles,
 		}
 		guards[edopbotSeat] = botrunner.NewIdleCycleDetector()
@@ -207,18 +204,17 @@ func playOneGame(
 		wb[0].close()
 		wb[1].close()
 	}()
-
 	// Track canonical board state for turn/LP/replay reporting.
 	obsBoard := state.NewBoardState()
 	obsBoard.Players[0].LP = 8000
 	obsBoard.Players[1].LP = 8000
-	obsBoard.Players[0].DeckCount = len(ydkDeck.Main)
-	obsBoard.Players[1].DeckCount = len(ydkDeck.Main)
+	obsBoard.Players[0].DeckCount = len(gameDecks[0].Main)
+	obsBoard.Players[1].DeckCount = len(gameDecks[1].Main)
 
 	// Send MSG_START to WindBot seat(s).
 	for p := 0; p < 2; p++ {
 		if wb[p] != nil {
-			if err := sendClassicStart(wb[p].conn, uint8(p), len(ydkDeck.Main), len(ydkDeck.Extra), len(ydkDeck.Main), len(ydkDeck.Extra)); err != nil {
+			if err := sendClassicStart(wb[p].conn, uint8(p), len(gameDecks[0].Main), len(gameDecks[0].Extra), len(gameDecks[1].Main), len(gameDecks[1].Extra)); err != nil {
 				return gameStats{winner: -1, elapsed: time.Since(start), reason: fmt.Sprintf("sendStart err: %v", err)}
 			}
 		}
@@ -231,8 +227,8 @@ func playOneGame(
 		LP:        [2]uint32{8000, 8000},
 		StartHand: [2]uint32{5, 5},
 		DrawCount: [2]uint32{1, 1},
-		MainDeck:  [2][]uint32{ydkDeck.Main, ydkDeck.Main},
-		ExtraDeck: [2][]uint32{ydkDeck.Extra, ydkDeck.Extra},
+		MainDeck:  [2][]uint32{deckbuilder.ShuffledMain(gameDecks[0].Main, gameSeed[0], gameSeed[1]), deckbuilder.ShuffledMain(gameDecks[1].Main, gameSeed[2], gameSeed[3])},
+		ExtraDeck: [2][]uint32{gameDecks[0].Extra, gameDecks[1].Extra},
 	}
 
 	var result gameStats
@@ -251,19 +247,26 @@ func playOneGame(
 
 		var traceWriter *search.TraceWriter
 		if tracePath != "" {
-			if tw, terr := search.NewTraceWriter(tracePath); terr == nil {
-				traceWriter = tw
-				defer traceWriter.Close()
+			traceWriter, err = search.NewTraceWriter(tracePath)
+			if err != nil {
+				result = gameStats{winner: -1, elapsed: time.Since(start), reason: fmt.Sprintf("open trace: %v", err)}
+				return
 			}
+			defer func() {
+				if err := traceWriter.Close(); err != nil {
+					result.winner = -1
+					result.reason = fmt.Sprintf("close trace: %v", err)
+				}
+			}()
 		}
 
 		startBody := make([]byte, 17)
 		binary.LittleEndian.PutUint32(startBody[1:5], 8000)
 		binary.LittleEndian.PutUint32(startBody[5:9], 8000)
-		binary.LittleEndian.PutUint16(startBody[9:11], uint16(len(ydkDeck.Main)))
-		binary.LittleEndian.PutUint16(startBody[11:13], uint16(len(ydkDeck.Extra)))
-		binary.LittleEndian.PutUint16(startBody[13:15], uint16(len(ydkDeck.Main)))
-		binary.LittleEndian.PutUint16(startBody[15:17], uint16(len(ydkDeck.Extra)))
+		binary.LittleEndian.PutUint16(startBody[9:11], uint16(len(gameDecks[0].Main)))
+		binary.LittleEndian.PutUint16(startBody[11:13], uint16(len(gameDecks[0].Extra)))
+		binary.LittleEndian.PutUint16(startBody[13:15], uint16(len(gameDecks[1].Main)))
+		binary.LittleEndian.PutUint16(startBody[15:17], uint16(len(gameDecks[1].Extra)))
 		recorded := []replay.Packet{{Message: protocol.MsgStart, Body: startBody}}
 
 		res, err := duel.Step()
@@ -273,11 +276,11 @@ func playOneGame(
 		}
 
 		winner := -1
-		edopRetries := 0
-		wbRetries := 0
 		decisionSteps := 0
-		var lastSig uint64
-		repeatCount := 0
+		var previousPlayer byte
+		var recent [6]string
+		var previousPrompt protocol.Prompt
+		endCode := -1
 		hardLimit := maxSteps * 6
 		if hardLimit < 1500 {
 			hardLimit = 1500
@@ -305,7 +308,8 @@ func playOneGame(
 					sawRetry = true
 					continue
 				}
-				if f.Type == protocol.MsgWin && len(f.Body) >= 1 && (f.Body[0] == 0 || f.Body[0] == 1) {
+				if f.Type == protocol.MsgWin && len(f.Body) >= 2 && f.Body[0] <= 2 {
+					endCode = int(f.Body[1])
 					winner = int(f.Body[0])
 				}
 				if !protocol.IsPromptMsgType(f.Type) {
@@ -313,102 +317,76 @@ func playOneGame(
 					recorded = append(recorded, replay.Packet{Message: f.Type, Body: bodyCopy})
 					obsBoard.ApplyMsg(f)
 					for p := 0; p < 2; p++ {
+						visible, ok := protocol.ViewerMessage(f, byte(p))
+						if !ok {
+							continue
+						}
 						if boards[p] != nil {
-							boards[p].ApplyMsg(f)
+							boards[p].ApplyMsg(visible)
 						}
 						if wb[p] != nil {
-							if cBody, ok := translateNonPromptToClassic(f, uint8(p)); ok {
-								_ = sendGameMsg(wb[p].conn, f.Type, cBody)
+							if cBody, ok := translateNonPromptToClassic(visible, uint8(p)); ok {
+								if err := sendGameMsg(wb[p].conn, f.Type, cBody); err != nil && winner == -1 {
+									result.reason = fmt.Sprintf("WindBot message %d: %v", f.Type, err)
+								}
 							}
 						}
 					}
 				} else {
 					if pr, perr := protocol.ParsePrompt(f); perr == nil {
 						pendingPrompt = pr
+						protocol.MaskSelection(pr)
+					} else {
+						result.reason = fmt.Sprintf("parse prompt %d: %v", f.Type, perr)
 					}
 				}
 			}
 
-			if winner != -1 || res.Status == ocgcore.StatusEnd || pendingPrompt == nil {
-				break
-			}
-
-			ap := pendingPrompt.Player() & 0x1
 			if sawRetry {
-				if wb[ap] != nil {
-					wbRetries++
-					wb[ap].retries++
-					if verbose {
-						log.Printf("  [RETRY] WindBot seat=%d prompt=%T", ap, pendingPrompt)
-					}
-				} else {
-					edopRetries++
-					if verbose {
-						log.Printf("  [RETRY] EDOPBot seat=%d prompt=%T", ap, pendingPrompt)
-					}
-				}
-			}
-
-			sig := (uint64(obsBoard.Turn) << 24) ^ (uint64(obsBoard.Phase) << 16) ^ (uint64(ap) << 8) ^ uint64(pendingPrompt.MsgType())
-			if sig == lastSig {
-				repeatCount++
-			} else {
-				lastSig = sig
-				repeatCount = 0
-			}
-			if repeatCount >= 24 {
-				result.reason = fmt.Sprintf("repeat loop (%T)", pendingPrompt)
+				result.reason = fmt.Sprintf("rejected response from seat %d (%T)", previousPlayer, previousPrompt)
+				winner = -1
 				break
 			}
-
+			if winner != -1 || res.Status == ocgcore.StatusEnd || pendingPrompt == nil || result.reason != "" {
+				break
+			}
+			ap := pendingPrompt.Player() & 1
+			previousPlayer, previousPrompt = ap, pendingPrompt
 			var resp []byte
-			if wb[ap] != nil {
-				if sawRetry || repeatCount >= 12 {
-					resp = fallbackPromptResponse(pendingPrompt, lookup.Declarable)
-				} else {
-					// Refresh WindBot's view of all zones before sending prompt.
-					if err := sendRefreshAll(wb[ap].conn, duel, ap); err != nil {
-						result.reason = fmt.Sprintf("wb refresh err: %v", err)
-						break
-					}
-					cPrompt, err := encodeClassicPrompt(pendingPrompt)
-					if err != nil {
-						result.reason = fmt.Sprintf("encode prompt %T: %v", pendingPrompt, err)
-						break
-					}
-					if err := sendGameMsg(wb[ap].conn, pendingPrompt.MsgType(), cPrompt); err != nil {
-						result.reason = fmt.Sprintf("send prompt err: %v", err)
-						break
-					}
-					resp, err = readWindBotResponse(wb[ap], pendingPrompt, 10*time.Second)
-					if err != nil {
-						if wb[ap].surrender {
-							winner = int(1 - ap)
-							result.reason = "windbot surrender"
-							break
-						}
-						result.reason = fmt.Sprintf("wb read err (%T): %v", pendingPrompt, err)
-						break
-					}
+			if ch, ok := pendingPrompt.(*protocol.SelectChainPrompt); ok && len(ch.Chains) == 0 {
+				// Both clients have exactly one legal response to an empty chain.
+				resp = protocol.EncodeI32Response(-1)
+			} else if wb[ap] != nil {
+				// Refresh WindBot's view of all zones before sending prompt.
+				if err := sendRefreshAll(wb[ap].conn, duel, ap); err != nil {
+					result.reason = fmt.Sprintf("wb refresh err: %v", err)
+					break
+				}
+				cPrompt, err := encodeClassicPrompt(pendingPrompt)
+				if err != nil {
+					result.reason = fmt.Sprintf("encode prompt %T: %v", pendingPrompt, err)
+					break
+				}
+				if err := sendGameMsg(wb[ap].conn, pendingPrompt.MsgType(), cPrompt); err != nil {
+					result.reason = fmt.Sprintf("send prompt err: %v", err)
+					break
+				}
+				resp, err = readWindBotResponse(wb[ap], pendingPrompt, 10*time.Second)
+				if err != nil {
+					result.reason = fmt.Sprintf("wb read err (%T): %v", pendingPrompt, err)
+					break
 				}
 			} else {
-				// EDOPBot seat! Refresh EDOPBot's board from ocgcore just like live server UpdateData would
-				// (using strict visibility: SyncFromDuel? No, SyncFromDuel sees everything — wait, let's check!)
-				// Actually arena.exe relies on ApplyMsg (with no SyncFromDuel), OR live EDOPro server sends UpdateData!
-				// Let's keep parity with arena.exe: ApplyMsg + SyncFromDuel ONLY for own hand/field/grave/removed/extra + opp public!
-				// Even better: refresh public stats (ATK/DEF/Level/Position/Overlays) via QueryLocation respecting visibility!
-				syncVisibleBoard(boards[ap], duel, ap)
+				if err := syncVisibleBoard(boards[ap], duel, ap); err != nil {
+					result.reason = fmt.Sprintf("CPU refresh: %v", err)
+					break
+				}
 
-				var sres search.SearchResult
-				var serr error
-				if sawRetry || repeatCount >= 12 {
-					resp = fallbackPromptResponse(pendingPrompt, lookup.Declarable)
-				} else {
-					sres, serr = engines[ap].ChooseAction(gameCtx, boards[ap], pendingPrompt, nil, nil, liveCtxs[ap])
-					resp = sres.Response
-					if serr != nil || len(resp) == 0 {
-						resp = fallbackPromptResponse(pendingPrompt, lookup.Declarable)
-					}
+				sres, serr := engines[ap].ChooseAction(gameCtx, boards[ap], pendingPrompt, nil, nil, liveCtxs[ap])
+				resp = sres.Response
+				if serr != nil || len(resp) == 0 {
+					result.reason = fmt.Sprintf("CPU choice %T: %v", pendingPrompt, serr)
+					break
 				}
 				cycleBroke := false
 				if idle, ok := pendingPrompt.(*protocol.SelectIdleCmdPrompt); ok {
@@ -417,17 +395,17 @@ func playOneGame(
 						cycleBroke = true
 					}
 				}
-				isTrivial := false
-				if ch, ok := pendingPrompt.(*protocol.SelectChainPrompt); ok && len(ch.Chains) == 0 {
-					isTrivial = true
-				}
-				if !isTrivial && traceWriter != nil {
+				if traceWriter != nil {
 					oppArch := ""
 					if liveCtxs[ap] != nil {
 						oppArch, _ = search.InferOpponentArchetype(boards[ap], 1-ap, liveCtxs[ap], lookup)
 					}
-					_ = traceWriter.Record(search.BuildDecisionTraceEntry(decisionSteps+1, boards[ap], pendingPrompt, sres, resp, lookup, oppArch, cycleBroke))
+					if err := traceWriter.Record(search.BuildDecisionTraceEntry(decisionSteps+1, boards[ap], pendingPrompt, sres, resp, lookup, oppArch, cycleBroke)); err != nil {
+						result.reason = fmt.Sprintf("write trace: %v", err)
+						break
+					}
 				}
+				botrunner.RecordDecision(boards[ap], pendingPrompt, resp, lookup)
 			}
 
 			isTrivialChain := false
@@ -435,14 +413,15 @@ func playOneGame(
 				isTrivialChain = true
 			}
 			if !isTrivialChain {
+				if verbose {
+					recent[decisionSteps%len(recent)] = fmt.Sprintf("%d/%s", ap, search.CanonicalActionKey(pendingPrompt, resp))
+				}
 				decisionSteps++
 			}
 
 			if err := duel.Respond(resp); err != nil {
-				if err2 := duel.Respond(fallbackPromptResponse(pendingPrompt, lookup.Declarable)); err2 != nil {
-					result.reason = fmt.Sprintf("Respond err: %v", err2)
-					break
-				}
+				result.reason = fmt.Sprintf("Respond: %v", err)
+				break
 			}
 			res, err = duel.Step()
 			if err != nil {
@@ -451,15 +430,26 @@ func playOneGame(
 			}
 		}
 
+		if winner < 0 && result.reason == "" {
+			result.reason = "no win message"
+			if decisionSteps >= maxSteps {
+				result.reason = "decision limit"
+			}
+			if verbose {
+				result.reason += fmt.Sprintf(" (last actions %v)", recent)
+			}
+		}
 		if replayPath != "" && len(recorded) > 1 {
-			_ = os.MkdirAll(filepath.Dir(replayPath), 0o755)
-			_ = replay.WriteYRPXWithMeta(replayPath, replay.YRPXMeta{
+			if err := replay.WriteYRPXWithMeta(replayPath, replay.YRPXMeta{
 				Player0:   seatNames[0],
 				Player1:   seatNames[1],
 				DuelFlags: duelCfg.Flags,
 				Seed:      gameSeed,
 				Timestamp: uint32(time.Now().Unix()),
-			}, recorded)
+			}, recorded); err != nil {
+				winner = -1
+				result.reason = fmt.Sprintf("write replay: %v", err)
+			}
 		}
 
 		edopWon := 0
@@ -471,15 +461,14 @@ func playOneGame(
 			}
 		}
 		result = gameStats{
-			winner:         winner,
-			edopbotWon:     edopWon,
-			turns:          obsBoard.Turn,
-			lp0:            obsBoard.Players[0].LP,
-			lp1:            obsBoard.Players[1].LP,
-			edopbotRetries: edopRetries,
-			windbotRetries: wbRetries,
-			elapsed:        time.Since(start),
-			reason:         result.reason,
+			decisions: decisionSteps, endCode: endCode,
+			winner:     winner,
+			edopbotWon: edopWon,
+			turns:      obsBoard.Turn,
+			lp0:        obsBoard.Players[0].LP,
+			lp1:        obsBoard.Players[1].LP,
+			elapsed:    time.Since(start),
+			reason:     result.reason,
 		}
 	}()
 
@@ -489,10 +478,7 @@ func playOneGame(
 
 // syncVisibleBoard feeds standard EDOPro MSG_UPDATE_DATA frames into EDOPBot's BoardState,
 // strictly masking opponent's hidden zones (identical to what an EDOPro server sends).
-func syncVisibleBoard(bs *state.BoardState, duel *ocgcore.Duel, self uint8) {
-	if bs == nil {
-		return
-	}
+func syncVisibleBoard(bs *state.BoardState, duel *ocgcore.Duel, self uint8) error {
 	locs := []uint32{
 		protocol.LocationMZone,
 		protocol.LocationSZone,
@@ -509,15 +495,20 @@ func syncVisibleBoard(bs *state.BoardState, duel *ocgcore.Duel, self uint8) {
 			}
 			cards, err := duel.QueryLocation(p, loc, fullEDOQueryMask)
 			if err != nil {
-				continue
+				return fmt.Errorf("player %d location %d: %w", p, loc, err)
 			}
 			masked := encodeClassicUpdateData(p, loc, self, cards)
 			bs.ApplyMsgWithDialect(protocol.RawMsg{Type: protocol.MsgUpdateData, Body: masked}, protocol.DialectYGOPro)
 		}
 	}
+	return nil
 }
 
 func startWindBotServer(ctx context.Context, exePath, cdbPath string, port int) (*exec.Cmd, string, error) {
+	exePath, err := filepath.Abs(exePath)
+	if err != nil {
+		return nil, "", err
+	}
 	dir := filepath.Dir(exePath)
 	absCDB, err := filepath.Abs(cdbPath)
 	if err != nil {
@@ -531,8 +522,10 @@ func startWindBotServer(ctx context.Context, exePath, cdbPath string, port int) 
 	)
 	cmd.Dir = dir
 	// Discard noisy logs unless debugging.
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
+	if os.Getenv("WINDBOT_DEBUG") != "" {
+		cmd.Stdout = os.Stderr
+		cmd.Stderr = os.Stderr
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, "", fmt.Errorf("start WindBot server: %w", err)
 	}
@@ -552,49 +545,44 @@ func startWindBotServer(ctx context.Context, exePath, cdbPath string, port int) 
 	return nil, "", fmt.Errorf("WindBot server failed to become ready on %s", baseURL)
 }
 
-// windbotDeckFile resolves a WindBot executor name to its AI_*.ydk path in windbotDecksDir.
-func resolveWindBotYDK(decksDir, deckName string) (string, error) {
-	special := map[string]string{
-		"Blue-Eyes":        "AI_BlueEyes.ydk",
-		"Level VIII":       "AI_Level8.ydk",
-		"Rank V":           "AI_Rank5.ydk",
-		"Toadally Awesome": "AI_ToadallyAwesome.ydk",
-		"Zexal Weapons":    "AI_ZexalWeapons.ydk",
-		"MathMech":         "AI_Mathmech.ydk",
-		"TimeThief":        "AI_Timethief.ydk",
-	}
-	if fn, ok := special[deckName]; ok {
-		p := filepath.Join(decksDir, fn)
-		if _, err := os.Stat(p); err == nil {
-			return p, nil
-		}
-	}
-	direct := filepath.Join(decksDir, "AI_"+deckName+".ydk")
-	if _, err := os.Stat(direct); err == nil {
-		return direct, nil
-	}
-	// Case-insensitive search fallback
-	entries, err := os.ReadDir(decksDir)
+// WindBot selects executors by exact, case-sensitive attribute names.
+func windbotRoster(dir string) (map[string]string, error) {
+	aliases := map[string]string{"BlueEyes": "Blue-Eyes", "Level8": "Level VIII", "Rank5": "Rank V", "ToadallyAwesome": "Toadally Awesome", "ZexalWeapons": "Zexal Weapons", "Mathmech": "MathMech", "Timethief": "TimeThief"}
+	paths, err := filepath.Glob(filepath.Join(dir, "AI_*.ydk"))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	want := strings.ToLower("AI_" + strings.ReplaceAll(strings.ReplaceAll(deckName, "-", ""), " ", "") + ".ydk")
-	for _, e := range entries {
-		if strings.ToLower(e.Name()) == want {
-			return filepath.Join(decksDir, e.Name()), nil
+	roster := make(map[string]string)
+	for _, path := range paths {
+		name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "AI_"), ".ydk")
+		if alias := aliases[name]; alias != "" {
+			name = alias
 		}
+		roster[name] = path
 	}
-	return "", fmt.Errorf("could not find WindBot YDK for %q in %s", deckName, decksDir)
+	if len(roster) == 0 {
+		return nil, fmt.Errorf("no AI decks in %s", dir)
+	}
+	return roster, nil
+}
+
+func gamePath(dir, name string, game int, ext string) string {
+	if dir == "" {
+		return ""
+	}
+	stem := strings.NewReplacer(" ", "_", "-", "_").Replace(name)
+	return filepath.Join(dir, fmt.Sprintf("%s_g%02d.%s", stem, game, ext))
 }
 
 func main() {
 	windbotExe := flag.String("windbot-exe", "", "Path to WindBot.exe")
 	windbotPort := flag.Int("windbot-port", 17922, "Port for managed WindBot HTTP server")
 	mode := flag.String("mode", "edopbot-vs-windbot", "Mode: edopbot-vs-windbot or windbot-vs-windbot")
-	decksCSV := flag.String("decks", "Blue-Eyes,SkyStriker,Labrynth,Swordsoul,Albaz,Kashtira,CyberDragon,DarkMagician", "Comma-separated WindBot deck names")
+	decksCSV := flag.String("decks", "Blue-Eyes,SkyStriker,Labrynth,Swordsoul,Albaz,Kashtira,CyberDragon,DarkMagician", "Comma-separated executor names or all")
+	edopDeckPath := flag.String("edop-deck", "", "Optional .ydk path for EDOPBot; defaults to the selected WindBot deck")
 	games := flag.Int("games", 4, "Games per deck (even number recommended with -paired)")
 	paired := flag.Bool("paired", true, "Paired seeds with swapped seats")
-	think := flag.Duration("think", 200*time.Millisecond, "EDOPBot think budget per decision")
+	think := flag.Duration("think", 200*time.Millisecond, "Search budget per decision (0 = tactical scoring without simulations)")
 	gameTimeout := flag.Duration("game-timeout", 45*time.Second, "Per-game wall clock timeout")
 	maxSteps := flag.Int("max-steps", 600, "Max decision steps per duel")
 	seed := flag.Uint64("seed", 2026, "Base deterministic RNG seed")
@@ -607,24 +595,30 @@ func main() {
 	replayDir := flag.String("replay-dir", "", "Optional directory to save .yrpX replays")
 	traceDir := flag.String("trace-dir", "", "Optional directory to save EDOPBot JSONL traces")
 	verbose := flag.Bool("verbose", false, "Verbose per-game diagnostics")
+	csvPath := flag.String("csv", "", "Per-duel CSV results")
+	audit := flag.String("audit", "", "Verify an existing full paired run and write a per-executor CSV to this path")
+	source := flag.String("windbot-source", "third_party/ice-windbot", "IceYGO/windbot source checkout for -audit")
 	flag.Parse()
+	if *games <= 0 || *parallel <= 0 || *maxSteps <= 0 || *gameTimeout <= 0 || *think < 0 || (*mode != "edopbot-vs-windbot" && *mode != "windbot-vs-windbot") {
+		log.Fatal("invalid benchmark settings")
+	}
 
 	if *windbotExe == "" {
 		log.Fatalf("-windbot-exe is required")
 	}
+	decksDir := filepath.Join(filepath.Dir(*windbotExe), "Decks")
+	if *audit != "" {
+		if *mode != "edopbot-vs-windbot" || !*paired || *games%2 != 0 || *csvPath == "" || *replayDir == "" || *csvPath == *audit {
+			log.Fatal("-audit needs a paired CPU run, even -games, -csv, -replay-dir and a separate output file")
+		}
+		if err := auditRun(*source, decksDir, *edopDeckPath, *csvPath, *replayDir, *audit, *seed, *games); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-
-	wbCmd, wbURL, err := startWindBotServer(ctx, *windbotExe, *cdbPath, *windbotPort)
-	if err != nil {
-		log.Fatalf("startWindBotServer: %v", err)
-	}
-	defer func() {
-		if wbCmd.Process != nil {
-			_ = wbCmd.Process.Kill()
-		}
-	}()
 
 	lookup, err := search.LoadCardLookup(*indexPath)
 	if err != nil {
@@ -664,149 +658,166 @@ func main() {
 		env.Close()
 	}()
 
-	decksDir := filepath.Join(filepath.Dir(*windbotExe), "Decks")
+	var customEdopDeck *deckbuilder.Deck
+	if strings.TrimSpace(*edopDeckPath) != "" {
+		customEdopDeck, err = deckbuilder.LoadYDK(*edopDeckPath)
+		if err != nil {
+			log.Fatalf("LoadYDK(-edop-deck=%s): %v", *edopDeckPath, err)
+		}
+	}
+	roster, err := windbotRoster(decksDir)
+	if err != nil {
+		log.Fatal(err)
+	}
 	var deckNames []string
 	for _, s := range strings.Split(*decksCSV, ",") {
 		s = strings.TrimSpace(s)
-		if s != "" {
+		if s == "all" {
+			for name := range roster {
+				deckNames = append(deckNames, name)
+			}
+			slices.Sort(deckNames)
+		} else if s != "" {
 			deckNames = append(deckNames, s)
 		}
 	}
 
-	fmt.Printf("=== WindBot Benchmark (%s) | %d decks x %d games | think=%s | paired=%v | parallel=%d ===\n",
-		*mode, len(deckNames), *games, *think, *paired, *parallel)
+	edopDeckLabel := "selected WindBot deck"
+	if customEdopDeck != nil {
+		edopDeckLabel = *edopDeckPath
+	}
+	fmt.Printf("=== WindBot Benchmark (%s) | %d decks x %d games | EDOP deck=%s | think=%s | paired=%v | parallel=%d ===\n",
+		*mode, len(deckNames), *games, edopDeckLabel, *think, *paired, *parallel)
 
-	totalEdopW, totalWbW, totalDraws, totalWbRetries, totalEdopRetries := 0, 0, 0, 0, 0
-
-	for di, dname := range deckNames {
-		ydkPath, err := resolveWindBotYDK(decksDir, dname)
-		if err != nil {
-			fmt.Printf("[%-18s] SKIP: %v\n", dname, err)
-			continue
-		}
-		deck, err := deckbuilder.LoadYDK(ydkPath)
-		if err != nil {
-			fmt.Printf("[%-18s] SKIP LoadYDK: %v\n", dname, err)
-			continue
-		}
-
-		results := make([]gameStats, *games)
-		sem := make(chan struct{}, *parallel)
-		var wg sync.WaitGroup
-		for g := 1; g <= *games; g++ {
-			wg.Add(1)
-			sem <- struct{}{}
-			go func(g int) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				edopSeat := 0
-				if *paired && g%2 == 0 {
-					edopSeat = 1
+	if len(deckNames) == 0 {
+		log.Fatal("empty roster")
+	}
+	decks := map[string]*deckbuilder.Deck{}
+	validate := func(deck *deckbuilder.Deck) {
+		for _, list := range [][]uint32{deck.Main, deck.Extra} {
+			for _, id := range list {
+				if lookup.Get(id) == nil {
+					log.Fatalf("%s: missing card %d in index", deck.Name, id)
 				}
-				seedIdx := uint64(g)
+			}
+		}
+	}
+	if customEdopDeck != nil {
+		validate(customEdopDeck)
+	}
+	for _, name := range deckNames {
+		path, ok := roster[name]
+		if !ok || decks[name] != nil {
+			log.Fatalf("unknown or duplicate WindBot executor %q", name)
+		}
+		deck, err := deckbuilder.LoadYDK(path)
+		if err != nil {
+			log.Fatal(err)
+		}
+		validate(deck)
+		decks[name] = deck
+	}
+	var report *csv.Writer
+	if *csvPath != "" {
+		file, err := os.Create(*csvPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer file.Close()
+		report = csv.NewWriter(file)
+		report.Write([]string{"executor", "game", "seed", "seat", "result", "turns", "lp0", "lp1", "decisions", "win_reason", "error"})
+	}
+	wbCmd, wbURL, err := startWindBotServer(ctx, *windbotExe, *cdbPath, *windbotPort)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() { wbCmd.Process.Kill(); wbCmd.Wait() }()
+	type match struct {
+		name       string
+		game, seat int
+		stats      gameStats
+	}
+	results := make(chan match, *parallel)
+	jobs := make(chan match)
+	var wg sync.WaitGroup
+	for range *parallel {
+		wg.Go(func() {
+			for m := range jobs {
+				deck := decks[m.name]
+				botDeck := deck
+				if customEdopDeck != nil {
+					botDeck = customEdopDeck
+				}
+				pair := m.game
 				if *paired {
-					seedIdx = uint64((g + 1) / 2)
+					pair = (m.game + 1) / 2
+					m.seat = (m.game - 1) % 2
 				}
-				deckSalt := uint64(di+1) * 100003
-				gameSeed := [4]uint64{
-					*seed + deckSalt + seedIdx*1009,
-					*seed + deckSalt + seedIdx*2017 + 17,
-					*seed + deckSalt + seedIdx*3023 + 31,
-					*seed + deckSalt + seedIdx*4049 + 73,
-				}
-				rPath, tPath := "", ""
-				safeName := strings.ReplaceAll(strings.ReplaceAll(dname, " ", "_"), "-", "_")
-				if *replayDir != "" {
-					rPath = filepath.Join(*replayDir, fmt.Sprintf("%s_g%02d.yrpX", safeName, g))
-				}
-				if *traceDir != "" {
-					_ = os.MkdirAll(*traceDir, 0o755)
-					tPath = filepath.Join(*traceDir, fmt.Sprintf("%s_g%02d.trace.jsonl", safeName, g))
-				}
-				workersPerGame := numWorkers / *parallel
-				if workersPerGame < 1 {
-					workersPerGame = 1
-				}
-				results[g-1] = playOneGame(
-					ctx, env, pool, lookup, oppProfiles, wbURL, dname, deck,
-					*mode, edopSeat, gameSeed, *think, workersPerGame, *gameTimeout, *maxSteps,
-					rPath, tPath, *verbose,
-				)
-			}(g)
+				gameSeed := duelSeed(*seed, m.name, uint64(pair))
+				m.stats = playOneGame(ctx, env, pool, lookup, oppProfiles, wbURL, m.name, botDeck, deck, *mode, m.seat, gameSeed, *think, max(1, numWorkers / *parallel), *gameTimeout, *maxSteps, gamePath(*replayDir, m.name, m.game, "yrpX"), gamePath(*traceDir, m.name, m.game, "trace.jsonl"), *verbose)
+				results <- m
+			}
+		})
+	}
+	go func() {
+		for _, name := range deckNames {
+			for g := 1; g <= *games; g++ {
+				jobs <- match{name: name, game: g}
+			}
 		}
+		close(jobs)
 		wg.Wait()
-
-		ew, ww, dr, wr, er, turns := 0, 0, 0, 0, 0, 0
-		firstW, secondW := 0, 0
-		for g, st := range results {
-			turns += st.turns
-			wr += st.windbotRetries
-			er += st.edopbotRetries
-			if st.winner == 0 {
-				firstW++
-			} else if st.winner == 1 {
-				secondW++
-			}
-			if *mode == "edopbot-vs-windbot" {
-				if st.edopbotWon > 0 {
-					ew++
-				} else if st.edopbotWon < 0 {
-					ww++
-				} else {
-					dr++
-				}
+		close(results)
+	}()
+	totals := map[string]int{}
+	first, second := "EDOPBot", "WindBot"
+	if *mode == "windbot-vs-windbot" {
+		first, second = "WB0", "WB1"
+	}
+	counts := map[string]map[string]int{}
+	str := strconv.Itoa
+	for m := range results {
+		st := m.stats
+		tag := "ERROR"
+		switch st.winner {
+		case 0, 1:
+			if (*mode == "windbot-vs-windbot" && st.winner == 0) || st.edopbotWon > 0 {
+				tag = first
 			} else {
-				if st.winner == 0 {
-					ew++
-				} else if st.winner == 1 {
-					ww++
-				} else {
-					dr++
-				}
+				tag = second
 			}
-			if *verbose {
-				tag := "DRAW"
-				if *mode == "edopbot-vs-windbot" {
-					if st.edopbotWon > 0 {
-						tag = "EDOPBot"
-					} else if st.edopbotWon < 0 {
-						tag = "WindBot"
-					}
-				} else if st.winner >= 0 {
-					tag = fmt.Sprintf("WB%d", st.winner)
-				}
-				fmt.Printf("  [%-16s G%02d] %-7s | T%-2d | LP %4d-%-4d | retry(E:%d W:%d) | %s %s\n",
-					dname, g+1, tag, st.turns, st.lp0, st.lp1, st.edopbotRetries, st.windbotRetries, st.elapsed.Round(time.Millisecond), st.reason)
+		case 2:
+			tag = "DRAW"
+		}
+		if report != nil {
+			code := ""
+			if st.winner >= 0 && st.endCode >= 0 {
+				code = str(st.endCode)
+			}
+			report.Write([]string{m.name, str(m.game), strconv.FormatUint(*seed, 10), str(m.seat), tag, str(st.turns), str(int(st.lp0)), str(int(st.lp1)), str(st.decisions), code, st.reason})
+			report.Flush()
+			if err := report.Error(); err != nil {
+				panic(err)
 			}
 		}
-		totalEdopW += ew
-		totalWbW += ww
-		totalDraws += dr
-		totalWbRetries += wr
-		totalEdopRetries += er
-		avgTurns := float64(turns) / float64(*games)
-		if *mode == "edopbot-vs-windbot" {
-			wrPct := 0.0
-			if ew+ww > 0 {
-				wrPct = 100.0 * float64(ew) / float64(ew+ww)
-			}
-			fmt.Printf("[%-18s] EDOPBot %2d - %2d WindBot (Draws:%2d) | Win%%: %5.1f%% | AvgT:%4.1f | 1st/2nd:%d/%d | Retries(E:%d W:%d)\n",
-				dname, ew, ww, dr, wrPct, avgTurns, firstW, secondW, er, wr)
-		} else {
-			fmt.Printf("[%-18s] WB0 %2d - %2d WB1 (Draws:%2d) | AvgT:%4.1f | Retries(W:%d)\n",
-				dname, ew, ww, dr, avgTurns, wr)
+		if *verbose || tag == "ERROR" {
+			fmt.Printf("  [%-16s G%02d] %-7s | T%-2d | LP %4d-%-4d | %s %s\n", m.name, m.game, tag, st.turns, st.lp0, st.lp1, st.elapsed.Round(time.Millisecond), st.reason)
+		}
+		if counts[m.name] == nil {
+			counts[m.name] = map[string]int{}
+		}
+		c := counts[m.name]
+		c[tag]++
+		totals[tag]++
+		if c[first]+c[second]+c["DRAW"]+c["ERROR"] == *games {
+			fmt.Printf("[%-18s] %s %d - %d %s | Draws %d Errors %d\n", m.name, first, c[first], c[second], second, c["DRAW"], c["ERROR"])
 		}
 	}
-
-	if *mode == "edopbot-vs-windbot" {
-		totPct := 0.0
-		if totalEdopW+totalWbW > 0 {
-			totPct = 100.0 * float64(totalEdopW) / float64(totalEdopW+totalWbW)
+	beaten := 0
+	for _, c := range counts {
+		if c[first] > 0 {
+			beaten++
 		}
-		fmt.Printf("=== TOTAL: EDOPBot %d - %d WindBot (Draws:%d) | Overall Win%%: %.1f%% | Retries(E:%d W:%d) ===\n",
-			totalEdopW, totalWbW, totalDraws, totPct, totalEdopRetries, totalWbRetries)
-	} else {
-		fmt.Printf("=== TOTAL (WB vs WB): WB0 %d - %d WB1 (Draws:%d) | Retries(W:%d) ===\n",
-			totalEdopW, totalWbW, totalDraws, totalWbRetries)
 	}
+	fmt.Printf("=== TOTAL %s %d - %d %s | Draws %d Errors %d | %s won against %d/%d ===\n", first, totals[first], totals[second], second, totals["DRAW"], totals["ERROR"], first, beaten, len(deckNames))
 }

@@ -94,6 +94,16 @@ func promptActionCardCode(prompt protocol.Prompt, response []byte) uint32 {
 	return 0
 }
 
+// RecordDecision keeps prompt-derived state identical in matches and benchmarks.
+func RecordDecision(board *state.BoardState, prompt protocol.Prompt, resp []byte, lookup *search.CardLookup) {
+	board.RecordPromptAction(prompt, resp)
+	if code := promptActionCardCode(prompt, resp); code != 0 && lookup != nil {
+		if card := lookup.Get(code); card != nil && (card.RoleMask.Has(carddb.RoleBoardBreaker) || card.Scores[carddb.IdxBoardBreaker] >= 0.5) {
+			board.SelfBoardBreakersUsed++
+		}
+	}
+}
+
 // Check records (board.StateHash(), canonicalIdleKey) for the current turn.
 // When the exact same (stateHash, action) repeats >= 3 times in the same turn,
 // it forces Battle Phase (if CanBP) or End Phase (if CanEP).
@@ -106,7 +116,12 @@ func (d *IdleCycleDetector) Check(board *state.BoardState, idle *protocol.Select
 	if actionKey == "idle:6" || actionKey == "idle:7" {
 		return resp, false
 	}
-	key := idleStateActionHash(board.StateHash(), actionKey)
+	// Response counters increase even when a cancelled action restores the
+	// same board. Keep them in the search hash but ignore them for cycles.
+	position := *board
+	position.SelfActionsThisTurn = 0
+	position.SelfBoardBreakersUsed = 0
+	key := idleStateActionHash(position.StateHash(), actionKey)
 	d.seenIdleStates[key]++
 	if d.seenIdleStates[key] >= 3 {
 		if idle.CanBP {
@@ -625,14 +640,7 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 				traceStep++
 				_ = traceWriter.Record(search.BuildDecisionTraceEntry(traceStep, board, prompt, res, resp, cfg.Lookup, curOppArch, cycleBroke))
 			}
-			board.RecordPromptAction(prompt, resp)
-			if cfg.Lookup != nil {
-				if code := promptActionCardCode(prompt, resp); code != 0 {
-					if card := cfg.Lookup.Get(code); card != nil && (card.RoleMask.Has(carddb.RoleBoardBreaker) || card.Scores[carddb.IdxBoardBreaker] >= 0.5) {
-						board.SelfBoardBreakersUsed++
-					}
-				}
-			}
+			RecordDecision(board, prompt, resp, cfg.Lookup)
 			actDesc := search.CanonicalActionKey(prompt, resp)
 			if r != nil {
 				r.mu.Lock()

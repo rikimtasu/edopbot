@@ -804,7 +804,9 @@ func (e *Engine) ChooseAction(
 	idlePrompt, isIdlePrompt := prompt.(*protocol.SelectIdleCmdPrompt)
 	battlePrompt, isBattlePrompt := prompt.(*protocol.SelectBattleCmdPrompt)
 	useReplay := replayCfg != nil
-	useShadow := !useReplay && liveCtx != nil && (isIdlePrompt || isBattlePrompt) && st != nil && len(st.CurrentChain) == 0
+	// Recreating field cards does not restore their equip relationships.
+	// Keep live damage-step stats until the board can be reconstructed again.
+	useShadow := !useReplay && liveCtx != nil && (isIdlePrompt || isBattlePrompt) && st != nil && len(st.CurrentChain) == 0 && !hasBattleEquip(st)
 	thinkBudget := effectiveThinkBudgetWithLookup(e.cfg.ThinkBudget, st, prompt, rootEdges, e.lookup)
 
 	// If no local simulation path is available, budget is tiny, or parent context is already canceled,
@@ -1006,6 +1008,23 @@ func (e *Engine) ChooseAction(
 		}
 	}
 	minEligibleVisits := 6
+	if useShadow && maxVisits < minEligibleVisits {
+		// With only one or two samples per move, the most visited child
+		// often just drew the easiest opposing hand. Preserve the tactical
+		// order until a move meets the same visit floor used for the LCB.
+		maxDepth, _, _ := treeStats(root)
+		sims := totalSim
+		treeMu.Unlock()
+		e.setActivePlan(nil, turn, opponentActivity)
+		e.rememberChosen(root, rootEdges[0].key, turn)
+		return SearchResult{
+			Response:    rootEdges[0].rootResp,
+			Score:       rootEdges[0].rawPrior,
+			Simulations: sims,
+			MaxDepth:    maxDepth,
+			Elapsed:     time.Since(start),
+		}, nil
+	}
 	if scaled := maxVisits / 3; scaled > minEligibleVisits {
 		minEligibleVisits = scaled
 	}

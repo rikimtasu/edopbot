@@ -102,6 +102,65 @@ func TestTurn1BeatstickClimbDiscountedVsDisruptionBoss(t *testing.T) {
 	}
 }
 
+func TestExtraDeckPriorRewardsPlainInteraction(t *testing.T) {
+	lookup := &CardLookup{
+		Cards: map[uint32]*carddb.CardRecord{
+			30342076: {
+				ID:       30342076,
+				Name:     "Link Decoder",
+				Type:     protocol.TypeMonster | protocol.TypeLink,
+				ATK:      300,
+				RoleMask: carddb.RoleExtender,
+				Scores:   [carddb.NumRoles]float64{carddb.IdxExtender: 0.85},
+			},
+			24842059: {
+				ID:       24842059,
+				Name:     "Linguriboh",
+				Type:     protocol.TypeMonster | protocol.TypeLink,
+				ATK:      300,
+				RoleMask: carddb.RoleNegate | carddb.RoleQuickDisruption,
+				Scores: [carddb.NumRoles]float64{
+					carddb.IdxNegate:          0.85,
+					carddb.IdxQuickDisruption: 0.80,
+				},
+			},
+		},
+	}
+	st := state.NewBoardState()
+	st.Turn = 1
+	st.TurnPlayer = 0
+	st.Phase = protocol.PhaseMain1
+	pr := &protocol.SelectIdleCmdPrompt{
+		PlayerID: 0,
+		SpSummonable: []protocol.IdleCard{
+			{Code: 30342076},
+			{Code: 24842059},
+		},
+	}
+	extender := ScorePromptAction(pr, encodeIdleCmd(1, 0), st, lookup)
+	interaction := ScorePromptAction(pr, encodeIdleCmd(1, 1), st, lookup)
+	if interaction <= extender {
+		t.Fatalf("expected plain negate/quick disruption to outrank bare extender: interaction=%.2f extender=%.2f", interaction, extender)
+	}
+}
+
+func TestTwoUninteractiveBodiesAreNotEstablishedEndBoard(t *testing.T) {
+	lookup := &CardLookup{
+		Cards: map[uint32]*carddb.CardRecord{
+			70001: {ID: 70001, ATK: 1800, Type: protocol.TypeMonster | protocol.TypeEffect},
+			70002: {ID: 70002, ATK: 1600, Type: protocol.TypeMonster | protocol.TypeEffect},
+		},
+	}
+	st := state.NewBoardState()
+	st.Turn = 1
+	st.TurnPlayer = 0
+	st.Players[0].MZone[0] = &state.CardInstance{Code: 70001, Attack: 1800, Position: protocol.PosFaceUpAttack, Public: true}
+	st.Players[0].MZone[1] = &state.CardInstance{Code: 70002, Attack: 1600, Position: protocol.PosFaceUpAttack, Public: true}
+	if hasEstablishedEndBoard(st, 0, lookup) {
+		t.Fatal("expected two ordinary bodies without disruption to remain an unfinished end board")
+	}
+}
+
 func encodeChainChoice(choice int32) []byte {
 	b := make([]byte, 4)
 	binary.LittleEndian.PutUint32(b, uint32(choice))

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"edopbot/internal/deckbuilder"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
+	"slices"
 
 	"edopbot/internal/ocgcore"
 	"edopbot/internal/protocol"
@@ -124,7 +126,7 @@ func writeUTF16Fixed(s string, chars int) []byte {
 	return out
 }
 
-func handshakeWindBot(conn net.Conn, seat uint8, selfName, oppName string) error {
+func handshakeWindBot(conn net.Conn, seat uint8, selfName, oppName string, deck *deckbuilder.Deck) error {
 	// Wait for JoinGame from WindBot (preceded by ExternalAddress and PlayerInfo).
 	gotJoin := false
 	for !gotJoin {
@@ -168,12 +170,22 @@ func handshakeWindBot(conn net.Conn, seat uint8, selfName, oppName string) error
 
 	// Wait for WindBot to upload deck + ready up.
 	gotReady := false
+	verified := false
 	for !gotReady {
-		op, _, err := readClassicPacket(conn)
+		op, payload, err := readClassicPacket(conn)
 		if err != nil {
 			return fmt.Errorf("handshake waiting for HsReady: %w", err)
 		}
+		if op == ctosUpdateDeck {
+			if err := checkUpload(payload, deck); err != nil {
+				return err
+			}
+			verified = true
+		}
 		if op == ctosHsReady {
+			if !verified {
+				return fmt.Errorf("WindBot ready without deck upload")
+			}
 			gotReady = true
 		}
 	}
@@ -182,6 +194,25 @@ func handshakeWindBot(conn net.Conn, seat uint8, selfName, oppName string) error
 	_ = writeClassicPacket(conn, stocHsPlayerChange, []byte{(seat << 4) | 0x09})
 	_ = writeClassicPacket(conn, stocHsPlayerChange, []byte{((1 - seat) << 4) | 0x09})
 	return writeClassicPacket(conn, stocDuelStart, nil)
+}
+
+// WindBot silently skips unknown cards when loading a YDK. Refuse to
+// play if its uploaded main and extra cards differ from the local lists.
+func checkUpload(b []byte, d *deckbuilder.Deck) error {
+	expected := append(slices.Clone(d.Main), d.Extra...)
+	if len(b) < 8 || int(binary.LittleEndian.Uint32(b)) != len(expected) || len(b) < 8+4*len(expected) {
+		return fmt.Errorf("WindBot deck size mismatch, check cards.cdb")
+	}
+	got := make([]uint32, len(expected))
+	for i := range got {
+		got[i] = binary.LittleEndian.Uint32(b[8+4*i:])
+	}
+	slices.Sort(expected)
+	slices.Sort(got)
+	if !slices.Equal(got, expected) {
+		return fmt.Errorf("WindBot uploaded different cards")
+	}
+	return nil
 }
 
 func sendClassicStart(conn net.Conn, windbotSeat uint8, main0, extra0, main1, extra1 int) error {
@@ -220,7 +251,7 @@ func sendRefreshAll(conn net.Conn, duel *ocgcore.Duel, viewer uint8) error {
 		for _, loc := range locs {
 			cards, err := duel.QueryLocation(p, loc, fullEDOQueryMask)
 			if err != nil {
-				continue
+				return fmt.Errorf("player %d location %d: %w", p, loc, err)
 			}
 			body := encodeClassicUpdateData(p, loc, viewer, cards)
 			if err := sendGameMsg(conn, protocol.MsgUpdateData, body); err != nil {
@@ -342,22 +373,6 @@ func readEDOLoc(b []byte) (con, loc uint8, seq, pos uint32) {
 	return
 }
 
-func isHiddenLocation(loc uint8, pos uint32) bool {
-	if (loc & uint8(protocol.LocationOverlay)) != 0 {
-		return false
-	}
-	switch uint32(loc) {
-	case protocol.LocationDeck:
-		return true
-	case protocol.LocationHand, protocol.LocationExtra:
-		return (pos & protocol.PosFaceUp) == 0
-	case protocol.LocationMZone, protocol.LocationSZone, protocol.LocationRemoved:
-		return (pos & protocol.PosFaceDown) != 0
-	default:
-		return false
-	}
-}
-
 // translateNonPromptToClassic converts one EDOPro core message to Classic YGOPro bytes for viewer.
 // Returns (classicBody, send).
 func translateNonPromptToClassic(msg protocol.RawMsg, viewer uint8) ([]byte, bool) {
@@ -385,7 +400,11 @@ func translateNonPromptToClassic(msg protocol.RawMsg, viewer uint8) ([]byte, boo
 		out := make([]byte, 6)
 		out[0] = hintType
 		out[1] = player
-		binary.LittleEndian.PutUint32(out[2:6], uint32(data))
+		value := uint32(data)
+		if hintType == protocol.HintOpSelected || hintType == protocol.HintEffect || hintType == protocol.HintMessage {
+			value = classicDesc(data)
+		}
+		binary.LittleEndian.PutUint32(out[2:6], value)
 		return out, true
 
 	case protocol.MsgPlayerHint:
@@ -396,7 +415,7 @@ func translateNonPromptToClassic(msg protocol.RawMsg, viewer uint8) ([]byte, boo
 		out := make([]byte, 6)
 		out[0] = b[0]
 		out[1] = b[1]
-		binary.LittleEndian.PutUint32(out[2:6], uint32(binary.LittleEndian.Uint64(b[2:10])))
+		binary.LittleEndian.PutUint32(out[2:6], classicDesc(binary.LittleEndian.Uint64(b[2:10])))
 		return out, true
 
 	case protocol.MsgDraw:
@@ -518,14 +537,6 @@ func translateNonPromptToClassic(msg protocol.RawMsg, viewer uint8) ([]byte, boo
 		pc, pl, ps, pp := readEDOLoc(b[4:14])
 		cc, cl, cs, cp := readEDOLoc(b[14:24])
 		reason := binary.LittleEndian.Uint32(b[24:28])
-		// Hide opponent card identity if moving between hidden zones or into opponent's hidden deck/set.
-		if (cc&0x1) != (viewer&0x1) && isHiddenLocation(cl, cp) {
-			if (pc&0x1) != (viewer&0x1) && isHiddenLocation(pl, pp) {
-				code = 0
-			} else if uint32(cl) == protocol.LocationDeck {
-				code = 0
-			}
-		}
 		out := make([]byte, 16)
 		binary.LittleEndian.PutUint32(out[0:4], code)
 		out[4], out[5], out[6], out[7] = pc, pl, byte(ps), byte(pp)
@@ -581,7 +592,7 @@ func translateNonPromptToClassic(msg protocol.RawMsg, viewer uint8) ([]byte, boo
 		binary.LittleEndian.PutUint32(out[0:4], code)
 		out[4], out[5], out[6], out[7] = pc, pl, byte(ps), byte(pp)
 		out[8], out[9], out[10] = cc, cl, byte(cs)
-		binary.LittleEndian.PutUint32(out[11:15], uint32(desc))
+		binary.LittleEndian.PutUint32(out[11:15], classicDesc(desc))
 		return out, true
 
 	case protocol.MsgChainSolving, protocol.MsgChainNegated, protocol.MsgChainDisabled, protocol.MsgChainSolved:
@@ -643,9 +654,6 @@ func translateNonPromptToClassic(msg protocol.RawMsg, viewer uint8) ([]byte, boo
 			return nil, false
 		}
 		p := b[0]
-		if (p & 0x1) != (viewer & 0x1) {
-			return nil, false
-		}
 		cnt := int(binary.LittleEndian.Uint32(b[1:5]))
 		out := make([]byte, 0, 3+cnt*7)
 		out = append(out, p, 0, byte(cnt))
@@ -666,6 +674,15 @@ func boolU8(v bool) byte {
 		return 1
 	}
 	return 0
+}
+
+// Auxiliary.Stringid uses 20 index bits in EDOPro and 4 in YGOPro.
+// System prompts are literal IDs and must not be shifted.
+func classicDesc(d uint64) uint32 {
+	if d < 1<<20 || d == ^uint64(0) {
+		return uint32(d)
+	}
+	return uint32((d>>20)<<4 | d&15)
 }
 
 // encodeClassicPrompt encodes a parsed protocol.Prompt into classic YGOPro MSG_SELECT_* bytes for WindBot.
@@ -690,7 +707,7 @@ func encodeClassicPrompt(p protocol.Prompt) ([]byte, error) {
 		for _, a := range pr.Activatables {
 			out = binary.LittleEndian.AppendUint32(out, a.Code)
 			out = append(out, a.Controller, a.Location, byte(a.Sequence))
-			out = binary.LittleEndian.AppendUint32(out, uint32(a.Desc))
+			out = binary.LittleEndian.AppendUint32(out, classicDesc(a.Desc))
 		}
 		out = append(out, boolU8(pr.CanBP), boolU8(pr.CanEP), boolU8(pr.CanShuffle))
 		return out, nil
@@ -702,7 +719,7 @@ func encodeClassicPrompt(p protocol.Prompt) ([]byte, error) {
 		for _, a := range pr.Activatables {
 			out = binary.LittleEndian.AppendUint32(out, a.Code)
 			out = append(out, a.Controller, a.Location, byte(a.Sequence))
-			out = binary.LittleEndian.AppendUint32(out, uint32(a.Desc))
+			out = binary.LittleEndian.AppendUint32(out, classicDesc(a.Desc))
 		}
 		out = append(out, byte(len(pr.Attackables)))
 		for _, a := range pr.Attackables {
@@ -755,7 +772,7 @@ func encodeClassicPrompt(p protocol.Prompt) ([]byte, error) {
 			out = append(out, ch.ClientMode, forcedByte)
 			out = binary.LittleEndian.AppendUint32(out, ch.Code)
 			out = append(out, ch.Loc.Controller, ch.Loc.Location, byte(ch.Loc.Sequence), byte(ch.Loc.Position))
-			out = binary.LittleEndian.AppendUint32(out, uint32(ch.Desc))
+			out = binary.LittleEndian.AppendUint32(out, classicDesc(ch.Desc))
 		}
 		return out, nil
 
@@ -781,20 +798,20 @@ func encodeClassicPrompt(p protocol.Prompt) ([]byte, error) {
 		out = append(out, pr.PlayerID)
 		out = binary.LittleEndian.AppendUint32(out, pr.Code)
 		out = append(out, pr.Loc.Controller, pr.Loc.Location, byte(pr.Loc.Sequence), byte(pr.Loc.Position))
-		out = binary.LittleEndian.AppendUint32(out, uint32(pr.Desc))
+		out = binary.LittleEndian.AppendUint32(out, classicDesc(pr.Desc))
 		return out, nil
 
 	case *protocol.SelectYesNoPrompt:
 		var out []byte
 		out = append(out, pr.PlayerID)
-		out = binary.LittleEndian.AppendUint32(out, uint32(pr.Desc))
+		out = binary.LittleEndian.AppendUint32(out, classicDesc(pr.Desc))
 		return out, nil
 
 	case *protocol.SelectOptionPrompt:
 		var out []byte
 		out = append(out, pr.PlayerID, byte(len(pr.Options)))
 		for _, opt := range pr.Options {
-			out = binary.LittleEndian.AppendUint32(out, uint32(opt))
+			out = binary.LittleEndian.AppendUint32(out, classicDesc(opt))
 		}
 		return out, nil
 
@@ -863,7 +880,7 @@ func encodeClassicPrompt(p protocol.Prompt) ([]byte, error) {
 		var out []byte
 		out = append(out, pr.PlayerID, byte(len(pr.Options)))
 		for _, opt := range pr.Options {
-			out = binary.LittleEndian.AppendUint32(out, uint32(opt))
+			out = binary.LittleEndian.AppendUint32(out, classicDesc(opt))
 		}
 		return out, nil
 

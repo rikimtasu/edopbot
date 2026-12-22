@@ -37,7 +37,7 @@ func main() {
 	indexPath := flag.String("index", "./data/card_index.db", "Path to card_index.db")
 	cdbPath := flag.String("cdb", "./data/cards.cdb", "Path to cards.cdb (for local ocgcore pool)")
 	scriptsDir := flag.String("scripts", "./third_party/scripts", "Path to CardScripts directory")
-	think := flag.Duration("think", 400*time.Millisecond, "Max search think budget per decision")
+	think := flag.Duration("think", 400*time.Millisecond, "Search budget per decision (0 = tactical scoring without simulations)")
 	handChoice := flag.Int("hand", 2, "RPS choice: 1=Scissors, 2=Rock, 3=Paper")
 	goFirst := flag.Bool("go-first", true, "Choose to go first when winning RPS")
 	rematch := flag.Bool("rematch", true, "Automatically accept rematches")
@@ -52,6 +52,9 @@ func main() {
 	loop := flag.Bool("loop", false, "After a duel finishes, wait and join the next room")
 	verbose := flag.Bool("verbose", false, "Log every prompt decision")
 	flag.Parse()
+	if *think < 0 {
+		log.Fatal("-think cannot be negative")
+	}
 
 	// Also support srvpro/WindBot Key=Value positional args.
 	ver := protocol.DefaultClientVersion()
@@ -173,7 +176,9 @@ func main() {
 
 	// Initialize optional local ocgcore pool (kept ready for local lookahead / diagnostics).
 	var pool *ocgcore.WorkerPool
-	if env, err := ocgcore.NewEnv(*cdbPath, *scriptsDir); err == nil {
+	if *think == 0 {
+		log.Print("Tactical mode: simulations disabled")
+	} else if env, err := ocgcore.NewEnv(*cdbPath, *scriptsDir); err == nil {
 		defer env.Close()
 		if p, perr := ocgcore.NewWorkerPool(env, 0); perr == nil {
 			pool = p

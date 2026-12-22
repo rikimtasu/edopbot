@@ -2,7 +2,7 @@
 
 100% offline, non-LLM, non-neural-net, deck-agnostic standalone EDOPro bot, native desktop GUI deck builder, off-meta brewer, headless self-play arena, and GA ratio optimizer in Go.
 
-## Highlights (v1.7.0)
+## Highlights (v1.9.0)
 
 - **Deck-Agnostic Search Engine**: Shadow-state MO-ISMCTS (Smooth-UCT, LGRF, GRAVE, RHEA, belief tracking), tapered board evaluation (`data/eval_weights.json`), mined `.yrpX` replay priors (`data/replay_priors.json`), optional card-specific tactical overrides (`data/card_overrides.json`), Bo3 carryover, and live posture adaptation.
 - **Broad Card-Effect Coverage & Chain Context**: 28-flag PSCT & Lua effect classification across Monsters, Spells, Traps, and specialty mechanics, value-ranked multi-card subset selection for large `SelectCard`/`SelectTribute` pools, live resolving/negated chain-link tracking (`MsgChainSolving`/`MsgChainNegated`), and material/tribute cancel-loop protection.
@@ -82,6 +82,16 @@ Supports **TCG**, **OCG**, **Master Duel** (banlist, released card pool, and top
 - **On-Demand Offline Data Sync (Optional)**:
   Stays 100% offline unless explicitly triggered via `.\bin\deckopt.exe -update-meta` or the **Update Offline Banlists, Meta & JP Card DB** button inside **Advanced Settings**. Syncs ProjectIgnis banlists, Yu-Gi-Oh! Meta, Master Duel Meta, YGOPRODeck TCG/OCG tournament decks, MyCard Arena OCG ranked analytics, and the offline Japanese card DB.
 
+## WindBot CPU benchmark
+
+EDOPBot won from **both starting positions against all 80 playable IceYGO WindBot decks** in a 2,560-game run. One fixed [Morganite Control deck](decks/morganite_control_ocg.ydk) scored 1,802 wins, 743 losses and 15 incomplete games. See the [per-opponent results](docs/benchmarks/windbot.csv) and [reproduction and replay checks](docs/windbot.md).
+
+Join a local EDOPro room with the tested tactical settings. In the desktop GUI, load the same deck and set **Think** to **0**. The default 400 ms setting keeps simulation search enabled.
+
+```powershell
+.\bin\edopbot.exe -deck .\decks\morganite_control_ocg.ydk -format ocg -think 0 -host 127.0.0.1 -port 7911
+```
+
 ## Headless Self-Play Arena & EDOPro Replay Miner
 
 Test decks offline at full `ocgcore` speed, export EDOPro-playable `.yrpX` replays, and mine choke points & winning openers into `./data/replay_priors.json` (automatically loaded by ISMCTS in future duels). Note: mining LZMA-compressed `.yrpX` files requires `xz` or `python3`/`python` on `PATH`.
@@ -127,12 +137,13 @@ go build -trimpath -ldflags="-s -w" -o ./bin/indexer.exe ./cmd/indexer
 go build -trimpath -ldflags="-s -w" -o ./bin/edopbot.exe ./cmd/bot
 go build -trimpath -ldflags="-s -w" -o ./bin/deckopt.exe ./cmd/deckopt
 go build -trimpath -ldflags="-s -w" -o ./bin/arena.exe ./cmd/arena
+go build -trimpath -ldflags="-s -w" -o ./bin/windbotbench.exe ./cmd/windbotbench
 go build -trimpath -ldflags="-s -w" -o ./bin/replayminer.exe ./cmd/replayminer
 go build -trimpath -ldflags="-s -w -H=windowsgui" -o ./bin/edopgui.exe ./cmd/edopgui
 
 # 4. Run full test suite (or package a full Windows release zip + SHA256 checksum)
 go test -count=1 ./...
-.\scripts\package_release.ps1 -Version v1.7.0
+.\scripts\package_release.ps1 -Version v1.9.0
 ```
 
 ## Credits & Acknowledgments

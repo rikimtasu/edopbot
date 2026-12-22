@@ -30,6 +30,8 @@ type BattlePlan struct {
 }
 
 type battleAttacker struct {
+	shield        bool
+	def           int32
 	seq           uint8
 	code          uint32
 	atk           int32
@@ -40,6 +42,35 @@ type battleAttacker struct {
 	prot          ProtectionMask
 }
 
+// Use the same damage-step stats for planning and the follow-up target prompt.
+func attackerAt(st *state.BoardState, me, seq uint8, fallback uint32, lookup *CardLookup) (battleAttacker, bool) {
+	m := st.Players[me].MZone[seq]
+	if m == nil {
+		return battleAttacker{}, false
+	}
+	code := m.Code
+	if code == 0 {
+		code = fallback
+	}
+	a := battleAttacker{
+		seq: seq, code: code,
+		shield:   hasEquip(st, me, uint32(seq), moonMirrorShield),
+		atk:      effectiveAttackStat(m, lookup),
+		def:      effectiveDEF(m, lookup),
+		piercing: hasPiercingBattleDamage(lookup.Get(code)),
+		value:    cardRetentionValue(code, me, uint8(protocol.LocationMZone), uint32(seq), st, lookup),
+		prot:     lookup.Protection(code),
+	}
+	a.reflectDamage = a.prot.Has(ProtReflectBattleDamage) || sideHasBattleReflectBackrow(st, me, code, lookup)
+	if hasEquip(st, me, uint32(seq), powerOfGuardians) {
+		// The new counter is added on declaration, even for a direct attack.
+		a.atk += 500
+		a.def += 500
+		a.prot |= ProtBattleIndestructible
+	}
+	return a, a.atk > 0 || a.reflectDamage || a.shield
+}
+
 func hasPiercingBattleDamage(cd *carddb.CardRecord) bool {
 	if cd == nil || cd.Desc == "" {
 		return false
@@ -48,6 +79,7 @@ func hasPiercingBattleDamage(cd *carddb.CardRecord) bool {
 }
 
 type battleDefender struct {
+	shield        bool
 	seq           int
 	code          uint32
 	atk           int32
@@ -87,30 +119,10 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 		if st.AttackedThisTurn != nil && st.AttackedThisTurn[(uint32(me)<<8)|uint32(ac.Sequence)] {
 			continue
 		}
-		m := st.Players[me].MZone[ac.Sequence]
-		if m == nil {
-			continue
+		if a, ok := attackerAt(st, me, ac.Sequence, ac.Code, lookup); ok {
+			a.direct = ac.DirectAttackable
+			attackers = append(attackers, a)
 		}
-		code := m.Code
-		if code == 0 {
-			code = ac.Code
-		}
-		atk := effectiveAttackStat(m, lookup)
-		aProt := lookup.Protection(code)
-		attReflect := aProt.Has(ProtReflectBattleDamage) || sideHasBattleReflectBackrow(st, me, code, lookup)
-		if atk <= 0 && !attReflect {
-			continue
-		}
-		attackers = append(attackers, battleAttacker{
-			seq:           ac.Sequence,
-			code:          code,
-			atk:           atk,
-			direct:        ac.DirectAttackable,
-			piercing:      hasPiercingBattleDamage(lookup.Get(code)),
-			reflectDamage: attReflect,
-			value:         cardRetentionValue(code, me, uint8(protocol.LocationMZone), uint32(ac.Sequence), st, lookup),
-			prot:          aProt,
-		})
 	}
 	if len(attackers) == 0 {
 		return BattlePlan{}
@@ -141,9 +153,15 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 		atk := effectiveATK(m, lookup)
 		critical := isCriticalBattleTarget(cd)
 		dProt := lookup.Protection(m.Code)
+		if hasEquip(st, opp, uint32(seq), powerOfGuardians) {
+			atk += 500
+			def += 500
+			dProt |= ProtBattleIndestructible
+		}
 		reflectDmg := !faceDown && (dProt.Has(ProtReflectBattleDamage) || sideHasBattleReflectBackrow(st, opp, m.Code, lookup))
 		defenders = append(defenders, battleDefender{
 			seq:           seq,
+			shield:        hasEquip(st, opp, uint32(seq), moonMirrorShield),
 			code:          m.Code,
 			atk:           atk,
 			def:           def,
@@ -259,19 +277,23 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 		// Try low-ATK direct attackers first. Direct attacks by monsters without a
 		// direct-attack effect are kept only when the other attacks clear every blocker.
 		if a.atk > 0 {
+			directDamage := a.atk
+			if a.prot.Has(ProtOpponentNoBattleDamage) {
+				directDamage = 0
+			}
 			at := BattleAttack{
 				AttackerSeq:  a.seq,
 				AttackerCode: a.code,
 				TargetSeq:    -1,
 				Direct:       true,
-				Damage:       a.atk,
+				Damage:       directDamage,
 			}
 			current = append(current, at)
 			nextIllegalDirect := illegalDirectCount
 			if !a.direct {
 				nextIllegalDirect++
 			}
-			dfs(ai+1, aliveMask, curDamage+a.atk, curScore+float64(a.atk)*0.0025, nextIllegalDirect)
+			dfs(ai+1, aliveMask, curDamage+directDamage, curScore+float64(directDamage)*0.0025, nextIllegalDirect)
 			current = current[:len(current)-1]
 			if foundLethal {
 				return
@@ -408,7 +430,26 @@ func canClearBattleDefenders(start int, aliveMask uint32, outcomes [][]battleOut
 }
 
 func evaluateBattleOutcome(att battleAttacker, def battleDefender) battleOutcome {
+	out := evaluateBattleOutcomeByCombat(att, def)
+	if out.damage > 0 && (att.prot.Has(ProtOpponentNoBattleDamage) || def.prot.Has(ProtControllerNoBattleDamage)) ||
+		out.damage < 0 && (att.prot.Has(ProtControllerNoBattleDamage) || def.prot.Has(ProtOpponentNoBattleDamage)) {
+		out.scoreContribution -= float64(out.damage) * 0.0025
+		out.damage = 0
+	}
+	return out
+}
+
+func evaluateBattleOutcomeByCombat(att battleAttacker, def battleDefender) battleOutcome {
 	a := att.atk
+	// Moon Mirror sets the equipped stats only during damage calculation.
+	// It never increases a direct attack. A face-down defender flips first.
+	if att.shield && !def.shield {
+		a = max(def.atk, def.def) + 100
+	}
+	if def.shield && !att.shield {
+		def.atk = max(a, att.def) + 100
+		def.def = def.atk
+	}
 	if !def.isAttack {
 		// Defense position (including face-down): compare ATK against DEF.
 		d := def.def

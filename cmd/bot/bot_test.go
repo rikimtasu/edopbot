@@ -20,10 +20,19 @@ import (
 // TestFullLiveTCPDuelWithOCGCore spins up a real local TCP EDOPro-protocol server backed by
 // internal/ocgcore and plays two cmd/bot sessions against each other over loopback TCP to MSG_WIN.
 func TestFullLiveTCPDuelWithOCGCore(t *testing.T) {
+	testLiveDeck(t, "starter_warrior.ydk", 50*time.Millisecond)
+}
+
+func TestLiveTacticalMorganite(t *testing.T) {
+	testLiveDeck(t, "morganite_control_ocg.ydk", 0)
+}
+
+func testLiveDeck(t *testing.T, name string, budget time.Duration) {
+	t.Helper()
 	cdb := filepath.Join("..", "..", "data", "cards.cdb")
 	scripts := filepath.Join("..", "..", "third_party", "scripts")
 	idxPath := filepath.Join("..", "..", "data", "card_index.db")
-	ydkPath := filepath.Join("..", "..", "decks", "starter_warrior.ydk")
+	ydkPath := filepath.Join("..", "..", "decks", name)
 
 	deck, err := deckbuilder.LoadYDK(ydkPath)
 	if err != nil {
@@ -34,7 +43,7 @@ func TestFullLiveTCPDuelWithOCGCore(t *testing.T) {
 		t.Fatalf("LoadCardLookup: %v", err)
 	}
 	if issues := deckbuilder.Validate(deck, lookup); len(issues) > 0 {
-		t.Fatalf("starter_warrior.ydk has validation issues: %v", issues)
+		t.Fatalf("%s has validation issues: %v", name, issues)
 	}
 
 	env, err := ocgcore.NewEnv(cdb, scripts)
@@ -42,11 +51,14 @@ func TestFullLiveTCPDuelWithOCGCore(t *testing.T) {
 		t.Fatalf("NewEnv: %v", err)
 	}
 	defer env.Close()
-	pool, err := ocgcore.NewWorkerPool(env, 2)
-	if err != nil {
-		t.Fatalf("NewWorkerPool: %v", err)
+	var pool *ocgcore.WorkerPool
+	if budget > 0 {
+		pool, err = ocgcore.NewWorkerPool(env, 2)
+		if err != nil {
+			t.Fatalf("NewWorkerPool: %v", err)
+		}
+		defer pool.Close()
 	}
-	defer pool.Close()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -61,7 +73,6 @@ func TestFullLiveTCPDuelWithOCGCore(t *testing.T) {
 	}()
 
 	port := ln.Addr().(*net.TCPAddr).Port
-	engine := search.NewEngine(pool, lookup, search.Config{ThinkBudget: 50 * time.Millisecond})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -77,6 +88,7 @@ func TestFullLiveTCPDuelWithOCGCore(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
+			engine := search.NewEngine(pool, lookup, search.Config{ThinkBudget: budget})
 			errs[idx] = runSession(ctx, protocol.ClientConfig{
 				Host:        "127.0.0.1",
 				Port:        port,
@@ -139,8 +151,8 @@ func runMockEDOProServer(ln net.Listener, env *ocgcore.Env) error {
 		for i := 0; i < mainPlusExtra; i++ {
 			codes[i] = binary.LittleEndian.Uint32(payload[8+4*i : 12+4*i])
 		}
-		// starter_warrior.ydk has 40 main + 8 extra
-		mainDecks[p] = codes[:40]
+		// Both fixtures have a 40-card main deck.
+		mainDecks[p] = deckbuilder.ShuffledMain(codes[:40], 101, uint64(202+p))
 		extraDecks[p] = codes[40:]
 
 		proto, _, err = protocol.ReadFrame(c)
@@ -197,7 +209,10 @@ func runMockEDOProServer(ln net.Listener, env *ocgcore.Env) error {
 		return err
 	}
 
-	for step := 0; step < 500; step++ {
+	sawWin := false
+	// The clients already have a session timeout. Counting empty chain
+	// prompts as decisions can cut off a legitimate game before deck-out.
+	for step := 0; ; step++ {
 		if res.Status == ocgcore.StatusRetry {
 			return fmt.Errorf("server received invalid CTOS_RESPONSE (MSG_RETRY) on step %d", step)
 		}
@@ -214,11 +229,17 @@ func runMockEDOProServer(ln net.Listener, env *ocgcore.Env) error {
 				targetP := f.Body[0] & 0x1
 				_ = protocol.WriteFrame(conns[targetP], protocol.STOCGameMsg, raw)
 			} else {
-				_ = protocol.WriteFrame(conns[0], protocol.STOCGameMsg, raw)
-				_ = protocol.WriteFrame(conns[1], protocol.STOCGameMsg, raw)
+				if f.Type == protocol.MsgWin {
+					sawWin = true
+				}
+				for p, conn := range conns {
+					if visible, ok := protocol.ViewerMessage(f, byte(p)); ok {
+						_ = protocol.WriteFrame(conn, protocol.STOCGameMsg, append([]byte{f.Type}, visible.Body...))
+					}
+				}
 			}
 		}
-		if res.Status == ocgcore.StatusEnd {
+		if sawWin || res.Status == ocgcore.StatusEnd {
 			break
 		}
 		ap := res.AwaitingPlayer & 0x1
@@ -237,6 +258,9 @@ func runMockEDOProServer(ln net.Listener, env *ocgcore.Env) error {
 
 	for p := 0; p < 2; p++ {
 		_ = protocol.WriteFrame(conns[p], protocol.STOCDuelEnd, nil)
+	}
+	if !sawWin {
+		return fmt.Errorf("live duel ended without MSG_WIN")
 	}
 	return nil
 }

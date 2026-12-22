@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"sort"
 	"strings"
 	"sync"
@@ -364,7 +365,7 @@ func playMatch(
 			LP:        [2]uint32{8000, 8000},
 			StartHand: [2]uint32{5, 5},
 			DrawCount: [2]uint32{1, 1},
-			MainDeck:  [2][]uint32{seatBots[0].deck.Main, seatBots[1].deck.Main},
+			MainDeck:  [2][]uint32{deckbuilder.ShuffledMain(seatBots[0].deck.Main, gameSeed[0], gameSeed[1]), deckbuilder.ShuffledMain(seatBots[1].deck.Main, gameSeed[2], gameSeed[3])},
 			ExtraDeck: [2][]uint32{seatBots[0].deck.Extra, seatBots[1].deck.Extra},
 		}
 
@@ -388,6 +389,7 @@ func playMatch(
 		var liveCtxs [2]*search.LiveContext
 		var guards [2]*botrunner.IdleCycleDetector
 		for p := 0; p < 2; p++ {
+			seatBots[p].engine.ResetSearchMemory()
 			boards[p] = state.NewBoardState()
 			boards[p].SelfPlayer = uint8(p)
 			boards[p].Players[0].LP = 8000
@@ -470,10 +472,14 @@ func playMatch(
 				if !protocol.IsPromptMsgType(f.Type) {
 					bodyCopy := append([]byte(nil), f.Body...)
 					recorded = append(recorded, replay.Packet{Message: f.Type, Body: bodyCopy})
-					boards[0].ApplyMsg(f)
-					boards[1].ApplyMsg(f)
+					for p, board := range boards {
+						if visible, ok := protocol.ViewerMessage(f, byte(p)); ok {
+							board.ApplyMsg(visible)
+						}
+					}
 				} else {
 					if pr, perr := protocol.ParsePrompt(f); perr == nil {
+						protocol.MaskSelection(pr)
 						pendingPrompt = pr
 					}
 				}
@@ -543,9 +549,13 @@ func playMatch(
 				if gameCtx.Err() != nil {
 					break
 				}
-				if err2 := duel.Respond(gameCtx, fallbackPromptResponse(pendingPrompt, lookup.Declarable)); err2 != nil {
+				resp = fallbackPromptResponse(pendingPrompt, lookup.Declarable)
+				if err2 := duel.Respond(gameCtx, resp); err2 != nil {
 					break
 				}
+			}
+			if !isTrivialChainPass {
+				botrunner.RecordDecision(boards[ap], pendingPrompt, resp, lookup)
 			}
 			var steppedOut bool
 			res, err, steppedOut = duel.Step(gameCtx)
@@ -665,6 +675,7 @@ func main() {
 	scriptsDir := flag.String("scripts", "./third_party/scripts", "Path to CardScripts directory")
 	lflistsDir := flag.String("lflists", "./data/lflists", "Path to .lflist.conf directory")
 	deckTypesPath := flag.String("deck-types", "./data/deck_types.json", "Path to offline deck_types.json")
+	cpuProfile := flag.String("cpuprofile", "", "Optional path to write a Go CPU profile for the arena run")
 	verbose := flag.Bool("verbose", false, "Print per-decision [eval] lines during each duel")
 	tuneSPSA := flag.Bool("tune-spsa", false, "Run SPSA self-play tuning on Bot A hyperparameters (and eval weights if -tune-weights-out is set)")
 	tuneNTBEA := flag.Bool("tune-ntbea", false, "Run NTBEA bandit hyperparameter tuning on Bot A vs baseline Bot B")
@@ -672,6 +683,22 @@ func main() {
 	tuneWeightsOut := flag.String("tune-weights-out", "", "Optional path (e.g. ./data/eval_weights.json) to save SPSA-tuned EvalWeights")
 	tuneConfigOut := flag.String("tune-config-out", "./data/search_config.json", "Output path to save NTBEA/SPSA-tuned search_config.json (empty to disable)")
 	flag.Parse()
+	if *cpuProfile != "" {
+		profile, err := os.Create(*cpuProfile)
+		if err != nil {
+			log.Fatalf("create CPU profile %q: %v", *cpuProfile, err)
+		}
+		if err := pprof.StartCPUProfile(profile); err != nil {
+			_ = profile.Close()
+			log.Fatalf("start CPU profile: %v", err)
+		}
+		defer func() {
+			pprof.StopCPUProfile()
+			if err := profile.Close(); err != nil {
+				log.Printf("close CPU profile %q: %v", *cpuProfile, err)
+			}
+		}()
+	}
 
 	if *games <= 0 {
 		log.Fatalf("-games must be >= 1")

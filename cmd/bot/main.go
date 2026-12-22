@@ -37,6 +37,8 @@ func main() {
 	indexPath := flag.String("index", "./data/card_index.db", "Path to card_index.db")
 	cdbPath := flag.String("cdb", "./data/cards.cdb", "Path to cards.cdb (for local ocgcore pool)")
 	scriptsDir := flag.String("scripts", "./third_party/scripts", "Path to CardScripts directory")
+	coreName := flag.String("core", "auto", "Local simulation core: auto, edopro, or ygopro (Fluorohydride DLL)")
+	coreDLL := flag.String("core-dll", "", "Optional path to Fluorohydride ygopro-core DLL (used with -core ygopro or -core auto + -protocol ygopro)")
 	think := flag.Duration("think", 400*time.Millisecond, "Search budget per decision (0 = tactical scoring without simulations)")
 	handChoice := flag.Int("hand", 2, "RPS choice: 1=Scissors, 2=Rock, 3=Paper")
 	goFirst := flag.Bool("go-first", true, "Choose to go first when winning RPS")
@@ -174,18 +176,24 @@ func main() {
 		deck.Name, rep.MainSize, rep.ExtraSize, rep.SideSize,
 		rep.GoingFirst5.AtLeast1Starter*100, rep.GoingFirst5.AtLeast1HandTrap*100)
 
+	coreOpts, coreErr := resolveCoreOptions(*coreName, *coreDLL, dialect)
+	if coreErr != nil {
+		log.Fatalf("%v", coreErr)
+	}
+
 	// Initialize optional local ocgcore pool (kept ready for local lookahead / diagnostics).
 	var pool *ocgcore.WorkerPool
 	if *think == 0 {
 		log.Print("Tactical mode: simulations disabled")
-	} else if env, err := ocgcore.NewEnv(*cdbPath, *scriptsDir); err == nil {
+	} else if env, err := ocgcore.NewEnvWithOptions(*cdbPath, *scriptsDir, coreOpts); err == nil {
 		defer env.Close()
+		log.Printf("Local ocgcore initialized: core=%s cards=%d", env.CoreKind(), env.CardCount())
 		if p, perr := ocgcore.NewWorkerPool(env, 0); perr == nil {
 			pool = p
 			defer pool.Close()
 		}
 	} else {
-		log.Printf("Note: local ocgcore env unavailable (%v); running pure heuristic/index mode", err)
+		log.Printf("Note: local ocgcore env unavailable (core=%s: %v); running pure heuristic/index mode", coreOpts.Core, err)
 	}
 
 	engine := search.NewEngine(pool, lookup, search.Config{
@@ -377,4 +385,25 @@ func resolveProtocolArgs(
 		}
 	}
 	return dialect, uint16(proVer), ver, nil
+}
+
+func resolveCoreOptions(coreFlag, coreDLLFlag string, dialect protocol.ProtocolDialect) (ocgcore.EnvOptions, error) {
+	dll := strings.TrimSpace(coreDLLFlag)
+	raw := strings.ToLower(strings.TrimSpace(coreFlag))
+	if raw == "" || raw == "auto" {
+		if dll != "" {
+			return ocgcore.EnvOptions{Core: ocgcore.CoreYGOPro, CoreDLLPath: dll}, nil
+		}
+		if dialect == protocol.DialectYGOPro {
+			if found := ocgcore.FindYGOProCoreDLL(""); found != "" {
+				return ocgcore.EnvOptions{Core: ocgcore.CoreYGOPro, CoreDLLPath: found}, nil
+			}
+		}
+		return ocgcore.EnvOptions{Core: ocgcore.CoreEDOPro}, nil
+	}
+	kind, err := ocgcore.ParseCoreKind(raw)
+	if err != nil {
+		return ocgcore.EnvOptions{}, err
+	}
+	return ocgcore.EnvOptions{Core: kind, CoreDLLPath: dll}, nil
 }

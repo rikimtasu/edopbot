@@ -32,7 +32,7 @@ type WorkerPool struct {
 
 // NewWorkerPool starts numWorkers OS-locked worker goroutines (defaults to runtime.NumCPU()).
 func NewWorkerPool(env *Env, numWorkers int) (*WorkerPool, error) {
-	if env == nil || env.ptr == nil {
+	if !env.isValid() {
 		return nil, errors.New("ocgcore: nil Env")
 	}
 	if numWorkers <= 0 {

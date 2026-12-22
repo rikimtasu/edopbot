@@ -1218,11 +1218,12 @@ func stepShadowUntilIdle(
 	res ocgcore.StepResult,
 	decl []protocol.DeclarableCard,
 ) (*protocol.SelectIdleCmdPrompt, ocgcore.StepResult, bool) {
+	dialect := duel.ProtocolDialect()
 	for pre := 0; pre < 8; pre++ {
 		if ctx.Err() != nil || res.Status != ocgcore.StatusAwaiting {
 			return nil, res, false
 		}
-		pr, ok := extractLastPrompt(res.Messages)
+		pr, ok := extractLastPromptWithDialect(res.Messages, dialect)
 		if !ok {
 			return nil, res, false
 		}
@@ -1244,7 +1245,7 @@ func stepShadowUntilIdle(
 		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 			return nil, res, false
 		}
-		if err := simState.ApplyBatch(res.Messages); err != nil {
+		if err := simState.ApplyBatchWithDialect(res.Messages, dialect); err != nil {
 			return nil, res, false
 		}
 	}
@@ -1258,11 +1259,12 @@ func stepShadowUntilBattle(
 	res ocgcore.StepResult,
 	decl []protocol.DeclarableCard,
 ) (*protocol.SelectBattleCmdPrompt, ocgcore.StepResult, bool) {
+	dialect := duel.ProtocolDialect()
 	for pre := 0; pre < 8; pre++ {
 		if ctx.Err() != nil || res.Status != ocgcore.StatusAwaiting {
 			return nil, res, false
 		}
-		pr, ok := extractLastPrompt(res.Messages)
+		pr, ok := extractLastPromptWithDialect(res.Messages, dialect)
 		if !ok {
 			return nil, res, false
 		}
@@ -1284,7 +1286,7 @@ func stepShadowUntilBattle(
 		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 			return nil, res, false
 		}
-		if err := simState.ApplyBatch(res.Messages); err != nil {
+		if err := simState.ApplyBatchWithDialect(res.Messages, dialect); err != nil {
 			return nil, res, false
 		}
 	}
@@ -1459,7 +1461,7 @@ func (e *Engine) runTreeEpisodeWithTables(
 		}
 		if st != nil {
 			simState = st.Clone()
-		} else if err := simState.ApplyBatch(res.Messages); err != nil {
+		} else if err := simState.ApplyBatchWithDialect(res.Messages, duel.ProtocolDialect()); err != nil {
 			return false
 		}
 		if err := simState.SyncFromDuel(duel); err != nil {
@@ -1492,7 +1494,7 @@ func (e *Engine) runTreeEpisodeWithTables(
 		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 			return false
 		}
-		if err := simState.ApplyBatch(res.Messages); err != nil {
+		if err := simState.ApplyBatchWithDialect(res.Messages, duel.ProtocolDialect()); err != nil {
 			return false
 		}
 
@@ -1533,7 +1535,7 @@ func (e *Engine) runTreeEpisodeWithTables(
 			if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 				return false
 			}
-			if err := simState.ApplyBatch(res.Messages); err != nil {
+			if err := simState.ApplyBatchWithDialect(res.Messages, duel.ProtocolDialect()); err != nil {
 				return false
 			}
 
@@ -1677,7 +1679,7 @@ func (e *Engine) runTreeEpisodeWithTables(
 				recordFailure = true
 				return true
 			}
-			pr, ok := extractLastPrompt(res.Messages)
+			pr, ok := extractLastPromptWithDialect(res.Messages, duel.ProtocolDialect())
 			if !ok {
 				recordFailure = true
 				return true
@@ -1764,7 +1766,7 @@ func (e *Engine) runTreeEpisodeWithTables(
 			recordFailure = true
 			return true
 		}
-		if err := simState.ApplyBatch(res.Messages); err != nil {
+		if err := simState.ApplyBatchWithDialect(res.Messages, duel.ProtocolDialect()); err != nil {
 			recordFailure = true
 			return true
 		}
@@ -2229,7 +2231,8 @@ func (e *Engine) runRolloutWithDepthAndNST(
 			break
 		}
 
-		pr, ok := extractLastPrompt(res.Messages)
+		dialect := duel.ProtocolDialect()
+		pr, ok := extractLastPromptWithDialect(res.Messages, dialect)
 		if !ok {
 			return 0, false, true, selfMoves
 		}
@@ -2246,7 +2249,7 @@ func (e *Engine) runRolloutWithDepthAndNST(
 		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 			return 0, false, true, selfMoves
 		}
-		if err := simState.ApplyBatch(res.Messages); err != nil {
+		if err := simState.ApplyBatchWithDialect(res.Messages, dialect); err != nil {
 			return 0, false, true, selfMoves
 		}
 	}
@@ -2256,7 +2259,8 @@ func (e *Engine) runRolloutWithDepthAndNST(
 		if ctx.Err() != nil {
 			return 0, false, false, selfMoves
 		}
-		pr, ok := extractLastPrompt(res.Messages)
+		dialect := duel.ProtocolDialect()
+		pr, ok := extractLastPromptWithDialect(res.Messages, dialect)
 		if !ok {
 			return 0, false, true, selfMoves
 		}
@@ -2273,7 +2277,7 @@ func (e *Engine) runRolloutWithDepthAndNST(
 		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 			return 0, false, true, selfMoves
 		}
-		if err := simState.ApplyBatch(res.Messages); err != nil {
+		if err := simState.ApplyBatchWithDialect(res.Messages, dialect); err != nil {
 			return 0, false, true, selfMoves
 		}
 	}
@@ -2640,13 +2644,17 @@ func treeStats(root *mctsNode) (maxVisitedDepth int, totalNodes int, nonZeroInFl
 }
 
 func extractLastPrompt(messages []byte) (protocol.Prompt, bool) {
+	return extractLastPromptWithDialect(messages, protocol.DialectEDOPro)
+}
+
+func extractLastPromptWithDialect(messages []byte, dialect protocol.ProtocolDialect) (protocol.Prompt, bool) {
 	frames, err := protocol.SplitCoreBatch(messages)
 	if err != nil {
 		return nil, false
 	}
 	for i := len(frames) - 1; i >= 0; i-- {
 		if protocol.IsPromptMsgType(frames[i].Type) {
-			pr, err := protocol.ParsePrompt(frames[i])
+			pr, err := protocol.DecodePromptWithDialect(frames[i], dialect)
 			if err != nil {
 				return nil, false
 			}

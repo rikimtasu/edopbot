@@ -68,15 +68,24 @@ type duelCmd struct {
 // Respond, Step, and Close always execute on the same OS thread and Close still runs
 // after an in-flight Step returns even if the game context timed out.
 type arenaDuelRunner struct {
+	dialect   protocol.ProtocolDialect
 	cmds      chan duelCmd
 	stop      chan struct{}
 	closeOnce sync.Once
 }
 
+func (r *arenaDuelRunner) ProtocolDialect() protocol.ProtocolDialect {
+	if r == nil || r.dialect == "" {
+		return protocol.DialectEDOPro
+	}
+	return r.dialect
+}
+
 func startArenaDuel(ctx context.Context, env *ocgcore.Env, cfg ocgcore.DuelConfig) (*arenaDuelRunner, error) {
 	r := &arenaDuelRunner{
-		cmds: make(chan duelCmd, 1),
-		stop: make(chan struct{}),
+		dialect: env.ProtocolDialect(),
+		cmds:    make(chan duelCmd, 1),
+		stop:    make(chan struct{}),
 	}
 	initErr := make(chan error, 1)
 	go func() {
@@ -473,12 +482,14 @@ func playMatch(
 					bodyCopy := append([]byte(nil), f.Body...)
 					recorded = append(recorded, replay.Packet{Message: f.Type, Body: bodyCopy})
 					for p, board := range boards {
-						if visible, ok := protocol.ViewerMessage(f, byte(p)); ok {
+						if duel.ProtocolDialect() == protocol.DialectYGOPro {
+							board.ApplyMsgWithDialect(f, duel.ProtocolDialect())
+						} else if visible, ok := protocol.ViewerMessage(f, byte(p)); ok {
 							board.ApplyMsg(visible)
 						}
 					}
 				} else {
-					if pr, perr := protocol.ParsePrompt(f); perr == nil {
+					if pr, perr := protocol.DecodePromptWithDialect(f, duel.ProtocolDialect()); perr == nil {
 						protocol.MaskSelection(pr)
 						pendingPrompt = pr
 					}
@@ -673,6 +684,8 @@ func main() {
 	indexPath := flag.String("index", "./data/card_index.db", "Path to card_index.db")
 	cdbPath := flag.String("cdb", "./data/cards.cdb", "Path to cards.cdb")
 	scriptsDir := flag.String("scripts", "./third_party/scripts", "Path to CardScripts directory")
+	coreName := flag.String("core", "edopro", "Simulation core: edopro or ygopro (Fluorohydride DLL)")
+	coreDLL := flag.String("core-dll", "", "Optional path to Fluorohydride ygopro-core DLL (used with -core ygopro)")
 	lflistsDir := flag.String("lflists", "./data/lflists", "Path to .lflist.conf directory")
 	deckTypesPath := flag.String("deck-types", "./data/deck_types.json", "Path to offline deck_types.json")
 	cpuProfile := flag.String("cpuprofile", "", "Optional path to write a Go CPU profile for the arena run")
@@ -718,9 +731,16 @@ func main() {
 		log.Fatalf("LoadBanlistCatalog(%q): %v", *lflistsDir, err)
 	}
 
-	env, err := ocgcore.NewEnv(*cdbPath, *scriptsDir)
+	coreKind, err := ocgcore.ParseCoreKind(*coreName)
 	if err != nil {
-		log.Fatalf("ocgcore.NewEnv: %v", err)
+		log.Fatalf("%v", err)
+	}
+	env, err := ocgcore.NewEnvWithOptions(*cdbPath, *scriptsDir, ocgcore.EnvOptions{
+		Core:        coreKind,
+		CoreDLLPath: *coreDLL,
+	})
+	if err != nil {
+		log.Fatalf("ocgcore.NewEnvWithOptions(core=%s): %v", coreKind, err)
 	}
 
 	numWorkers := *workers

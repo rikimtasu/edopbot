@@ -444,12 +444,17 @@ func (bs *BoardState) StateHash() uint64 {
 
 // ApplyBatch decodes a concatenated OCG_DuelGetMessage buffer and applies all frames.
 func (bs *BoardState) ApplyBatch(batch []byte) error {
+	return bs.ApplyBatchWithDialect(batch, protocol.DialectEDOPro)
+}
+
+// ApplyBatchWithDialect decodes a concatenated core message buffer using dialect and applies all frames.
+func (bs *BoardState) ApplyBatchWithDialect(batch []byte, dialect protocol.ProtocolDialect) error {
 	frames, err := protocol.SplitCoreBatch(batch)
 	if err != nil {
 		return err
 	}
 	for _, f := range frames {
-		bs.ApplyMsg(f)
+		bs.ApplyMsgWithDialect(f, dialect)
 	}
 	return nil
 }

@@ -2499,7 +2499,7 @@
       </label>
       <label id="botRoomNameWrap" class="hidden">Room Name<input id="botRoomName" type="text" value="EDOPBot Room" placeholder="EDOPBot Room" style="width:160px"></label>
       <label>Bot Name<input id="botName" type="text" value="EDOPBot" style="width:130px"></label>
-      <label>Think (ms)<input id="botThinkMS" type="number" value="400" min="50" max="5000" step="50" style="width:90px"></label>
+      <label>Think (ms, 0 for tactical)<input id="botThinkMS" type="number" value="400" min="0" max="5000" step="50" style="width:90px"></label>
       <label class="inline" style="margin-bottom:8px"><input id="botGoFirst" type="checkbox" checked> Go First</label>
       <label class="inline" style="margin-bottom:8px"><input id="botRematch" type="checkbox" checked> Auto Rematch</label>
       <label class="inline" style="margin-bottom:8px"><input id="botVerbose" type="checkbox" checked> Verbose Logs</label>
@@ -5459,7 +5459,7 @@ function loadBotSettings() {
     if (typeof d.roomName === 'string' && $('botRoomName')) $('botRoomName').value = d.roomName;
     if (d.mode && $('botMode')) $('botMode').value = d.mode;
     if (typeof d.name === 'string' && $('botName')) $('botName').value = d.name;
-    if (d.thinkMS && $('botThinkMS')) $('botThinkMS').value = String(d.thinkMS);
+    if (d.thinkMS != null && $('botThinkMS')) $('botThinkMS').value = String(d.thinkMS);
     if (typeof d.goFirst === 'boolean' && $('botGoFirst')) $('botGoFirst').checked = d.goFirst;
     if (typeof d.rematch === 'boolean' && $('botRematch')) $('botRematch').checked = d.rematch;
     if (typeof d.verbose === 'boolean' && $('botVerbose')) $('botVerbose').checked = d.verbose;
@@ -5565,7 +5565,7 @@ async function runStartBot() {
         room_name: $('botRoomName').value.trim(),
         mode: $('botMode').value,
         name: $('botName').value.trim() || 'EDOPBot',
-        think_ms: parseInt($('botThinkMS').value, 10) || 400,
+        think_ms: parseInt($('botThinkMS').value || '400', 10),
         go_first: $('botGoFirst').checked,
         rematch: $('botRematch').checked,
         match: $('botMatch').checked,

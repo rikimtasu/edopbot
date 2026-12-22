@@ -164,7 +164,8 @@ func (e *Engine) runMainPhaseRHEA(
 		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 			return rheaIndividual{}, false
 		}
-		if err := simState.ApplyBatch(res.Messages); err != nil {
+		dialect := duel.ProtocolDialect()
+		if err := simState.ApplyBatchWithDialect(res.Messages, dialect); err != nil {
 			return rheaIndividual{}, false
 		}
 		curIdle, nextRes, stepped := stepShadowUntilIdle(ctx, duel, simState, res, decl)
@@ -209,7 +210,7 @@ func (e *Engine) runMainPhaseRHEA(
 			if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 				return false
 			}
-			if err := simState.ApplyBatch(res.Messages); err != nil {
+			if err := simState.ApplyBatchWithDialect(res.Messages, dialect); err != nil {
 				return false
 			}
 
@@ -223,7 +224,7 @@ func (e *Engine) runMainPhaseRHEA(
 				if ctx.Err() != nil || res.Status != ocgcore.StatusAwaiting {
 					return false
 				}
-				pr, hasPr := extractLastPrompt(res.Messages)
+				pr, hasPr := extractLastPromptWithDialect(res.Messages, dialect)
 				if !hasPr {
 					return false
 				}
@@ -260,7 +261,7 @@ func (e *Engine) runMainPhaseRHEA(
 				if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 					return false
 				}
-				if err := simState.ApplyBatch(res.Messages); err != nil {
+				if err := simState.ApplyBatchWithDialect(res.Messages, dialect); err != nil {
 					return false
 				}
 			}

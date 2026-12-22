@@ -1474,7 +1474,7 @@ func NewHandler(cfg Config) http.Handler {
 			RoomName        string `json:"room_name"`
 			Mode            string `json:"mode"`
 			Name            string `json:"name"`
-			ThinkMS         int    `json:"think_ms"`
+			ThinkMS         *int   `json:"think_ms"`
 			GoFirst         *bool  `json:"go_first"`
 			Rematch         *bool  `json:"rematch"`
 			Match           bool   `json:"match"`
@@ -1527,11 +1527,13 @@ func NewHandler(cfg Config) http.Handler {
 		if strings.TrimSpace(req.Name) == "" {
 			req.Name = "EDOPBot"
 		}
-		if req.ThinkMS <= 0 {
-			req.ThinkMS = 400
-		}
-		if req.ThinkMS > 5000 {
-			req.ThinkMS = 5000
+		thinkMS := 400
+		pool := cfg.Pool
+		if req.ThinkMS != nil && *req.ThinkMS >= 0 {
+			thinkMS = min(*req.ThinkMS, 5000)
+			if thinkMS == 0 {
+				pool = nil // Explicit zero selects the same tactical mode as bot -think 0.
+			}
 		}
 		if req.LobbyTimeoutSec < 0 || req.LobbyTimeoutSec > 86400 {
 			writeJSONErr(w, http.StatusBadRequest, fmt.Errorf("invalid lobby_timeout_sec %d (must be 0-86400)", req.LobbyTimeoutSec))
@@ -1600,13 +1602,13 @@ func NewHandler(cfg Config) http.Handler {
 				LobbyTimeout: time.Duration(req.LobbyTimeoutSec) * time.Second,
 				WaitForHost:  true,
 			},
-			Pool:        cfg.Pool,
+			Pool:        pool,
 			Lookup:      cfg.Lookup,
 			Catalog:     curCat,
 			Format:      fmtChoice,
 			ReplayDir:   replayDir,
 			TraceDir:    traceDir,
-			ThinkBudget: time.Duration(req.ThinkMS) * time.Millisecond,
+			ThinkBudget: time.Duration(thinkMS) * time.Millisecond,
 			Verbose:     req.Verbose,
 			Loop:        req.Loop,
 		})

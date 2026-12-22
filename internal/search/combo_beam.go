@@ -113,7 +113,8 @@ func (e *Engine) runMainPhaseBeamSearch(
 		if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 			return 0, 0, nil, nil, nil, false, false
 		}
-		if err := simState.ApplyBatch(res.Messages); err != nil {
+		dialect := duel.ProtocolDialect()
+		if err := simState.ApplyBatchWithDialect(res.Messages, dialect); err != nil {
 			return 0, 0, nil, nil, nil, false, false
 		}
 
@@ -173,7 +174,7 @@ func (e *Engine) runMainPhaseBeamSearch(
 			if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 				return 0, 0, nil, nil, nil, false, false
 			}
-			if err := simState.ApplyBatch(res.Messages); err != nil {
+			if err := simState.ApplyBatchWithDialect(res.Messages, dialect); err != nil {
 				return 0, 0, nil, nil, nil, false, false
 			}
 
@@ -189,7 +190,7 @@ func (e *Engine) runMainPhaseBeamSearch(
 				if ctx.Err() != nil || res.Status != ocgcore.StatusAwaiting {
 					return 0, 0, nil, nil, nil, false, false
 				}
-				pr, hasPr := extractLastPrompt(res.Messages)
+				pr, hasPr := extractLastPromptWithDialect(res.Messages, dialect)
 				if !hasPr {
 					return 0, 0, nil, nil, nil, false, false
 				}
@@ -227,7 +228,7 @@ func (e *Engine) runMainPhaseBeamSearch(
 				if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 					return 0, 0, nil, nil, nil, false, false
 				}
-				if err := simState.ApplyBatch(res.Messages); err != nil {
+				if err := simState.ApplyBatchWithDialect(res.Messages, dialect); err != nil {
 					return 0, 0, nil, nil, nil, false, false
 				}
 			}

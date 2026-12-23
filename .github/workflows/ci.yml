@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout edopbot
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Checkout ProjectIgnis/ygopro-core
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: ProjectIgnis/ygopro-core
           submodules: recursive
@@ -24,7 +24,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y g++ libsqlite3-dev pkg-config
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: true
@@ -44,12 +44,12 @@ jobs:
       - name: Run go vet
         env:
           CGO_ENABLED: "1"
-        run: go vet ./cmd/bot ./cmd/deckopt ./cmd/arena ./cmd/indexer ./cmd/replayminer ./internal/...
+        run: go vet ./cmd/bot ./cmd/deckopt ./cmd/arena ./cmd/indexer ./cmd/replayminer ./cmd/puzzlebench ./internal/...
 
       - name: Run unit tests (non-CDB suites)
         env:
           CGO_ENABLED: "1"
         run: |
-          go test -count=1 ./internal/protocol/... ./internal/state/... ./internal/botrunner/... ./internal/replay/...
+          go test -count=1 ./cmd/puzzlebench/... ./internal/protocol/... ./internal/state/... ./internal/botrunner/... ./internal/replay/...
           go test -count=1 -run 'TestMatchesSetcode|TestParseCardScriptEnrichedStaticMetadata' ./internal/carddb/...
-          go test -count=1 -run 'TestCardOverrides|TestDecisionTrace|TestSmartSelect|TestResolvingAndNegatedChainContext|TestBeliefTracker|TestLivePostureAdaptation|TestInferOpponentArchetype|TestMaterialCancelLoopPrevention|TestEvalWeights|TestSearchConfig' ./internal/search/...
+          go test -count=1 -run 'TestCardOverrides|TestDecisionTrace|TestSmartSelect|TestResolvingAndNegatedChainContext|TestBeliefTracker|TestLivePostureAdaptation|TestInferOpponentArchetype|TestMaterialCancelLoopPrevention|TestEvalWeights|TestSearchConfig|TestPlacement|TestDisfield|TestDetectOpponentPlaystyle|TestComboBook' ./internal/search/...

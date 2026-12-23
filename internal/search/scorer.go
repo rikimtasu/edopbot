@@ -456,6 +456,7 @@ type CardLookup struct {
 	EvalWeights      *EvalWeights
 	SearchConfig     *TunedSearchConfig
 	CardOverrides    *CardOverrides
+	ComboBook        *ComboBook
 }
 
 func (l *CardLookup) Weights() *EvalWeights {
@@ -568,6 +569,7 @@ func LoadCardLookup(indexDBPath string) (*CardLookup, error) {
 	weightsPath := filepath.Join(filepath.Dir(indexDBPath), "eval_weights.json")
 	searchCfgPath := filepath.Join(filepath.Dir(indexDBPath), "search_config.json")
 	overridesPath := filepath.Join(filepath.Dir(indexDBPath), "card_overrides.json")
+	comboBookPath := filepath.Join(filepath.Dir(indexDBPath), "combo_book.json")
 	return &CardLookup{
 		Cards:            cards,
 		SynergyAdj:       adj,
@@ -579,6 +581,7 @@ func LoadCardLookup(indexDBPath string) (*CardLookup, error) {
 		EvalWeights:      LoadEvalWeightsIfExists(weightsPath),
 		SearchConfig:     LoadSearchConfigIfExists(searchCfgPath),
 		CardOverrides:    LoadCardOverridesIfExists(overridesPath),
+		ComboBook:        LoadComboBookIfExists(comboBookPath),
 	}, nil
 }
 
@@ -880,6 +883,7 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 		cmdType := v & 0xffff
 		idx := int(v >> 16)
 		alreadyLethal := pr.CanBP && (st == nil || st.Turn != 1) && hasClearBoardLethal(st, me, lookup)
+		oppStyle := DetectOpponentPlaystyle(st, me, lookup)
 		capIfLethal := func(sc float64) float64 {
 			if alreadyLethal && sc > 13.5 {
 				return 13.5 // Never link away or over-extend past guaranteed lethal (To BP = 18.0)
@@ -937,6 +941,10 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 						// Prefer Setting low-ATK Flip monsters face-down rather than Normal Summoning them face-up.
 						sc -= 2.5
 					}
+				}
+				if oppStyle == PlaystyleBurn && myMonsters >= 2 && !alreadyLethal {
+					// Avoid over-committing extra bodies into Just Desserts / Secret Barrel / Lava Golem.
+					sc -= 2.0
 				}
 				if lookup != nil && lookup.ReplayPriors != nil {
 					turn := 1
@@ -1177,6 +1185,10 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				}
 				if cd != nil {
 					eff := lookup.MonsterEffects(code)
+					if oppStyle == PlaystyleBurn && mySZone >= 1 && !eff.Has(EffCounterNegate) && cd.Scores[carddb.IdxNegate] < 0.5 && !eff.Has(EffBackrowRemoval) {
+						// Avoid clogging backrow with non-negate S/T against Chain Burn (Secret Barrel / Chain Strike).
+						sc -= 2.2
+					}
 					if (cd.Type & protocol.TypeTrap) != 0 {
 						sc = 5.5 + cd.Scores[carddb.IdxNegate]*2.5 + cd.Scores[carddb.IdxQuickDisruption]*2.0 + cd.Scores[carddb.IdxFloodgate]*2.5
 						if eff.Has(EffCounterNegate) {
@@ -1276,6 +1288,11 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 						}
 						if hasOpponentDisruption(st, me, lookup) && (st == nil || st.SelfBoardBreakersUsed == 0) {
 							sc += 6.0
+						}
+					}
+					if (oppStyle == PlaystyleBurn || oppStyle == PlaystyleBackrowHeavy) && st != nil && countSZone(st.Players[opp]) > 0 {
+						if lookup.MonsterEffects(cd.ID).Has(EffBackrowRemoval) {
+							sc += 2.8 // Prioritize S/T removal against Burn & Trap-Heavy decks
 						}
 					}
 					if hasOpponentDisruption(st, me, lookup) &&
@@ -2173,8 +2190,11 @@ func isAshableDeckTrigger(cd *carddb.CardRecord) bool {
 }
 
 func scorePlaceSelection(pr *protocol.SelectPlacePrompt, resp []byte, me uint8, st *state.BoardState, lookup *CardLookup) float64 {
-	if pr == nil || pr.Type == protocol.MsgSelectDisfield || len(resp) == 0 || len(resp)%3 != 0 {
+	if pr == nil || len(resp) == 0 || len(resp)%3 != 0 {
 		return 1.0
+	}
+	if pr.Type == protocol.MsgSelectDisfield {
+		return scoreDisfieldSelection(resp, me, st, lookup)
 	}
 	me &= 0x1
 	code := uint32(0)
@@ -2322,6 +2342,16 @@ func scoreMainMonsterZonePlacement(seq int, me uint8, cd *carddb.CardRecord, st 
 	} else if seq == 2 && boardHasCenterMMZSynergy(me, st, lookup) {
 		score += 2.5
 	}
+	// Avoid Relinquished Anima / Geonator Transverser columns directly facing an open or opponent-controlled EMZ
+	// when other safe Main Monster Zones are available.
+	if seq == 1 && st.Players[me&0x1].MZone[5] == nil {
+		score -= 0.6
+	} else if seq == 3 && st.Players[me&0x1].MZone[6] == nil {
+		score -= 0.6
+	}
+	if oppLinkPointsToOwnMZone(seq, me, st, lookup) {
+		score -= 1.2
+	}
 	if !ownLinkPointsToMZone(seq, me, st, lookup) {
 		return score
 	}
@@ -2341,6 +2371,117 @@ func scoreMainMonsterZonePlacement(seq int, me uint8, cd *carddb.CardRecord, st 
 		score -= 2.5 // preserve the last open Link-arrow zone when another zone is available
 	}
 	return score
+}
+
+func scoreDisfieldSelection(resp []byte, me uint8, st *state.BoardState, lookup *CardLookup) float64 {
+	me &= 0x1
+	opp := 1 - me
+	oppUsesPendulum := false
+	if st != nil && lookup != nil {
+		op := &st.Players[opp]
+		checkPend := func(code uint32) bool {
+			cd := lookup.Get(code)
+			return cd != nil && (cd.Type&protocol.TypePendulum) != 0
+		}
+		for _, c := range op.MZone {
+			if c != nil && checkPend(c.Code) {
+				oppUsesPendulum = true
+				break
+			}
+		}
+		if !oppUsesPendulum {
+			for _, c := range op.SZone {
+				if c != nil && checkPend(c.Code) {
+					oppUsesPendulum = true
+					break
+				}
+			}
+		}
+		if !oppUsesPendulum {
+			for _, c := range op.Extra {
+				if checkPend(c.Code) {
+					oppUsesPendulum = true
+					break
+				}
+			}
+		}
+		if !oppUsesPendulum {
+			for _, c := range op.Grave {
+				if checkPend(c.Code) {
+					oppUsesPendulum = true
+					break
+				}
+			}
+		}
+	}
+	var score float64
+	for off := 0; off+3 <= len(resp); off += 3 {
+		player := resp[off] & 0x1
+		location := uint32(resp[off+1])
+		seq := int(resp[off+2])
+		if player == me {
+			score -= 6.0
+			continue
+		}
+		score += 4.0 // locking an opponent zone is strongly preferred
+		switch location {
+		case protocol.LocationMZone:
+			if seq >= 0 && seq <= 4 {
+				score += 1.5
+				if ownLinkPointsToMZone(seq, opp, st, lookup) {
+					score += 3.0 // choke opponent's Link-arrow zone
+				}
+				if seq == 2 {
+					score += 1.2 // center MMZ
+				} else if seq == 1 || seq == 3 {
+					score += 0.8 // EMZ-aligned zones
+				}
+			}
+		case protocol.LocationSZone:
+			if seq >= 0 && seq <= 4 {
+				score += 1.0
+				if oppUsesPendulum && (seq == 0 || seq == 4) {
+					score += 4.0 // shut down opponent Pendulum scale zone
+				} else if seq == 2 {
+					score += 0.4
+				}
+			}
+		}
+	}
+	return score
+}
+
+func oppLinkPointsToOwnMZone(target int, me uint8, st *state.BoardState, lookup *CardLookup) bool {
+	if st == nil || target < 0 || target > 4 {
+		return false
+	}
+	opp := 1 - (me & 0x1)
+	// Opponent EMZ 5 sits above our seq 3; opponent EMZ 6 sits above our seq 1.
+	for _, emz := range []int{5, 6} {
+		link := st.Players[opp].MZone[emz]
+		if link == nil || !isFaceUpFieldCard(link) {
+			continue
+		}
+		cd := lookup.Get(link.Code)
+		if cd == nil || (cd.Type&protocol.TypeLink) == 0 {
+			continue
+		}
+		center := 3
+		if emz == 6 {
+			center = 1
+		}
+		// From opponent's perspective, TopLeft points to our center+1, Top to center, TopRight to center-1.
+		if (cd.LinkMarker&linkMarkerTop) != 0 && target == center {
+			return true
+		}
+		if (cd.LinkMarker&linkMarkerTopLeft) != 0 && target == center+1 {
+			return true
+		}
+		if (cd.LinkMarker&linkMarkerTopRight) != 0 && target == center-1 {
+			return true
+		}
+	}
+	return false
 }
 
 func ownLinkPointsToMZone(target int, me uint8, st *state.BoardState, lookup *CardLookup) bool {

@@ -53,6 +53,9 @@ func main() {
 	simHands := flag.Int("sim-hands", 64, "Number of headless Turn-1 test hands to simulate (0 to skip)")
 	oppHTRate := flag.Float64("opp-ht-rate", 0.0, "Opponent hand-trap stress-test rate [0.0..1.0] during Turn-1 sim")
 	synergySwaps := flag.Bool("synergy-swaps", true, "Allow synergy-backed card swap mutations during GA optimization")
+	compileCombos := flag.String("compile-combos", "", "Compile an offline Turn-1 ComboBook JSON for -deck and write it to this path")
+	comboHands := flag.Int("combo-hands", 24, "Number of sampled opening hands for -compile-combos")
+	comboDepth := flag.Int("combo-depth", 8, "Max Main Phase beam depth for -compile-combos")
 	seed := flag.Uint64("seed", 42, "Deterministic RNG seed")
 	outPath := flag.String("out", "", "Optional output path to save built/optimized .ydk")
 	flag.Parse()
@@ -219,11 +222,42 @@ func main() {
 	}
 
 	timeout := 2 * time.Minute
-	if strings.TrimSpace(*batchDecks) != "" || *batchTop > 0 || *brewMode || strings.TrimSpace(*brewSeedCard) != "" {
+	if strings.TrimSpace(*batchDecks) != "" || *batchTop > 0 || *brewMode || strings.TrimSpace(*brewSeedCard) != "" || strings.TrimSpace(*compileCombos) != "" {
 		timeout = 15 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+
+	if strings.TrimSpace(*compileCombos) != "" {
+		deck, derr := deckbuilder.LoadYDK(*deckPath)
+		if derr != nil {
+			log.Fatalf("LoadYDK(%s): %v", *deckPath, derr)
+		}
+		if pool == nil {
+			log.Fatalf("compile-combos requires ocgcore (-cdb %s, -scripts %s)", *cdbPath, *scriptsDir)
+		}
+		var compiled *search.ComboBook
+		start := time.Now()
+		err := pool.Submit(ctx, func(sctx context.Context, env *ocgcore.Env) error {
+			var cerr error
+			compiled, cerr = search.CompileComboBook(sctx, env, deck.Main, deck.Extra, lookup, search.ComboCompileOptions{
+				DeckName: strings.TrimSuffix(filepath.Base(*deckPath), filepath.Ext(*deckPath)),
+				Hands:    *comboHands,
+				MaxDepth: *comboDepth,
+				Seed:     int64(*seed),
+			})
+			return cerr
+		})
+		if err != nil {
+			log.Fatalf("CompileComboBook: %v", err)
+		}
+		if err := search.SaveComboBook(*compileCombos, compiled); err != nil {
+			log.Fatalf("SaveComboBook(%s): %v", *compileCombos, err)
+		}
+		fmt.Printf("Compiled %d verified Turn-1 combo lines from %d hands in %s -> %s\n",
+			len(compiled.Lines), compiled.HandsSample, time.Since(start).Round(time.Millisecond), *compileCombos)
+		return
+	}
 
 	bl := banlists.Get(*format)
 

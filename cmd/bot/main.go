@@ -49,6 +49,7 @@ func main() {
 	lobbyTimeout := flag.Duration("lobby-timeout", 0, "Max idle wait in lobby before rehosting in -loop mode (e.g. 10m)")
 	replayDir := flag.String("replay-dir", "", "Optional directory to save live duels as EDOPro-playable .yrpX replays")
 	traceDir := flag.String("trace-dir", "", "Optional directory to save per-decision JSONL traces for inspection")
+	comboBookPath := flag.String("combo-book", "", "Optional path to a compiled combo_book.json opening book override")
 	deckDir := flag.String("deck-dir", "", "Optional directory of .ydk decks to rotate through on each -loop session")
 	waitForHost := flag.Bool("wait", true, "Keep retrying until EDOPro host is listening")
 	loop := flag.Bool("loop", false, "After a duel finishes, wait and join the next room")
@@ -76,6 +77,14 @@ func main() {
 	lookup, err := search.LoadCardLookup(*indexPath)
 	if err != nil {
 		log.Fatalf("Failed to load card index %q (run cmd/indexer first): %v", *indexPath, err)
+	}
+	if strings.TrimSpace(*comboBookPath) != "" {
+		cb, cbErr := search.LoadComboBook(*comboBookPath)
+		if cbErr != nil {
+			log.Fatalf("Failed to load combo book %q: %v", *comboBookPath, cbErr)
+		}
+		lookup.ComboBook = cb
+		log.Printf("Loaded combo book %q (%d lines)", *comboBookPath, len(cb.Lines))
 	}
 
 	catalog, cerr := deckbuilder.LoadDeckTypeCatalog(*deckTypesPath)

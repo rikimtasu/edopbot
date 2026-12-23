@@ -92,6 +92,8 @@ type Engine struct {
 	prevRoot        *mctsNode
 	prevTurn        int
 	prevChosenKey   string
+	comboPrefixTurn int
+	comboPrefixKeys []string
 	rheaShiftTurn   int
 	rheaShiftBuf    []string
 	histMu          sync.Mutex
@@ -462,7 +464,25 @@ func (e *Engine) rememberChosen(parent *mctsNode, key string, turn int) {
 	e.prevRoot = parent
 	e.prevTurn = turn
 	e.prevChosenKey = key
+	if turn != e.comboPrefixTurn {
+		e.comboPrefixTurn = turn
+		e.comboPrefixKeys = nil
+	}
+	if strings.HasPrefix(key, "idle:") {
+		e.comboPrefixKeys = append(e.comboPrefixKeys, key)
+	}
 	e.memoryMu.Unlock()
+}
+
+func (e *Engine) currentComboPrefix(turn int) []string {
+	e.memoryMu.Lock()
+	defer e.memoryMu.Unlock()
+	if e.comboPrefixTurn != turn || len(e.comboPrefixKeys) == 0 {
+		return nil
+	}
+	out := make([]string, len(e.comboPrefixKeys))
+	copy(out, e.comboPrefixKeys)
+	return out
 }
 
 func (e *Engine) rememberPlanAction(step pvStep, turn int) {
@@ -776,6 +796,21 @@ func (e *Engine) ChooseAction(
 	rootEdges := e.buildPromptEdgesFromResps(prompt, resps, st, e.cfg.MaxCandidates)
 	for i := range rootEdges {
 		rootEdges[i].rootResp = rootEdges[i].execResp
+	}
+	// Apply offline compiled ComboBook opening-line prior bonuses on Turn 1-2 Main Phase 1.
+	if _, isIdle := prompt.(*protocol.SelectIdleCmdPrompt); isIdle && e.lookup != nil && e.lookup.ComboBook != nil && st != nil && st.Turn <= 2 && st.Phase == protocol.PhaseMain1 {
+		prefix := e.currentComboPrefix(turn)
+		me := prompt.Player() & 0x1
+		boosted := false
+		for i := range rootEdges {
+			if bonus := e.lookup.ComboBook.LookupActionBonus(st, me, st.Turn, prefix, rootEdges[i].key); bonus > 0 {
+				rootEdges[i].rawPrior += bonus
+				boosted = true
+			}
+		}
+		if boosted {
+			sort.SliceStable(rootEdges, func(i, j int) bool { return rootEdges[i].rawPrior > rootEdges[j].rawPrior })
+		}
 	}
 	if plannedEdge, plannedStep, ok := e.plannedAction(st, prompt, rootEdges); ok {
 		e.rememberPlanAction(plannedStep, turn)

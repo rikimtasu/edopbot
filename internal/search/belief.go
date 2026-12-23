@@ -662,3 +662,95 @@ func computeLivePosture(st *state.BoardState, me uint8) liveSearchPosture {
 
 	return neutral
 }
+
+// OpponentPlaystyle classifies the opponent's observed macro strategy so tactical scoring can adapt
+// against Burn (e.g. Chain Burn) and Backrow-Heavy / Trap-Monster control decks.
+type OpponentPlaystyle uint8
+
+const (
+	PlaystyleStandard OpponentPlaystyle = iota
+	PlaystyleBackrowHeavy
+	PlaystyleBurn
+)
+
+// DetectOpponentPlaystyle inspects the opponent's revealed cards and field geometry to detect
+// Burn or Backrow-Heavy strategies without requiring hardcoded deck names.
+func DetectOpponentPlaystyle(st *state.BoardState, me uint8, lookup *CardLookup) OpponentPlaystyle {
+	if st == nil {
+		return PlaystyleStandard
+	}
+	opp := 1 - (me & 0x1)
+	op := &st.Players[opp]
+
+	oppSetST := 0
+	oppFaceUpST := 0
+	oppMonsters := 0
+	for _, m := range op.MZone {
+		if m != nil {
+			oppMonsters++
+		}
+	}
+	for _, s := range op.SZone {
+		if s == nil {
+			continue
+		}
+		if (s.Position & protocol.PosFaceDown) != 0 {
+			oppSetST++
+		} else {
+			oppFaceUpST++
+		}
+	}
+
+	burnCards := 0
+	trapCards := 0
+	revealedTotal := 0
+	seen := make(map[uint32]struct{}, 16)
+	inspect := func(code uint32) {
+		if code == 0 {
+			return
+		}
+		if _, dup := seen[code]; dup {
+			return
+		}
+		seen[code] = struct{}{}
+		revealedTotal++
+		if lookup == nil {
+			return
+		}
+		cd := lookup.Get(code)
+		if cd != nil && (cd.Type&protocol.TypeTrap) != 0 {
+			trapCards++
+		}
+		if lookup.MonsterEffects(code).Has(EffBurnOrTax) {
+			burnCards++
+		}
+	}
+	for _, c := range op.Grave {
+		inspect(c.Code)
+	}
+	for _, c := range op.Removed {
+		inspect(c.Code)
+	}
+	for _, c := range op.SZone {
+		if c != nil && (c.Position&protocol.PosFaceUp) != 0 {
+			inspect(c.Code)
+		}
+	}
+	for _, c := range op.MZone {
+		if c != nil && (c.Position&protocol.PosFaceUp) != 0 {
+			inspect(c.Code)
+		}
+	}
+	for _, c := range op.Hand {
+		inspect(c.Code)
+	}
+
+	if burnCards >= 2 || (burnCards >= 1 && oppSetST >= 3 && oppMonsters == 0) {
+		return PlaystyleBurn
+	}
+	if (oppSetST+oppFaceUpST >= 3 && oppMonsters == 0) ||
+		(revealedTotal >= 3 && trapCards*100 >= revealedTotal*60) {
+		return PlaystyleBackrowHeavy
+	}
+	return PlaystyleStandard
+}

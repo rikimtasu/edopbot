@@ -1,0 +1,477 @@
+{
+  "version": 1,
+  "nibiru": {
+    "code": 27204311,
+    "min_opp_monsters": 2,
+    "min_opp_total_atk": 3500,
+    "hold_if_own_board_stronger": true
+  },
+  "cards": {
+    "44362883": {
+      "name": "Branded Fusion",
+      "archetype": "Branded",
+      "priority": 1.6,
+      "best_hand_traps": [14558127, 40366667, 97045738],
+      "must_interrupt": true,
+      "note": "Primary Branded choke point; Ash Blossom or Dominus Purge stops the entire fusion line"
+    },
+    "62962630": {
+      "name": "Aluber the Jester of Despia",
+      "archetype": "Branded",
+      "priority": 0.9,
+      "best_hand_traps": [10045474, 97268402, 52038441],
+      "avoid_hand_traps": [14558127],
+      "note": "Prefer Imperm/Veiler on Aluber and hold Ash Blossom for Branded Fusion"
+    },
+    "70534340": {
+      "name": "Lubellion the Searing Dragon",
+      "archetype": "Branded",
+      "priority": 1.1,
+      "best_hand_traps": [10045474, 97268402, 59438930],
+      "note": "High-value negate after opponent already discarded for cost"
+    },
+    "9674034": {
+      "name": "Snake-Eye Ash",
+      "archetype": "Snake-Eye",
+      "priority": 1.1,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "note": "Key Snake-Eye starter; negating on-summon search or deck summon severely cuts ceiling"
+    },
+    "89023486": {
+      "name": "Original Sinful Spoils - Snake-Eye",
+      "archetype": "Snake-Eye",
+      "priority": 1.4,
+      "best_hand_traps": [14558127, 40366667],
+      "must_interrupt": true,
+      "note": "Opponent already paid send-to-GY cost; Ash/Impulse trades massively up"
+    },
+    "85106525": {
+      "name": "Bonfire",
+      "archetype": "Snake-Eye",
+      "priority": -0.35,
+      "hold_bait": true,
+      "avoid_hand_traps": [14558127],
+      "note": "Often bait before Snake-Eye Ash / Original Sinful Spoils; prefer holding Ash for the deck summon"
+    },
+    "2463794": {
+      "name": "Fiendsmith's Requiem",
+      "archetype": "Fiendsmith",
+      "priority": 1.3,
+      "best_hand_traps": [14558127, 40366667, 73642296],
+      "must_interrupt": true,
+      "note": "Tributes itself for cost; Ash/Impulse stops the entire Fiendsmith engine cold"
+    },
+    "49867899": {
+      "name": "Fiendsmith's Sequence",
+      "archetype": "Fiendsmith",
+      "priority": 1.2,
+      "best_hand_traps": [10045474, 97268402, 73642296, 59438930],
+      "must_interrupt": true,
+      "note": "Core Fiendsmith Fusion choke point; Imperm/Veiler/Belle stops Lacrima/Desirae"
+    },
+    "98567237": {
+      "name": "Fiendsmith's Tract",
+      "archetype": "Fiendsmith",
+      "priority": 0.4,
+      "avoid_hand_traps": [14558127],
+      "note": "Prefer holding Ash Blossom for Fiendsmith's Requiem rather than Tract"
+    },
+    "93729896": {
+      "name": "Nightmare Throne",
+      "archetype": "Yubel",
+      "priority": 1.0,
+      "best_hand_traps": [59438930, 14558127],
+      "note": "Ghost Ogre on activation stops the Field Spell search/destroy cleanly"
+    },
+    "65261141": {
+      "name": "Nightmare Pain",
+      "archetype": "Yubel",
+      "priority": 1.2,
+      "best_hand_traps": [59438930, 14558127],
+      "must_interrupt": true,
+      "note": "Ghost Ogre on Nightmare Pain destroys it before it searches or forces attacks"
+    },
+    "90829280": {
+      "name": "Spirit of Yubel",
+      "archetype": "Yubel",
+      "priority": 1.0,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "note": "Stops Nightmare Pain / Throne access"
+    },
+    "30336082": {
+      "name": "Sangen Summoning",
+      "archetype": "Tenpai",
+      "priority": 1.4,
+      "best_hand_traps": [59438930, 14558127],
+      "must_interrupt": true,
+      "note": "Ghost Ogre destroys Sangen Summoning before Main Phase 1 immunity protects Tenpai monsters"
+    },
+    "66730191": {
+      "name": "Sangen Kaimen",
+      "archetype": "Tenpai",
+      "priority": 1.4,
+      "best_hand_traps": [14558127, 40366667],
+      "must_interrupt": true,
+      "note": "Primary Battle Phase OTK extender; Ash Blossom stops the search/summon"
+    },
+    "39931513": {
+      "name": "Tenpai Dragon Paidra",
+      "archetype": "Tenpai",
+      "priority": 1.1,
+      "best_hand_traps": [10045474, 97268402, 52038441],
+      "note": "Stops Sangen Summoning / Kaimen search"
+    },
+    "7511613": {
+      "name": "Ryzeal Duo Drive",
+      "archetype": "Ryzeal",
+      "priority": 1.5,
+      "best_hand_traps": [10045474, 97268402, 14558127, 59438930],
+      "must_interrupt": true,
+      "note": "Double search choke point; Imperm/Veiler/Ash stops Detonator + Cross setup"
+    },
+    "34022970": {
+      "name": "Ext Ryzeal",
+      "archetype": "Ryzeal",
+      "priority": 0.9,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "note": "Key Ryzeal starter/extender"
+    },
+    "8633261": {
+      "name": "Ice Ryzeal",
+      "archetype": "Ryzeal",
+      "priority": 1.0,
+      "best_hand_traps": [10045474, 97268402, 14558127, 40366667],
+      "note": "Normal Summon deck-summon choke point"
+    },
+    "32061192": {
+      "name": "Maliss <P> Dormouse",
+      "archetype": "Maliss",
+      "priority": 1.1,
+      "best_hand_traps": [10045474, 97268402, 40366667],
+      "note": "Primary Maliss starter; negating Dormouse blocks the first banish-summon chain"
+    },
+    "69272449": {
+      "name": "Maliss <P> White Rabbit",
+      "archetype": "Maliss",
+      "priority": 1.0,
+      "best_hand_traps": [10045474, 97268402],
+      "note": "Stops Trap set directly from Deck"
+    },
+    "95454996": {
+      "name": "Maliss <Q> White Binder",
+      "archetype": "Maliss",
+      "priority": 1.4,
+      "best_hand_traps": [10045474, 97268402, 73642296, 40366667],
+      "must_interrupt": true,
+      "note": "Core Maliss Link-3 engine pivot; Belle/Imperm/Veiler cuts follow-up and draws"
+    },
+    "77075360": {
+      "name": "Junk Speeder",
+      "archetype": "Synchron",
+      "priority": 1.8,
+      "best_hand_traps": [10045474, 97268402, 14558127, 40366667, 52038441],
+      "must_interrupt": true,
+      "note": "Highest-priority Synchro choke point; resolves for 3-5 Tuners from Deck"
+    },
+    "63436931": {
+      "name": "Crimson Dragon",
+      "archetype": "Synchro",
+      "priority": 1.6,
+      "best_hand_traps": [10045474, 97268402, 59438930],
+      "must_interrupt": true,
+      "note": "Stops cheating out Blazar/Supernova/Calamity"
+    },
+    "5380979": {
+      "name": "Welcome Labrynth",
+      "archetype": "Labrynth",
+      "priority": 1.3,
+      "best_hand_traps": [14558127, 40366667],
+      "must_interrupt": true,
+      "note": "Ash Blossom stops the deck summon and Lovely/Lady engine loop"
+    },
+    "92714517": {
+      "name": "Big Welcome Labrynth",
+      "archetype": "Labrynth",
+      "priority": 1.5,
+      "best_hand_traps": [14558127, 73642296, 40366667],
+      "must_interrupt": true,
+      "note": "Primary Labrynth choke point; both Ash Blossom and Ghost Belle negate it"
+    },
+    "6351147": {
+      "name": "Transaction Rollback",
+      "archetype": "Labrynth",
+      "priority": 1.5,
+      "best_hand_traps": [73642296],
+      "must_interrupt": true,
+      "note": "Opponent pays half LP as cost; Ghost Belle stops the GY trap copy"
+    },
+    "32909498": {
+      "name": "Kashtira Fenrir",
+      "archetype": "Kashtira",
+      "priority": 0.8,
+      "best_hand_traps": [10045474, 97268402, 59438930],
+      "note": "Removes search or face-down banish threat"
+    },
+    "68304193": {
+      "name": "Kashtira Unicorn",
+      "archetype": "Kashtira",
+      "priority": 1.0,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "note": "Stops Kashtira Theosis / Birth access"
+    },
+    "41371602": {
+      "name": "Stand Up Centur-Ion!",
+      "archetype": "Centur-Ion",
+      "priority": 1.3,
+      "best_hand_traps": [59438930],
+      "must_interrupt": true,
+      "note": "Ghost Ogre on Stand Up Centur-Ion! stops placement and leaves opponent down a discard"
+    },
+    "15005145": {
+      "name": "Centur-Ion Primera",
+      "archetype": "Centur-Ion",
+      "priority": 1.0,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "note": "Key Centur-Ion starter search"
+    },
+    "25801745": {
+      "name": "Lo, the Prayers of the Voiceless Voice",
+      "archetype": "Voiceless Voice",
+      "priority": 1.2,
+      "best_hand_traps": [10045474, 97268402, 52038441],
+      "must_interrupt": true,
+      "note": "Stops Barrier/Blessing placement from Deck"
+    },
+    "98477480": {
+      "name": "Barrier of the Voiceless Voice",
+      "archetype": "Voiceless Voice",
+      "priority": 1.0,
+      "best_hand_traps": [59438930, 14558127],
+      "note": "Ghost Ogre removes targeting protection and search simultaneously"
+    },
+    "79933029": {
+      "name": "Purrelyly",
+      "archetype": "Purrely",
+      "priority": 1.2,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "must_interrupt": true,
+      "note": "Stops My Friend Purrely search or Plump/Noir Xyz climb"
+    },
+    "56700100": {
+      "name": "My Friend Purrely",
+      "archetype": "Purrely",
+      "priority": 1.2,
+      "best_hand_traps": [59438930, 14558127],
+      "note": "Ghost Ogre removes continuous search & recovery engine"
+    },
+    "54498517": {
+      "name": "Gigantic Spright",
+      "archetype": "Spright",
+      "priority": 1.5,
+      "best_hand_traps": [10045474, 97268402, 59438930, 14558127, 40366667],
+      "must_interrupt": true,
+      "note": "Ghost Ogre / Imperm / Ash on Gigantic Spright stops the entire Level-2 deck summon"
+    },
+    "37495767": {
+      "name": "Rescue-ACE Turbulence",
+      "archetype": "Rescue-ACE",
+      "priority": 1.7,
+      "best_hand_traps": [10045474, 97268402, 52038441],
+      "must_interrupt": true,
+      "note": "Never let Turbulence resolve Set 4 from Deck; highest Imperm/Veiler priority"
+    },
+    "61292243": {
+      "name": "EMERGENCY!",
+      "archetype": "Rescue-ACE",
+      "priority": 1.2,
+      "best_hand_traps": [14558127, 40366667],
+      "note": "Ash Blossom stops Turbulence/Hydrant access from Deck"
+    },
+    "20001443": {
+      "name": "Swordsoul of Mo Ye",
+      "archetype": "Swordsoul",
+      "priority": 1.2,
+      "best_hand_traps": [10045474, 97268402],
+      "must_interrupt": true,
+      "note": "Imperm/Veiler stops the Token summon completely"
+    },
+    "69248256": {
+      "name": "Swordsoul Grandmaster - Chixiao",
+      "archetype": "Swordsoul",
+      "priority": 1.0,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "note": "Stops Longyuan / Blackout / Protos search"
+    },
+    "92731385": {
+      "name": "Tearlaments Kitkallos",
+      "archetype": "Tearlaments",
+      "priority": 1.6,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "must_interrupt": true,
+      "note": "Primary Tearlaments choke point; stops search + Mill 5"
+    },
+    "36521307": {
+      "name": "Mathmech Circular",
+      "archetype": "Mathmech",
+      "priority": 1.0,
+      "best_hand_traps": [73642296, 14558127],
+      "note": "Stops Superfactorial search or GY recursion"
+    },
+    "85692042": {
+      "name": "Primathmech Alembertian",
+      "archetype": "Mathmech",
+      "priority": 1.3,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "must_interrupt": true,
+      "note": "Key Mathmech Xyz search choke point"
+    },
+    "18940725": {
+      "name": "Floowandereeze & Robina",
+      "archetype": "Floowandereeze",
+      "priority": 1.4,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "must_interrupt": true,
+      "note": "Stops Eglen search and extra Normal Summon chain"
+    },
+    "54334420": {
+      "name": "Floowandereeze & Eglen",
+      "archetype": "Floowandereeze",
+      "priority": 1.3,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "must_interrupt": true,
+      "note": "Stops Empen search and tribute summon"
+    },
+    "92107604": {
+      "name": "Runick Fountain",
+      "archetype": "Runick",
+      "priority": 1.6,
+      "best_hand_traps": [14558127, 59438930],
+      "must_interrupt": true,
+      "note": "Ash Blossom / Ghost Ogre on Fountain shuts down Runick draw-3 engine"
+    },
+    "63166095": {
+      "name": "Sky Striker Mobilize - Engage!",
+      "archetype": "Sky Striker",
+      "priority": 1.2,
+      "best_hand_traps": [14558127, 94145021],
+      "note": "Ash stops both the search and bonus draw"
+    },
+    "80326401": {
+      "name": "Wishes for Eyes of Blue",
+      "archetype": "Blue-Eyes",
+      "priority": 1.4,
+      "best_hand_traps": [14558127, 97045738],
+      "must_interrupt": true,
+      "note": "Opponent discarded for cost; Ash Blossom stops double search"
+    },
+    "8240199": {
+      "name": "Sage with Eyes of Blue",
+      "archetype": "Blue-Eyes",
+      "priority": 1.0,
+      "best_hand_traps": [10045474, 97268402],
+      "note": "Stops Maiden of White search"
+    },
+    "42097666": {
+      "name": "Spirit with Eyes of Blue",
+      "archetype": "Blue-Eyes",
+      "priority": 1.2,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "note": "Stops Mausoleum of White search / GY Blue-Eyes revive"
+    },
+    "81560239": {
+      "name": "Mitsurugi Ritual",
+      "archetype": "Mitsurugi",
+      "priority": 1.5,
+      "best_hand_traps": [14558127, 40366667],
+      "must_interrupt": true,
+      "note": "Stops Ritual Summon directly from Deck"
+    },
+    "13332685": {
+      "name": "Ame no Habakiri no Mitsurugi",
+      "archetype": "Mitsurugi",
+      "priority": 1.3,
+      "best_hand_traps": [14558127, 40366667],
+      "must_interrupt": true,
+      "note": "Primary Mitsurugi hand-reveal deck summon starter"
+    },
+    "35261759": {
+      "name": "Pot of Desires",
+      "archetype": "Bait",
+      "priority": -0.7,
+      "hold_bait": true,
+      "avoid_hand_traps": [14558127],
+      "note": "Classic Ash bait; unless opponent is topdecking, hold Ash for real engine choke points"
+    },
+    "49238328": {
+      "name": "Pot of Extravagance",
+      "archetype": "Bait",
+      "priority": -0.7,
+      "hold_bait": true,
+      "avoid_hand_traps": [14558127],
+      "note": "Usually bait; hold Ash for archetype searchers / Welcome Labrynth / Branded Fusion"
+    },
+    "84211599": {
+      "name": "Pot of Prosperity",
+      "archetype": "Bait",
+      "priority": -0.6,
+      "hold_bait": true,
+      "avoid_hand_traps": [14558127],
+      "note": "Excavate consistency spell; hold limited hand traps for the combo starter it finds"
+    },
+    "70368879": {
+      "name": "Upstart Goblin",
+      "archetype": "Bait",
+      "priority": -0.9,
+      "hold_bait": true,
+      "avoid_hand_traps": [14558127],
+      "note": "Pure 1-for-1 cantrip bait; never spend Ash Blossom on Upstart Goblin"
+    },
+    "67616300": {
+      "name": "Chicken Game",
+      "archetype": "Bait",
+      "priority": -0.8,
+      "hold_bait": true,
+      "avoid_hand_traps": [14558127],
+      "note": "Cantrip draw bait; hold Ash Blossom"
+    },
+    "1475311": {
+      "name": "Allure of Darkness",
+      "archetype": "Bait",
+      "priority": -0.6,
+      "hold_bait": true,
+      "avoid_hand_traps": [14558127],
+      "note": "Draw-2 filter bait; hold Ash for actual engine choke points"
+    },
+    "38120068": {
+      "name": "Trade-In",
+      "archetype": "Bait",
+      "priority": -0.6,
+      "hold_bait": true,
+      "avoid_hand_traps": [14558127],
+      "note": "Draw-2 discard bait; hold Ash for deck-summon or double-search choke points"
+    },
+    "93946239": {
+      "name": "Into the Void",
+      "archetype": "Bait",
+      "priority": -0.8,
+      "hold_bait": true,
+      "avoid_hand_traps": [14558127],
+      "note": "Pure cantrip draw bait; hold Ash Blossom"
+    },
+    "33782437": {
+      "name": "One Day of Peace",
+      "archetype": "Bait",
+      "priority": -0.8,
+      "hold_bait": true,
+      "avoid_hand_traps": [14558127],
+      "note": "Symmetrical cantrip bait; hold Ash Blossom"
+    },
+    "25311006": {
+      "name": "Triple Tactics Talent",
+      "archetype": "Generic Staple",
+      "priority": 1.1,
+      "best_hand_traps": [14558127],
+      "note": "High-impact Spell (Draw 2 / Change of Heart / Hand-rip); worth negating when chainable"
+    }
+  }
+}

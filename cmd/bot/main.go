@@ -50,6 +50,7 @@ func main() {
 	replayDir := flag.String("replay-dir", "", "Optional directory to save live duels as EDOPro-playable .yrpX replays")
 	traceDir := flag.String("trace-dir", "", "Optional directory to save per-decision JSONL traces for inspection")
 	comboBookPath := flag.String("combo-book", "", "Optional path to a compiled combo_book.json opening book override")
+	chokePointsPath := flag.String("chokepoints", "", "Optional path to a chokepoints.json hand-trap table override")
 	deckDir := flag.String("deck-dir", "", "Optional directory of .ydk decks to rotate through on each -loop session")
 	waitForHost := flag.Bool("wait", true, "Keep retrying until EDOPro host is listening")
 	loop := flag.Bool("loop", false, "After a duel finishes, wait and join the next room")
@@ -85,6 +86,14 @@ func main() {
 		}
 		lookup.ComboBook = cb
 		log.Printf("Loaded combo book %q (%d lines)", *comboBookPath, len(cb.Lines))
+	}
+	if strings.TrimSpace(*chokePointsPath) != "" {
+		cp, cpErr := search.LoadChokePoints(*chokePointsPath)
+		if cpErr != nil {
+			log.Fatalf("Failed to load choke points %q: %v", *chokePointsPath, cpErr)
+		}
+		lookup.ChokePoints = cp
+		log.Printf("Loaded choke points %q (%d rules)", *chokePointsPath, len(cp.Cards))
 	}
 
 	catalog, cerr := deckbuilder.LoadDeckTypeCatalog(*deckTypesPath)

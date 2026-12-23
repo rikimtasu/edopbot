@@ -47,7 +47,7 @@ try {
         }
     }
 
-    foreach ($dataFile in @("card_overrides.json", "combo_book.json")) {
+    foreach ($dataFile in @("card_overrides.json", "combo_book.json", "chokepoints.json")) {
         $dataSrc = Join-Path $repoRoot ("data\" + $dataFile)
         if (Test-Path $dataSrc) {
             $stageDataDir = Join-Path $stageDir "data"

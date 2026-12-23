@@ -457,6 +457,7 @@ type CardLookup struct {
 	SearchConfig     *TunedSearchConfig
 	CardOverrides    *CardOverrides
 	ComboBook        *ComboBook
+	ChokePoints      *ChokePointTable
 }
 
 func (l *CardLookup) Weights() *EvalWeights {
@@ -570,6 +571,7 @@ func LoadCardLookup(indexDBPath string) (*CardLookup, error) {
 	searchCfgPath := filepath.Join(filepath.Dir(indexDBPath), "search_config.json")
 	overridesPath := filepath.Join(filepath.Dir(indexDBPath), "card_overrides.json")
 	comboBookPath := filepath.Join(filepath.Dir(indexDBPath), "combo_book.json")
+	chokePointsPath := filepath.Join(filepath.Dir(indexDBPath), "chokepoints.json")
 	return &CardLookup{
 		Cards:            cards,
 		SynergyAdj:       adj,
@@ -582,6 +584,7 @@ func LoadCardLookup(indexDBPath string) (*CardLookup, error) {
 		SearchConfig:     LoadSearchConfigIfExists(searchCfgPath),
 		CardOverrides:    LoadCardOverridesIfExists(overridesPath),
 		ComboBook:        LoadComboBookIfExists(comboBookPath),
+		ChokePoints:      LoadChokePointsIfExists(chokePointsPath),
 	}, nil
 }
 
@@ -1847,6 +1850,13 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 						return 6.8
 					}
 				}
+				var cpTable *ChokePointTable
+				if lookup != nil {
+					cpTable = lookup.ChokePoints
+				}
+				if nibScore, handled := cpTable.EvaluateNibiru(ch.Code, st, me, opp, topLink, topIsOpponent, lookup); handled {
+					return nibScore
+				}
 				isTrapDisrupt := (cd.Type & protocol.TypeTrap) != 0
 				if topIsOpponent {
 					topCard := lookup.Get(topLink.Code)
@@ -1870,8 +1880,16 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					if lookup != nil && lookup.ReplayPriors != nil {
 						threat = math.Max(0, math.Min(2.8, threat+lookup.ReplayPriors.ChokePointThreatBonus(topLink.Code)))
 					}
+					// Data-driven choke-point table (data/chokepoints.json) adjustments.
+					var cpEval ChokePointEval
+					if cpTable != nil {
+						cpEval = cpTable.EvaluateChain(ch.Code, topLink.Code, lookup)
+						if cpEval.Matched {
+							threat = math.Max(0, math.Min(3.2, threat+cpEval.ThreatDelta))
+						}
+					}
 					// Urgency boost against board wipes, control-steal, summon-locks, face-down banish, hand-rip, alt-win, or lethal.
-					urgent := false
+					urgent := cpEval.MustInterrupt
 					topEff := lookup.MonsterEffects(topLink.Code)
 					if topCard != nil && (topCard.RoleMask.Has(carddb.RoleBoardBreaker) || topCard.Scores[carddb.IdxBoardBreaker] >= 0.6 ||
 						topEff.Has(EffControlSteal|EffSummonLock|EffMacroRedirect|EffTributeOppRemove|EffFaceDownBanish|EffHandRip) ||
@@ -1891,6 +1909,10 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					}
 					isLimitedNegate := cd.RoleMask.Has(carddb.RoleHandTrap) || cd.RoleMask.Has(carddb.RoleOmniNegate) ||
 						cd.Scores[carddb.IdxHandTrap] >= 0.5 || cd.Scores[carddb.IdxOmniNegate] >= 0.5
+					if isLimitedNegate && !urgent && (cpEval.AvoidedHT || cpEval.HoldBait) {
+						// Hold this hand trap against known bait or sub-optimal targets (below Pass = 2.0).
+						return 0.4 + math.Min(threat, 1.0)*1.0
+					}
 					if isLimitedNegate && !urgent && threat < 0.35 {
 						// Hold limited HandTrap / OmniNegate against low-value or bait effects (below Pass = 2.0).
 						return 0.5 + threat*3.0
@@ -1907,7 +1929,7 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					if lookup != nil && lookup.CardOverrides != nil {
 						ovDelta = lookup.CardOverrides.ChainAdjustment(ch.Code, topLink, true, true)
 					}
-					return 2.5 + threat*7.5 + economyBonus + cd.Scores[carddb.IdxNegate]*1.0 + ovDelta
+					return 2.5 + threat*7.5 + economyBonus + cd.Scores[carddb.IdxNegate]*1.0 + ovDelta + cpEval.ChainBonus
 				}
 				ovDelta := 0.0
 				if lookup != nil && lookup.CardOverrides != nil {

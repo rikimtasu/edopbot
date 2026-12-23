@@ -2097,12 +2097,24 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				hint = st.LastSelectHint[me]
 			}
 			sc := 10.0
+			allNegativeOwnField := cnt > 0
 			for i := 0; i < cnt && 8+4*(i+1) <= len(resp); i++ {
 				idx := int(binary.LittleEndian.Uint32(resp[8+4*i : 12+4*i]))
 				if idx < 0 || idx >= len(pr.Cards) {
 					continue
 				}
-				sc += scoreSelectItemDelta(pr.Cards[idx], me, opp, hint, st, lookup)
+				item := pr.Cards[idx]
+				delta := scoreSelectItemDelta(item, me, opp, hint, st, lookup)
+				sc += delta
+				loc := uint32(item.Loc.Location)
+				if (item.Loc.Controller&0x1) != me || (loc != protocol.LocationMZone && loc != protocol.LocationSZone) || delta >= 0 {
+					allNegativeOwnField = false
+				}
+			}
+			// On a cancelable removal/target prompt where the only chosen items are self-harming own field cards,
+			// drop the +10.0 baseline so Cancel (0.5) beats spinning/banishing/destroying our own board.
+			if pr.Cancelable && allNegativeOwnField && !isMaterialOrSummonHint(hint) {
+				sc -= 10.0
 			}
 			return sc
 		}
@@ -3242,12 +3254,14 @@ func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint
 	}
 	var resolvingOwnEff MonsterEffectMask
 	var resolvingOwnCard *carddb.CardRecord
-	if hint == 0 && st != nil && lookup != nil {
+	var resolvingOwnCode uint32
+	if st != nil && lookup != nil {
 		rl := st.ResolvingLink()
 		if rl == nil && len(st.CurrentChain) > 0 {
 			rl = &st.CurrentChain[len(st.CurrentChain)-1]
 		}
 		if rl != nil && (rl.Controller&0x1) == me {
+			resolvingOwnCode = rl.Code
 			resolvingOwnEff = lookup.MonsterEffects(rl.Code)
 			resolvingOwnCard = lookup.Get(rl.Code)
 		}
@@ -3275,8 +3289,16 @@ func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint
 		(hint == protocol.HintMsgToGrave || hint == protocol.HintMsgRToGrave || hint == protocol.HintMsgRemove) {
 		return scoreDeckDumpTarget(lookup.Get(item.Code), hint, st, lookup)
 	}
+	onOwnField := uint32(item.Loc.Location) == protocol.LocationMZone || uint32(item.Loc.Location) == protocol.LocationSZone
 	if isCostOrRemovalHint(hint) {
-		return -ownSacrificeCost(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, hint, st, lookup)
+		sc := -ownSacrificeCost(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, hint, st, lookup)
+		if onOwnField && isResolvingRemoval {
+			sc -= 6.0
+			if resolvingOwnCode != 0 && item.Code == resolvingOwnCode {
+				sc -= 6.0 // Never spin/banish/destroy the resolving removal monster itself
+			}
+		}
+		return sc
 	}
 	if isBeneficialHint(hint) {
 		val := cardAcquireValue(lookup.Get(item.Code), item.Loc.Location, hint)
@@ -3292,9 +3314,14 @@ func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint
 		}
 		return val
 	}
-	// When resolving our own removal link with no explicit HINT_SELECTMSG, avoid targeting our own field cards.
-	if isResolvingRemoval && (uint32(item.Loc.Location) == protocol.LocationMZone || uint32(item.Loc.Location) == protocol.LocationSZone) {
-		return -ownSacrificeCost(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, protocol.HintMsgDestroy, st, lookup)
+	// When resolving our own removal link (even under generic HINTMSG_TARGET or hint==0),
+	// never target our own field cards (e.g. Knightmare Unicorn spinning itself or BLS banishing itself).
+	if isResolvingRemoval && onOwnField {
+		sc := -ownSacrificeCost(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, protocol.HintMsgDestroy, st, lookup) - 6.0
+		if resolvingOwnCode != 0 && item.Code == resolvingOwnCode {
+			sc -= 6.0
+		}
+		return sc
 	}
 	switch uint32(item.Loc.Location) {
 	case protocol.LocationHand:
@@ -4050,23 +4077,30 @@ func isEmptyBoardFieldDestructOrNegate(cd *carddb.CardRecord, desc uint64, looku
 		strings.Contains(low, "you control; destroy") || strings.Contains(low, "in your hand or face-up field") {
 		return false
 	}
-	if optTxt == "destroy" || optTxt == "negate" ||
-		strings.Contains(optTxt, "destroy 1 card") || strings.Contains(optTxt, "negate") {
+	if optTxt == "destroy" || optTxt == "negate" || optTxt == "banish" ||
+		strings.Contains(optTxt, "destroy 1 card") || strings.Contains(optTxt, "negate") ||
+		strings.Contains(optTxt, "banish 1") || strings.Contains(optTxt, "return 1") || strings.Contains(optTxt, "shuffle") {
 		if strings.Contains(low, "target 1 card on the field; destroy it") ||
 			strings.Contains(low, "target 1 face-up card on the field; negate its effects") ||
 			strings.Contains(low, "target 1 other face-up card on the field; negate its effects") ||
 			strings.Contains(low, "target 1 monster on the field; destroy it") ||
+			strings.Contains(low, "target 1 monster on the field; banish it") ||
+			strings.Contains(low, "target 1 card on the field; banish it") ||
+			strings.Contains(low, "target 1 card on the field; shuffle it into the deck") ||
+			strings.Contains(low, "target 1 card on the field; return it to the deck") ||
 			strings.Contains(low, "destroy 1 card on the field") {
 			return true
 		}
 	}
-	// Fallback when desc string is generic/0: check unambiguous single-target field destroy/negate text
-	// on cards whose sole field/GY trigger is that effect.
+	// Fallback when desc string is generic/0: check unambiguous single-target field removal/negate text
+	// (e.g. Knightmare Unicorn, BLS Envoy of the Beginning, Baronne de Fleur).
 	if strings.Contains(low, "target 1 face-up card on the field; negate its effects") &&
 		strings.Contains(low, "sent to the gy") {
 		return true
 	}
-	if strings.Contains(low, "once per turn: you can target 1 card on the field; destroy it") {
+	if strings.Contains(low, "once per turn: you can target 1 card on the field; destroy it") ||
+		strings.Contains(low, "target 1 card on the field; shuffle it into the deck") ||
+		strings.Contains(low, "target 1 monster on the field; banish it") {
 		return true
 	}
 	return false

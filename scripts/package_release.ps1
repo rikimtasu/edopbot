@@ -26,7 +26,8 @@ try {
         @{ Out = "deckopt.exe";     Pkg = "./cmd/deckopt" },
         @{ Out = "arena.exe";       Pkg = "./cmd/arena" },
         @{ Out = "indexer.exe";     Pkg = "./cmd/indexer" },
-        @{ Out = "replayminer.exe"; Pkg = "./cmd/replayminer" }
+        @{ Out = "replayminer.exe"; Pkg = "./cmd/replayminer" },
+        @{ Out = "puzzlebench.exe"; Pkg = "./cmd/puzzlebench" }
     )
 
     $stageDir = Join-Path $OutDir ("stage-" + $Version)
@@ -36,7 +37,7 @@ try {
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
-    Write-Host "[2/4] Building 6 Windows binaries for $Version..." -ForegroundColor Cyan
+    Write-Host ("[2/4] Building {0} Windows binaries for {1}..." -f $targets.Count, $Version) -ForegroundColor Cyan
     foreach ($t in $targets) {
         $outPath = Join-Path $stageDir $t.Out
         Write-Host ("  -> {0} ({1})" -f $t.Out, $t.Pkg)
@@ -46,11 +47,13 @@ try {
         }
     }
 
-    $overridesSrc = Join-Path $repoRoot "data\card_overrides.json"
-    if (Test-Path $overridesSrc) {
-        $stageDataDir = Join-Path $stageDir "data"
-        New-Item -ItemType Directory -Force -Path $stageDataDir | Out-Null
-        Copy-Item -Path $overridesSrc -Destination (Join-Path $stageDataDir "card_overrides.json") -Force
+    foreach ($dataFile in @("card_overrides.json", "combo_book.json")) {
+        $dataSrc = Join-Path $repoRoot ("data\" + $dataFile)
+        if (Test-Path $dataSrc) {
+            $stageDataDir = Join-Path $stageDir "data"
+            New-Item -ItemType Directory -Force -Path $stageDataDir | Out-Null
+            Copy-Item -Path $dataSrc -Destination (Join-Path $stageDataDir $dataFile) -Force
+        }
     }
 
     $zipName = "edopbot-$Version-windows-amd64.zip"

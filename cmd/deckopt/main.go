@@ -251,10 +251,13 @@ func main() {
 		if err != nil {
 			log.Fatalf("CompileComboBook: %v", err)
 		}
+		if existing := search.LoadComboBookIfExists(*compileCombos); existing != nil {
+			compiled = search.MergeComboBook(existing, compiled, 512)
+		}
 		if err := search.SaveComboBook(*compileCombos, compiled); err != nil {
 			log.Fatalf("SaveComboBook(%s): %v", *compileCombos, err)
 		}
-		fmt.Printf("Compiled %d verified Turn-1 combo lines from %d hands in %s -> %s\n",
+		fmt.Printf("Compiled %d total verified Turn-1 combo lines (%d hands sampled) in %s -> %s\n",
 			len(compiled.Lines), compiled.HandsSample, time.Since(start).Round(time.Millisecond), *compileCombos)
 		return
 	}

@@ -90,6 +90,67 @@ func SaveComboBook(path string, cb *ComboBook) error {
 	return os.WriteFile(path, raw, 0o644)
 }
 
+// MergeComboBook merges lines from src into dst, deduplicating identical action sequences,
+// preserving the highest EndboardScore, summing Hits, and capping at maxLines (0 = unlimited).
+func MergeComboBook(dst, src *ComboBook, maxLines int) *ComboBook {
+	if dst == nil {
+		return src
+	}
+	if src == nil {
+		return dst
+	}
+	bySig := make(map[string]ComboLine, len(dst.Lines)+len(src.Lines))
+	addLine := func(l ComboLine) {
+		if len(l.Actions) == 0 {
+			return
+		}
+		sig := strings.Join(l.Actions, ">")
+		if existing, ok := bySig[sig]; ok {
+			if l.EndboardScore > existing.EndboardScore {
+				existing.EndboardScore = l.EndboardScore
+			}
+			existing.Hits += l.Hits
+			bySig[sig] = existing
+		} else {
+			bySig[sig] = l
+		}
+	}
+	for _, l := range dst.Lines {
+		addLine(l)
+	}
+	for _, l := range src.Lines {
+		addLine(l)
+	}
+	merged := make([]ComboLine, 0, len(bySig))
+	for _, l := range bySig {
+		merged = append(merged, l)
+	}
+	sort.Slice(merged, func(i, j int) bool {
+		if merged[i].EndboardScore != merged[j].EndboardScore {
+			return merged[i].EndboardScore > merged[j].EndboardScore
+		}
+		return merged[i].Hits > merged[j].Hits
+	})
+	if maxLines > 0 && len(merged) > maxLines {
+		merged = merged[:maxLines]
+	}
+	name := dst.DeckName
+	if src.DeckName != "" && !strings.Contains(name, src.DeckName) {
+		if name == "" {
+			name = src.DeckName
+		} else {
+			name = name + ", " + src.DeckName
+		}
+	}
+	return &ComboBook{
+		Version:     1,
+		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
+		DeckName:    name,
+		HandsSample: dst.HandsSample + src.HandsSample,
+		Lines:       merged,
+	}
+}
+
 // LookupActionBonus returns a bounded prior bonus (+1.5 .. +4.5) when candidateKey continues
 // a verified Turn-1/Main Phase 1 combo line matching the current hand/board and prefixKeys.
 func (cb *ComboBook) LookupActionBonus(

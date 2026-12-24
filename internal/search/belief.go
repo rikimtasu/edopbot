@@ -317,17 +317,6 @@ func (b *BeliefTracker) flushPendingWindowsLocked(st *state.BoardState, me uint8
 	b.pendingWindows = nil
 }
 
-// FlushPendingWindows commits any armed protocol pass windows that went uncontested
-// before our next prompt decision.
-func (b *BeliefTracker) FlushPendingWindows(st *state.BoardState, me uint8) {
-	if b == nil || st == nil {
-		return
-	}
-	b.mu.Lock()
-	b.flushPendingWindowsLocked(st, me)
-	b.mu.Unlock()
-}
-
 // ObserveProtocolMsg processes live EDOPro/YGOPro game messages to detect exact opponent
 // pass windows, hand-trap activations (positive evidence), and public-zone copy depletion.
 func (b *BeliefTracker) ObserveProtocolMsg(

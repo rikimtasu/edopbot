@@ -233,48 +233,6 @@ func (d *OfflineLocaleData) AllArchetypes() []ArchetypeOption {
 	return out
 }
 
-// ContainsJapanese returns true if s contains any Hiragana, Katakana, or CJK Unified Ideographs.
-func ContainsJapanese(s string) bool {
-	for _, r := range s {
-		if (r >= 0x3040 && r <= 0x309F) || // Hiragana
-			(r >= 0x30A0 && r <= 0x30FF) || // Katakana
-			(r >= 0x4E00 && r <= 0x9FFF) || // CJK Unified Ideographs
-			(r >= 0x3400 && r <= 0x4DBF) || // CJK Ext A
-			(r >= 0xFF66 && r <= 0xFF9F) { // Half-width Katakana
-			return true
-		}
-	}
-	return false
-}
-
-// KatakanaToHiragana converts full-width Katakana (ァ..ヶ) to Hiragana (ぁ..ゖ).
-func KatakanaToHiragana(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r >= 0x30A1 && r <= 0x30F6 {
-			b.WriteRune(r - 0x60)
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
-// HiraganaToKatakana converts Hiragana (ぁ..ゖ) to full-width Katakana (ァ..ヶ).
-func HiraganaToKatakana(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r >= 0x3041 && r <= 0x3096 {
-			b.WriteRune(r + 0x60)
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
 // NormalizeSearchText folds full-width ASCII/spaces to half-width lowercase and Katakana to Hiragana
 // so English, Romaji, Hiragana, and Katakana queries match consistently offline.
 func NormalizeSearchText(s string) string {

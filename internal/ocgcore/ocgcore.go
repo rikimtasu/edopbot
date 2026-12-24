@@ -283,20 +283,6 @@ func (d *Duel) Respond(resp []byte) error {
 	return errors.New("ocgcore: nil Duel")
 }
 
-// RespondRaw sets the binary response bytes directly without dialect translation.
-func (d *Duel) RespondRaw(resp []byte) error {
-	if d == nil {
-		return errors.New("ocgcore: nil Duel")
-	}
-	if d.edopro != nil {
-		return d.edopro.respond(resp)
-	}
-	if d.ygo != nil {
-		return d.ygo.respondRaw(resp)
-	}
-	return errors.New("ocgcore: nil Duel")
-}
-
 // Replay advances a newly created duel deterministically through a sequence of responses.
 func (d *Duel) Replay(responses [][]byte) (StepResult, error) {
 	if d == nil {

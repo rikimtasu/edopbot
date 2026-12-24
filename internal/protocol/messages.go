@@ -435,30 +435,6 @@ type WinMsg struct {
 	Reason uint8
 }
 
-// ParseWin decodes MSG_WIN (5).
-func ParseWin(body []byte) (WinMsg, error) {
-	if len(body) < 2 {
-		return WinMsg{}, fmt.Errorf("protocol: short MSG_WIN (%d bytes)", len(body))
-	}
-	return WinMsg{Winner: body[0], Reason: body[1]}, nil
-}
-
-// ParseNewTurn decodes MSG_NEW_TURN (40).
-func ParseNewTurn(body []byte) (uint8, error) {
-	if len(body) < 1 {
-		return 0, fmt.Errorf("protocol: short MSG_NEW_TURN (%d bytes)", len(body))
-	}
-	return body[0], nil
-}
-
-// ParseNewPhase decodes MSG_NEW_PHASE (41).
-func ParseNewPhase(body []byte) (uint16, error) {
-	if len(body) < 2 {
-		return 0, fmt.Errorf("protocol: short MSG_NEW_PHASE (%d bytes)", len(body))
-	}
-	return binary.LittleEndian.Uint16(body[:2]), nil
-}
-
 // ParsePrompt decodes an interactive MSG_* frame into a typed Prompt.
 func ParsePrompt(msg RawMsg) (Prompt, error) {
 	r := byteReader{b: msg.Body}

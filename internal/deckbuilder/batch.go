@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -289,24 +288,6 @@ func BatchBuildDecks(
 		return out, fmt.Errorf("write batch manifest: %w", err)
 	}
 	return out, nil
-}
-
-// SortBatchItemsByQuality returns a copy of items sorted by Starter% descending, then Brick% ascending.
-func SortBatchItemsByQuality(items []BatchBuildItem) []BatchBuildItem {
-	cp := append([]BatchBuildItem(nil), items...)
-	sort.SliceStable(cp, func(i, j int) bool {
-		if (cp[i].Error == "") != (cp[j].Error == "") {
-			return cp[i].Error == ""
-		}
-		if cp[i].StarterPct != cp[j].StarterPct {
-			return cp[i].StarterPct > cp[j].StarterPct
-		}
-		if cp[i].BrickPct != cp[j].BrickPct {
-			return cp[i].BrickPct < cp[j].BrickPct
-		}
-		return cp[i].DeckTypeName < cp[j].DeckTypeName
-	})
-	return cp
 }
 
 func round1(v float64) float64 { return math.Round(v*10) / 10 }

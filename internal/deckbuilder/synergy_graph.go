@@ -354,50 +354,6 @@ func (g *CardInteractionGraph) FindReverseEnablers(seedCode uint32, maxHops, lim
 	return out
 }
 
-// FindCrossArchetypeBridges returns the strongest edges connecting cards inside setcode
-// to cards outside setcode (stat tutors, trigger partners, and Extra Deck bridges).
-func (g *CardInteractionGraph) FindCrossArchetypeBridges(lookup *search.CardLookup, setcode uint16, limit int) []GraphEdge {
-	if g == nil || lookup == nil || setcode == 0 {
-		return nil
-	}
-	if limit <= 0 {
-		limit = 20
-	}
-	var out []GraphEdge
-	for _, cd := range lookup.Cards {
-		if cd == nil || !cardHasSetcode(cd, setcode) {
-			continue
-		}
-		for _, e := range g.Out[cd.ID] {
-			dst := lookup.Cards[e.Dst]
-			if dst == nil || cardHasSetcode(dst, setcode) {
-				continue
-			}
-			out = append(out, e)
-		}
-		for _, e := range g.In[cd.ID] {
-			src := lookup.Cards[e.Src]
-			if src == nil || cardHasSetcode(src, setcode) {
-				continue
-			}
-			out = append(out, e)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Weight != out[j].Weight {
-			return out[i].Weight > out[j].Weight
-		}
-		if out[i].Src != out[j].Src {
-			return out[i].Src < out[j].Src
-		}
-		return out[i].Dst < out[j].Dst
-	})
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out
-}
-
 func cardUtilityScore(cd *carddb.CardRecord) float64 {
 	if cd == nil {
 		return 0

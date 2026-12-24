@@ -538,7 +538,13 @@ func SearchCardsIndexed(idx *SearchIndex, q CardSearchQuery) CardSearchResponse 
 		return bestScore, bestReason, true
 	}
 
-	all := make([]CardSearchResult, 0, q.Limit*2)
+	type searchCand struct {
+		ic     *indexedCard
+		maxC   int
+		reason string
+		score  float64
+	}
+	cands := make([]searchCand, 0, q.Limit*2)
 	for i := range idx.cards {
 		ic := &idx.cards[i]
 		maxC, ok := matchesFilters(ic.cd)
@@ -549,7 +555,7 @@ func SearchCardsIndexed(idx *SearchIndex, q CardSearchQuery) CardSearchResponse 
 		if !hit {
 			continue
 		}
-		all = append(all, buildResult(ic, maxC, reason, sc))
+		cands = append(cands, searchCand{ic: ic, maxC: maxC, reason: reason, score: sc})
 	}
 
 	// Preserve exact passcode lookup for base-aliased alt-art cards.
@@ -557,27 +563,32 @@ func SearchCardsIndexed(idx *SearchIndex, q CardSearchQuery) CardSearchResponse 
 		if ic, ok := idx.altArtByCode[numericCode]; ok {
 			if maxC, fok := matchesFilters(ic.cd); fok {
 				if sc, reason, hit := scoreCard(&ic); hit {
-					all = append(all, buildResult(&ic, maxC, reason, sc))
+					icCopy := ic
+					cands = append(cands, searchCand{ic: &icCopy, maxC: maxC, reason: reason, score: sc})
 				}
 			}
 		}
 	}
 
-	sort.Slice(all, func(i, j int) bool {
-		if all[i].score != all[j].score {
-			return all[i].score > all[j].score
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].score != cands[j].score {
+			return cands[i].score > cands[j].score
 		}
-		if all[i].Name != all[j].Name {
-			return all[i].Name < all[j].Name
+		if cands[i].ic.cd.Name != cands[j].ic.cd.Name {
+			return cands[i].ic.cd.Name < cands[j].ic.cd.Name
 		}
-		return all[i].Code < all[j].Code
+		return cands[i].ic.cd.ID < cands[j].ic.cd.ID
 	})
 
-	resp.TotalMatches = len(all)
-	if len(all) > q.Limit {
-		all = all[:q.Limit]
+	resp.TotalMatches = len(cands)
+	if len(cands) > q.Limit {
+		cands = cands[:q.Limit]
 	}
-	resp.Results = all
+	results := make([]CardSearchResult, len(cands))
+	for i, c := range cands {
+		results[i] = buildResult(c.ic, c.maxC, c.reason, c.score)
+	}
+	resp.Results = results
 	return resp
 }
 

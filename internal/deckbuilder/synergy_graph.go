@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"edopbot/internal/carddb"
 	"edopbot/internal/protocol"
@@ -74,9 +75,49 @@ const (
 )
 
 var (
-	reLevelOrLower = regexp.MustCompile(`(?i)level\s+(\d+)\s+or\s+lower`)
-	reExactLevel   = regexp.MustCompile(`(?i)level\s+(\d+)\s+[a-z0-9\- ]*monster`)
+	reLevelOrLower = regexp.MustCompile(`level\s+(\d+)\s+or\s+lower`)
+	reExactLevel   = regexp.MustCompile(`level\s+(\d+)\s+[a-z0-9\- ]*monster`)
+
+	tutorAttrTokens = [...]struct {
+		tok  string
+		attr uint32
+	}{
+		{"earth ", protocol.AttributeEarth},
+		{"water ", protocol.AttributeWater},
+		{"fire ", protocol.AttributeFire},
+		{"wind ", protocol.AttributeWind},
+		{"light ", protocol.AttributeLight},
+		{"dark ", protocol.AttributeDark},
+	}
+
+	raceTutorOnce   sync.Once
+	raceTutorTokens []struct {
+		monsterTok string
+		tunerTok   string
+		bit        uint64
+	}
 )
+
+func getRaceTutorTokens() []struct {
+	monsterTok string
+	tunerTok   string
+	bit        uint64
+} {
+	raceTutorOnce.Do(func() {
+		raceTutorTokens = make([]struct {
+			monsterTok string
+			tunerTok   string
+			bit        uint64
+		}, len(raceLookupTable))
+		for i, r := range raceLookupTable {
+			rLow := strings.ToLower(r.name)
+			raceTutorTokens[i].monsterTok = rLow + " monster"
+			raceTutorTokens[i].tunerTok = rLow + " tuner"
+			raceTutorTokens[i].bit = r.bit
+		}
+	})
+	return raceTutorTokens
+}
 
 // BuildCardInteractionGraph constructs an offline directed synergy graph directly from
 // CardLookup (cards.cdb + parsed Lua effects) without any neural network or external API.
@@ -91,6 +132,7 @@ func BuildCardInteractionGraph(lookup *search.CardLookup, bl *Banlist) *CardInte
 
 	// 1. Collect legal, playable cards and index them by setcode and monster stat buckets.
 	legal := make([]*carddb.CardRecord, 0, len(lookup.Cards))
+	utilMap := make(map[uint32]float64, len(lookup.Cards))
 	bySetcode := make(map[uint16][]*carddb.CardRecord)
 	monsters := make([]*carddb.CardRecord, 0, len(lookup.Cards)/2)
 
@@ -112,6 +154,7 @@ func BuildCardInteractionGraph(lookup *search.CardLookup, bl *Banlist) *CardInte
 			continue
 		}
 		legal = append(legal, cd)
+		utilMap[cd.ID] = cardUtilityScore(cd)
 		for _, sc := range cd.Setcodes {
 			if sc != 0 {
 				bySetcode[sc] = append(bySetcode[sc], cd)
@@ -135,10 +178,10 @@ func BuildCardInteractionGraph(lookup *search.CardLookup, bl *Banlist) *CardInte
 		}
 	}
 
-	// Deterministic ordering for reproducible top-K caps.
+	// Deterministic ordering for reproducible top-K caps (precomputed utility scores).
 	sortByUtility := func(list []*carddb.CardRecord) {
 		sort.Slice(list, func(i, j int) bool {
-			si, sj := cardUtilityScore(list[i]), cardUtilityScore(list[j])
+			si, sj := utilMap[list[i].ID], utilMap[list[j].ID]
 			if math.Abs(si-sj) > 1e-6 {
 				return si > sj
 			}
@@ -151,20 +194,22 @@ func BuildCardInteractionGraph(lookup *search.CardLookup, bl *Banlist) *CardInte
 	sortByUtility(trigBanish)
 	sortByUtility(trigDestroy)
 	sortByUtility(trigGY)
+	seriesReason := make(map[uint16]string, len(bySetcode))
 	for sc := range bySetcode {
 		sortByUtility(bySetcode[sc])
+		seriesReason[sc] = fmt.Sprintf("series 0x%x", sc)
 	}
 
-	seen := make(map[uint64]bool, len(legal)*8)
+	seen := make(map[uint64]struct{}, len(legal)*8)
 	addEdge := func(src, dst uint32, kind EdgeKind, weight float32, reason string) {
 		if src == 0 || dst == 0 || src == dst || weight <= 0 {
 			return
 		}
 		key := (uint64(src) << 36) ^ (uint64(dst) << 4) ^ uint64(kind)
-		if seen[key] {
+		if _, dup := seen[key]; dup {
 			return
 		}
-		seen[key] = true
+		seen[key] = struct{}{}
 		e := GraphEdge{Src: src, Dst: dst, Kind: kind, Weight: weight, Reason: reason}
 		g.Out[src] = append(g.Out[src], e)
 		g.In[dst] = append(g.In[dst], e)
@@ -175,6 +220,29 @@ func BuildCardInteractionGraph(lookup *search.CardLookup, bl *Banlist) *CardInte
 		maxTutorTargets   = 18
 		maxTriggerTargets = 10
 	)
+
+	// Precompute compact monster stats for fast stat-tutor scanning.
+	type flatMon struct {
+		cd   *carddb.CardRecord
+		id   uint32
+		attr uint32
+		race uint64
+		lv   uint32
+		typ  uint32
+		util float64
+	}
+	flatMons := make([]flatMon, len(monsters))
+	for i, m := range monsters {
+		flatMons[i] = flatMon{
+			cd:   m,
+			id:   m.ID,
+			attr: m.Attribute,
+			race: m.Race,
+			lv:   m.Level & 0xff,
+			typ:  m.Type,
+			util: utilMap[m.ID],
+		}
+	}
 
 	for _, cd := range legal {
 		// 2a. Explicit ListedNames edges.
@@ -187,23 +255,30 @@ func BuildCardInteractionGraph(lookup *search.CardLookup, bl *Banlist) *CardInte
 			}
 		}
 
+		isEx := isExtraCard(cd)
+
 		// 2b. ListedSeries / setcode edges (capped to top utility cards in the series).
 		for _, sc := range cd.Analysis.ListedSeries {
 			if sc == 0 {
 				continue
 			}
+			pool := bySetcode[sc]
+			if len(pool) == 0 {
+				continue
+			}
+			kind := EdgeSetcode
+			w := float32(0.75)
+			if isEx {
+				kind = EdgeExtraBridge
+				w = 0.85
+			}
+			reason := seriesReason[sc]
 			added := 0
-			for _, t := range bySetcode[sc] {
+			for _, t := range pool {
 				if t.ID == cd.ID {
 					continue
 				}
-				kind := EdgeSetcode
-				w := float32(0.75)
-				if isExtraCard(cd) {
-					kind = EdgeExtraBridge
-					w = 0.85
-				}
-				addEdge(cd.ID, t.ID, kind, w, fmt.Sprintf("series 0x%x", sc))
+				addEdge(cd.ID, t.ID, kind, w, reason)
 				added++
 				if added >= maxSetcodeTargets {
 					break
@@ -213,19 +288,38 @@ func BuildCardInteractionGraph(lookup *search.CardLookup, bl *Banlist) *CardInte
 
 		// 2c. Stat-based tutor / mill / SS-from-Deck edges.
 		if spec, ok := parseStatTutorSpec(cd); ok {
-			isEx := isExtraCard(cd)
+			reason := ""
 			added := 0
-			for _, m := range monsters {
-				if m.ID == cd.ID || !matchesStatTutor(m, spec) {
+			for i := range flatMons {
+				m := &flatMons[i]
+				if m.id == cd.ID {
 					continue
 				}
+				if spec.Attr != 0 && (m.attr&spec.Attr) == 0 {
+					continue
+				}
+				if spec.Race != 0 && (m.race&spec.Race) == 0 {
+					continue
+				}
+				if spec.MaxLevel != 0 && (m.lv == 0 || m.lv > spec.MaxLevel) {
+					continue
+				}
+				if spec.ExactLv != 0 && m.lv != spec.ExactLv {
+					continue
+				}
+				if spec.WantTuner && (m.typ&protocol.TypeTuner) == 0 {
+					continue
+				}
+				if reason == "" {
+					reason = formatTutorReason(spec)
+				}
 				kind := EdgeStatTutor
-				w := float32(0.55 + 0.35*cardUtilityScore(m))
+				w := float32(0.55 + 0.35*m.util)
 				if isEx {
 					kind = EdgeExtraBridge
 					w += 0.10
 				}
-				addEdge(cd.ID, m.ID, kind, w, formatTutorReason(spec))
+				addEdge(cd.ID, m.id, kind, w, reason)
 				added++
 				if added >= maxTutorTargets {
 					break
@@ -245,7 +339,7 @@ func BuildCardInteractionGraph(lookup *search.CardLookup, bl *Banlist) *CardInte
 					if t.ID == cd.ID {
 						continue
 					}
-					w := float32(0.45 + 0.30*cardUtilityScore(t))
+					w := float32(0.45 + 0.30*utilMap[t.ID])
 					if !sharesAnySetcode(cd, t) {
 						w += 0.08 // slight boost for genuine cross-archetype synergy
 					}
@@ -379,7 +473,7 @@ func parseStatTutorSpec(cd *carddb.CardRecord) (statTutorSpec, bool) {
 	if cd == nil || cd.Desc == "" {
 		return statTutorSpec{}, false
 	}
-	low := strings.ToLower(cd.Desc)
+	low := cd.LowerDesc()
 	verb := ""
 	switch {
 	case strings.Contains(low, "add") && strings.Contains(low, "from your deck to your hand"):
@@ -394,39 +488,37 @@ func parseStatTutorSpec(cd *carddb.CardRecord) (statTutorSpec, bool) {
 
 	spec := statTutorSpec{Verb: verb}
 	// Parse Attribute filter.
-	attrMap := []struct {
-		tok  string
-		attr uint32
-	}{
-		{"earth ", protocol.AttributeEarth},
-		{"water ", protocol.AttributeWater},
-		{"fire ", protocol.AttributeFire},
-		{"wind ", protocol.AttributeWind},
-		{"light ", protocol.AttributeLight},
-		{"dark ", protocol.AttributeDark},
-	}
-	for _, a := range attrMap {
-		if strings.Contains(low, a.tok) {
-			spec.Attr |= a.attr
+	for i := range tutorAttrTokens {
+		if strings.Contains(low, tutorAttrTokens[i].tok) {
+			spec.Attr |= tutorAttrTokens[i].attr
 		}
 	}
 
-	// Parse Race filter using search.go's raceLookupTable.
-	for _, r := range raceLookupTable {
-		rLow := strings.ToLower(r.name)
-		if strings.Contains(low, rLow+" monster") || strings.Contains(low, rLow+" tuner") {
-			spec.Race |= r.bit
+	// Parse Race filter using pre-lowercased race tokens.
+	if strings.Contains(low, " monster") || strings.Contains(low, " tuner") {
+		raceTokens := getRaceTutorTokens()
+		for i := range raceTokens {
+			if strings.Contains(low, raceTokens[i].monsterTok) || strings.Contains(low, raceTokens[i].tunerTok) {
+				spec.Race |= raceTokens[i].bit
+			}
 		}
 	}
 
-	// Parse Level / Tuner filter.
-	if m := reLevelOrLower.FindStringSubmatch(low); len(m) == 2 {
-		if lv, err := strconv.Atoi(m[1]); err == nil && lv > 0 && lv <= 12 {
-			spec.MaxLevel = uint32(lv)
+	// Parse Level / Tuner filter (gated by literal substring check).
+	if strings.Contains(low, "level ") {
+		if strings.Contains(low, " or lower") {
+			if m := reLevelOrLower.FindStringSubmatch(low); len(m) == 2 {
+				if lv, err := strconv.Atoi(m[1]); err == nil && lv > 0 && lv <= 12 {
+					spec.MaxLevel = uint32(lv)
+				}
+			}
 		}
-	} else if m := reExactLevel.FindStringSubmatch(low); len(m) == 2 {
-		if lv, err := strconv.Atoi(m[1]); err == nil && lv > 0 && lv <= 12 {
-			spec.ExactLv = uint32(lv)
+		if spec.MaxLevel == 0 {
+			if m := reExactLevel.FindStringSubmatch(low); len(m) == 2 {
+				if lv, err := strconv.Atoi(m[1]); err == nil && lv > 0 && lv <= 12 {
+					spec.ExactLv = uint32(lv)
+				}
+			}
 		}
 	}
 	if strings.Contains(low, "tuner") && !strings.Contains(low, "non-tuner") {
@@ -490,7 +582,7 @@ func detectCostEnablerBits(cd *carddb.CardRecord) uint8 {
 	if cd == nil {
 		return 0
 	}
-	low := strings.ToLower(cd.Desc)
+	low := cd.LowerDesc()
 	var mask uint8
 	if strings.Contains(low, "discard 1") || strings.Contains(low, "discards 1") || strings.Contains(low, "discard up to") || strings.Contains(low, "send 1 card from your hand to the gy") {
 		mask |= trigBitDiscard
@@ -511,7 +603,7 @@ func detectTriggerPayoffBits(cd *carddb.CardRecord) uint8 {
 	if cd == nil {
 		return 0
 	}
-	low := strings.ToLower(cd.Desc)
+	low := cd.LowerDesc()
 	var mask uint8
 	if strings.Contains(low, "if this card is discarded") || strings.Contains(low, "when this card is discarded") {
 		mask |= trigBitDiscard

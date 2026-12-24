@@ -1,8 +1,8 @@
 package search
 
 import (
-	"sort"
-	"strings"
+	"cmp"
+	"slices"
 
 	"edopbot/internal/carddb"
 	"edopbot/internal/protocol"
@@ -72,10 +72,7 @@ func attackerAt(st *state.BoardState, me, seq uint8, fallback uint32, lookup *Ca
 }
 
 func hasPiercingBattleDamage(cd *carddb.CardRecord) bool {
-	if cd == nil || cd.Desc == "" {
-		return false
-	}
-	return strings.Contains(strings.ToLower(cd.Desc), "piercing battle damage")
+	return cd.HasTextFlag(carddb.TextFlagPiercing)
 }
 
 type battleDefender struct {
@@ -111,7 +108,8 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 	me &= 0x1
 	opp := 1 - me
 
-	attackers := make([]battleAttacker, 0, 6)
+	var attackersBuf [7]battleAttacker
+	attackers := attackersBuf[:0]
 	for _, ac := range battlePrompt.Attackables {
 		if ac.Controller&0x1 != me || uint32(ac.Location) != protocol.LocationMZone || ac.Sequence >= 7 {
 			continue
@@ -127,17 +125,18 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 	if len(attackers) == 0 {
 		return BattlePlan{}
 	}
-	sort.SliceStable(attackers, func(i, j int) bool {
-		if attackers[i].atk != attackers[j].atk {
-			return attackers[i].atk < attackers[j].atk
+	slices.SortStableFunc(attackers, func(a, b battleAttacker) int {
+		if c := cmp.Compare(a.atk, b.atk); c != 0 {
+			return c
 		}
-		return attackers[i].seq < attackers[j].seq
+		return cmp.Compare(a.seq, b.seq)
 	})
 	if len(attackers) > 6 {
 		attackers = attackers[len(attackers)-6:]
 	}
 
-	defenders := make([]battleDefender, 0, 6)
+	var defendersBuf [7]battleDefender
+	defenders := defendersBuf[:0]
 	for seq, m := range st.Players[opp].MZone {
 		if m == nil || seq >= 7 {
 			continue
@@ -173,22 +172,28 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 			critical:      critical,
 		})
 	}
-	sort.SliceStable(defenders, func(i, j int) bool {
-		if defenders[i].critical != defenders[j].critical {
-			return defenders[i].critical
+	slices.SortStableFunc(defenders, func(a, b battleDefender) int {
+		if a.critical != b.critical {
+			if a.critical {
+				return -1
+			}
+			return 1
 		}
-		if defenders[i].value != defenders[j].value {
-			return defenders[i].value > defenders[j].value
+		if a.value != b.value {
+			if a.value > b.value {
+				return -1
+			}
+			return 1
 		}
-		iStat := defenders[i].atk
-		if !defenders[i].isAttack {
-			iStat = defenders[i].def
+		iStat := a.atk
+		if !a.isAttack {
+			iStat = a.def
 		}
-		jStat := defenders[j].atk
-		if !defenders[j].isAttack {
-			jStat = defenders[j].def
+		jStat := b.atk
+		if !b.isAttack {
+			jStat = b.def
 		}
-		return iStat > jStat
+		return cmp.Compare(jStat, iStat)
 	})
 	unmodeledDefenders := len(defenders) > 6
 	if len(defenders) > 6 {
@@ -201,25 +206,24 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 	}
 
 	nA, nD := len(attackers), len(defenders)
-	outcomes := make([][]battleOutcome, nA)
+	var outcomes [6][6]battleOutcome
 	for ai := 0; ai < nA; ai++ {
-		outcomes[ai] = make([]battleOutcome, nD)
 		for di := 0; di < nD; di++ {
 			outcomes[ai][di] = evaluateBattleOutcome(attackers[ai], defenders[di])
 		}
 	}
 
-	var bestLethal *BattlePlan
-	bestPlan := &BattlePlan{}
+	var bestPlan BattlePlan
+	var bestAttacksBuf [6]BattleAttack
+	bestAttackLen := 0
 	foundLethal := false
 	allDefMask := uint32(0)
-	if nD >= 32 {
-		allDefMask = 0xffffffff
-	} else if nD > 0 {
+	if nD > 0 {
 		allDefMask = (1 << uint(nD)) - 1
 	}
 
-	var current []BattleAttack
+	var currentBuf [6]BattleAttack
+	current := currentBuf[:0]
 	var dfs func(ai int, aliveMask uint32, curDamage int32, curScore float64, illegalDirectCount int)
 	dfs = func(ai int, aliveMask uint32, curDamage int32, curScore float64, illegalDirectCount int) {
 		if foundLethal {
@@ -232,39 +236,33 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 				}
 			}
 			if curDamage >= oppLP {
-				plan := BattlePlan{
-					Lethal:  true,
-					Damage:  curDamage,
-					Score:   curScore,
-					Attacks: orderBattleAttacks(current, attackers, defenders),
+				bestPlan = BattlePlan{
+					Lethal: true,
+					Damage: curDamage,
+					Score:  curScore,
 				}
-				p := plan
-				bestLethal = &p
+				bestAttackLen = copy(bestAttacksBuf[:], current)
 				foundLethal = true
 				return
 			}
-			if bestLethal != nil {
-				return
-			}
 			if curScore > bestPlan.Score || curScore == bestPlan.Score && curDamage > bestPlan.Damage {
-				p := BattlePlan{
-					Damage:  curDamage,
-					Score:   curScore,
-					Attacks: orderBattleAttacks(current, attackers, defenders),
+				bestPlan = BattlePlan{
+					Damage: curDamage,
+					Score:  curScore,
 				}
-				bestPlan = &p
+				bestAttackLen = copy(bestAttacksBuf[:], current)
 			}
 			return
 		}
 		if illegalDirectCount > 0 && (aliveMask != 0 || unmodeledDefenders) {
-			if unmodeledDefenders || !canClearBattleDefenders(ai, aliveMask, outcomes) {
+			if unmodeledDefenders || !canClearBattleDefenders(ai, nA, nD, aliveMask, &outcomes) {
 				return
 			}
 		}
 
 		// Use a state-dependent upper bound. Normal attackers contribute direct
 		// damage only when the remaining attackers can clear every blocker first.
-		remDamage, remScore := battleRemainingUpperBound(ai, aliveMask, unmodeledDefenders, attackers, outcomes)
+		remDamage, remScore := battleRemainingUpperBoundFast(ai, nD, aliveMask, unmodeledDefenders, attackers, &outcomes)
 		upperDamage := curDamage + remDamage
 		if upperDamage < oppLP {
 			upperScore := curScore + remScore
@@ -336,32 +334,43 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 	}
 
 	dfs(0, allDefMask, 0, 0, 0)
-	if bestLethal != nil {
-		return *bestLethal
+	if bestAttackLen > 0 {
+		bestPlan.Attacks = orderBattleAttacks(bestAttacksBuf[:bestAttackLen], attackers, defenders)
 	}
-	if bestPlan != nil {
-		return *bestPlan
-	}
-	return BattlePlan{}
+	return bestPlan
 }
 
 func battleRemainingUpperBound(start int, aliveMask uint32, unmodeledDefenders bool, attackers []battleAttacker, outcomes [][]battleOutcome) (int32, float64) {
-	if start >= len(attackers) {
+	var mat [6][6]battleOutcome
+	nA := min(len(outcomes), 6)
+	nD := 0
+	for ai := 0; ai < nA; ai++ {
+		if len(outcomes[ai]) > nD {
+			nD = min(len(outcomes[ai]), 6)
+		}
+		copy(mat[ai][:nD], outcomes[ai])
+	}
+	return battleRemainingUpperBoundFast(start, nD, aliveMask, unmodeledDefenders, attackers, &mat)
+}
+
+func battleRemainingUpperBoundFast(start, nD int, aliveMask uint32, unmodeledDefenders bool, attackers []battleAttacker, outcomes *[6][6]battleOutcome) (int32, float64) {
+	nA := len(attackers)
+	if start >= nA {
 		return 0, 0
 	}
-	remaining := len(attackers) - start
+	remaining := nA - start
 	blockers := 0
 	for mask := aliveMask; mask != 0; mask &= mask - 1 {
 		blockers++
 	}
-	canDirectNormally := !unmodeledDefenders && (blockers == 0 || (remaining > blockers && canClearBattleDefenders(start, aliveMask, outcomes)))
+	canDirectNormally := !unmodeledDefenders && (blockers == 0 || (remaining > blockers && canClearBattleDefenders(start, nA, nD, aliveMask, outcomes)))
 
 	var damageBound int32
 	var scoreBound float64
-	for ai := start; ai < len(attackers); ai++ {
+	for ai := start; ai < nA; ai++ {
 		var bestDamage int32
 		var bestScore float64
-		for di := 0; di < len(outcomes[ai]); di++ {
+		for di := 0; di < nD; di++ {
 			if aliveMask&(1<<uint(di)) == 0 {
 				continue
 			}
@@ -391,34 +400,33 @@ func battleRemainingUpperBound(start int, aliveMask uint32, unmodeledDefenders b
 	return damageBound, scoreBound
 }
 
-func canClearBattleDefenders(start int, aliveMask uint32, outcomes [][]battleOutcome) bool {
+func augmentBattleDefender(ai, nD int, aliveMask uint32, seen *uint32, matched *[7]int, outcomes *[6][6]battleOutcome) bool {
+	for di := 0; di < nD; di++ {
+		bit := uint32(1) << uint(di)
+		if aliveMask&bit == 0 || *seen&bit != 0 || !outcomes[ai][di].destroyDefender {
+			continue
+		}
+		*seen |= bit
+		if matched[di] < 0 || augmentBattleDefender(matched[di], nD, aliveMask, seen, matched, outcomes) {
+			matched[di] = ai
+			return true
+		}
+	}
+	return false
+}
+
+func canClearBattleDefenders(start, nA, nD int, aliveMask uint32, outcomes *[6][6]battleOutcome) bool {
 	if aliveMask == 0 {
 		return true
 	}
 	var matched [7]int
-	for i := range matched {
+	for i := 0; i < nD; i++ {
 		matched[i] = -1
 	}
-	augment := func(ai int, seen *uint32) bool { return false }
-	augment = func(ai int, seen *uint32) bool {
-		for di := range outcomes[ai] {
-			bit := uint32(1) << uint(di)
-			if aliveMask&bit == 0 || *seen&bit != 0 || !outcomes[ai][di].destroyDefender {
-				continue
-			}
-			*seen |= bit
-			if matched[di] < 0 || augment(matched[di], seen) {
-				matched[di] = ai
-				return true
-			}
-		}
-		return false
-	}
-
 	matchedCount := 0
-	for ai := start; ai < len(outcomes); ai++ {
+	for ai := start; ai < nA; ai++ {
 		seen := uint32(0)
-		if augment(ai, &seen) {
+		if augmentBattleDefender(ai, nD, aliveMask, &seen, &matched, outcomes) {
 			matchedCount++
 		}
 	}
@@ -585,30 +593,53 @@ func orderBattleAttacks(attacks []BattleAttack, attackers []battleAttacker, defe
 	if len(attacks) == 0 {
 		return nil
 	}
-	atkBySeq := make(map[uint8]int32, len(attackers))
+	var atkBySeq [7]int32
 	for _, a := range attackers {
-		atkBySeq[a.seq] = a.atk
-	}
-	defThreat := make(map[int]float64, len(defenders))
-	for _, d := range defenders {
-		defThreat[d.seq] = d.value
-	}
-	out := append([]BattleAttack(nil), attacks...)
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Direct != out[j].Direct {
-			return !out[i].Direct // clear blockers first
+		if a.seq < 7 {
+			atkBySeq[a.seq] = a.atk
 		}
-		if !out[i].Direct {
-			ti, tj := defThreat[out[i].TargetSeq], defThreat[out[j].TargetSeq]
+	}
+	var defThreat [7]float64
+	for _, d := range defenders {
+		if d.seq >= 0 && d.seq < 7 {
+			defThreat[d.seq] = d.value
+		}
+	}
+	out := make([]BattleAttack, len(attacks))
+	copy(out, attacks)
+	slices.SortStableFunc(out, func(a, b BattleAttack) int {
+		if a.Direct != b.Direct {
+			if !a.Direct {
+				return -1 // clear blockers first
+			}
+			return 1
+		}
+		if !a.Direct {
+			var ti, tj float64
+			if a.TargetSeq >= 0 && a.TargetSeq < 7 {
+				ti = defThreat[a.TargetSeq]
+			}
+			if b.TargetSeq >= 0 && b.TargetSeq < 7 {
+				tj = defThreat[b.TargetSeq]
+			}
 			if ti != tj {
-				return ti > tj
+				if ti > tj {
+					return -1
+				}
+				return 1
 			}
 		}
-		ai, aj := atkBySeq[out[i].AttackerSeq], atkBySeq[out[j].AttackerSeq]
-		if ai != aj {
-			return ai < aj // lower-ATK attacker first
+		var ai, aj int32
+		if a.AttackerSeq < 7 {
+			ai = atkBySeq[a.AttackerSeq]
 		}
-		return out[i].AttackerSeq < out[j].AttackerSeq
+		if b.AttackerSeq < 7 {
+			aj = atkBySeq[b.AttackerSeq]
+		}
+		if ai != aj {
+			return cmp.Compare(ai, aj) // lower-ATK attacker first
+		}
+		return cmp.Compare(a.AttackerSeq, b.AttackerSeq)
 	})
 	return out
 }

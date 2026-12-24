@@ -12,10 +12,25 @@ import (
 	"edopbot/internal/search"
 )
 
+var combU64 [67][67]uint64
+
+func init() {
+	for n := 0; n < len(combU64); n++ {
+		combU64[n][0] = 1
+		combU64[n][n] = 1
+		for k := 1; k < n; k++ {
+			combU64[n][k] = combU64[n-1][k-1] + combU64[n-1][k]
+		}
+	}
+}
+
 // Comb computes exact binomial coefficient C(n, k) via math/big.
 func Comb(n, k int) *big.Int {
 	if k < 0 || n < 0 || k > n {
 		return big.NewInt(0)
+	}
+	if n < len(combU64) {
+		return new(big.Int).SetUint64(combU64[n][k])
 	}
 	return new(big.Int).Binomial(int64(n), int64(k))
 }
@@ -25,6 +40,14 @@ func Comb(n, k int) *big.Int {
 func HypergeomExact(N, K, n, k int) float64 {
 	if N <= 0 || n < 0 || n > N || K < 0 || K > N || k < 0 || k > K || k > n || (n-k) > (N-K) {
 		return 0.0
+	}
+	if N < len(combU64) {
+		den := combU64[N][n]
+		if den == 0 {
+			return 0.0
+		}
+		num := combU64[K][k] * combU64[N-K][n-k]
+		return float64(num) / float64(den)
 	}
 	num := new(big.Int).Mul(Comb(K, k), Comb(N-K, n-k))
 	den := Comb(N, n)
@@ -47,6 +70,24 @@ func HypergeomAtLeast(N, K, n, minSuccess int) float64 {
 	maxK := K
 	if n < maxK {
 		maxK = n
+	}
+	if N < len(combU64) && n <= N {
+		den := combU64[N][n]
+		if den == 0 {
+			return 0.0
+		}
+		var totalNum uint64
+		for k := minSuccess; k <= maxK; k++ {
+			if n-k > N-K {
+				continue
+			}
+			totalNum += combU64[K][k] * combU64[N-K][n-k]
+		}
+		f := float64(totalNum) / float64(den)
+		if f > 1.0 {
+			return 1.0
+		}
+		return f
 	}
 	totalNum := big.NewInt(0)
 	for k := minSuccess; k <= maxK; k++ {
@@ -78,6 +119,32 @@ func HypergeomAtLeastBothExact(N, countA, countB, overlapAB, n int) float64 {
 	unionAB := countA + countB - overlapAB
 	if unionAB > N {
 		unionAB = N
+	}
+	if N < len(combU64) {
+		den := combU64[N][n]
+		if den == 0 {
+			return 0.0
+		}
+		var cA, cB, cU uint64
+		if N-countA >= n {
+			cA = combU64[N-countA][n]
+		}
+		if N-countB >= n {
+			cB = combU64[N-countB][n]
+		}
+		if N-unionAB >= n {
+			cU = combU64[N-unionAB][n]
+		}
+		pos := den + cU
+		neg := cA + cB
+		if pos <= neg {
+			return 0.0
+		}
+		f := float64(pos-neg) / float64(den)
+		if f > 1.0 {
+			return 1.0
+		}
+		return f
 	}
 	den := Comb(N, n)
 	if den.Sign() == 0 {
@@ -234,7 +301,7 @@ func AnalyzeDeck(d *Deck, lookup *search.CardLookup) DeckReport {
 		isBreaker := cd.RoleMask.Has(carddb.RoleBoardBreaker)
 		isDraw := cd.RoleMask.Has(carddb.RoleDrawPower)
 		isLowMonster := (cd.Type&protocol.TypeMonster) != 0 && (cd.Type&(protocol.TypeRitual|protocol.TypeSpSummon)) == 0 && cd.Level <= 4 && !isHT
-		if isLowMonster && (isStarter || strings.Contains(strings.ToLower(cd.Desc), "normal summoned")) {
+		if isLowMonster && (isStarter || strings.Contains(cd.LowerDesc(), "normal summoned")) {
 			rep.NormalSummonCount++
 		}
 
@@ -496,7 +563,7 @@ func isHOPTSpellOrStarter(cd *carddb.CardRecord) bool {
 			return true
 		}
 	}
-	low := strings.ToLower(cd.Desc)
+	low := cd.LowerDesc()
 	return strings.Contains(low, "you can only activate 1 ") ||
 		strings.Contains(low, "you can only use 1 ") ||
 		strings.Contains(low, "you can only use each effect of ") ||
@@ -638,7 +705,7 @@ func buildMainDeckAuditContext(mainDeck []uint32, lookup *search.CardLookup) mai
 				ac.attrCounts[cd.Attribute]++
 			}
 		}
-		lowDesc := strings.ToLower(cd.Desc)
+		lowDesc := cd.LowerDesc()
 		if strings.Contains(lowDesc, "fusion summon") || code == 48130397 || code == 24094653 {
 			ac.hasFusionCard = true
 		} else {
@@ -811,7 +878,7 @@ func canSummonExtraCard(cd *carddb.CardRecord, ac *mainDeckAuditContext, otherEx
 		if rank > 0 && ac.levelCounts[rank] >= 2 {
 			return true, ""
 		}
-		lowDesc := strings.ToLower(cd.Desc)
+		lowDesc := cd.LowerDesc()
 		if otherXyz > 0 && (strings.Contains(lowDesc, "xyz monster you control") || strings.Contains(lowDesc, "rank")) {
 			return true, ""
 		}
@@ -849,12 +916,12 @@ func canSummonExtraCard(cd *carddb.CardRecord, ac *mainDeckAuditContext, otherEx
 			}
 			// Allow Dragoon only if a Fusion Substitute monster (e.g. King of the Swamp / Muddy Mudragon) is present.
 			for code := range ac.mainCodes {
-				if mcd := lookup.Get(code); mcd != nil && strings.Contains(strings.ToLower(mcd.Desc), "substitute for any 1 fusion material") {
+				if mcd := lookup.Get(code); mcd != nil && strings.Contains(mcd.LowerDesc(), "substitute for any 1 fusion material") {
 					return true, ""
 				}
 			}
 			for _, exCode := range otherExtra {
-				if ecd := lookup.Get(exCode); ecd != nil && strings.Contains(strings.ToLower(ecd.Desc), "substitute for any 1 fusion material") {
+				if ecd := lookup.Get(exCode); ecd != nil && strings.Contains(ecd.LowerDesc(), "substitute for any 1 fusion material") {
 					return true, ""
 				}
 			}
@@ -1090,7 +1157,7 @@ func ApplySidePlan(
 		if cd == nil {
 			continue
 		}
-		lowDesc := strings.ToLower(cd.Desc)
+		lowDesc := cd.LowerDesc()
 		if (cd.Type&protocol.TypeTrap) != 0 || ((cd.Type&protocol.TypeSpell) != 0 && (cd.Type&(protocol.TypeContinuous|protocol.TypeField)) != 0) {
 			oppBackrowCount++
 		}
@@ -1110,7 +1177,7 @@ func ApplySidePlan(
 		if cd == nil {
 			return 0
 		}
-		lowDesc := strings.ToLower(cd.Desc)
+		lowDesc := cd.LowerDesc()
 		score := 0.0
 		if oppBackrowHeavy {
 			if code == 18144506 || code == 14532163 || code == 8267140 || code == 43898403 || code == 15693423 || code == 23002292 ||

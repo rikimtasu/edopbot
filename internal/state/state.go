@@ -129,22 +129,6 @@ func (bs *BoardState) Clone() *BoardState {
 	if bs == nil {
 		return NewBoardState()
 	}
-	cloneCard := func(c CardInstance) CardInstance {
-		if len(c.Overlays) > 0 {
-			c.Overlays = append([]uint32(nil), c.Overlays...)
-		}
-		return c
-	}
-	cloneCards := func(src []CardInstance) []CardInstance {
-		if len(src) == 0 {
-			return nil
-		}
-		dst := make([]CardInstance, len(src))
-		for i := range src {
-			dst[i] = cloneCard(src[i])
-		}
-		return dst
-	}
 
 	cp := &BoardState{
 		SelfPlayer:                bs.SelfPlayer,
@@ -170,7 +154,8 @@ func (bs *BoardState) Clone() *BoardState {
 		ResolvingChainIndex:       bs.ResolvingChainIndex,
 	}
 	if len(bs.CurrentChain) > 0 {
-		cp.CurrentChain = append([]ChainLink(nil), bs.CurrentChain...)
+		cp.CurrentChain = make([]ChainLink, len(bs.CurrentChain))
+		copy(cp.CurrentChain, bs.CurrentChain)
 	}
 	for k, v := range bs.AttackedThisTurn {
 		cp.AttackedThisTurn[k] = v
@@ -184,9 +169,80 @@ func (bs *BoardState) Clone() *BoardState {
 	for k, v := range bs.SpecialSummonedThisTurn {
 		cp.SpecialSummonedThisTurn[k] = v
 	}
+
+	// Count total CardInstances and uint32 slice elements across both players so we can
+	// pack all zones/hands/GY/removed/extra into a single contiguous slab allocation.
+	totalCards := 0
+	totalU32 := len(bs.OppKnownHand[0]) + len(bs.OppKnownHand[1])
+	for p := 0; p < 2; p++ {
+		srcP := &bs.Players[p]
+		totalCards += len(srcP.Hand) + len(srcP.Grave) + len(srcP.Removed) + len(srcP.Extra)
+		for i := range srcP.MZone {
+			if c := srcP.MZone[i]; c != nil {
+				totalCards++
+				totalU32 += len(c.Overlays)
+			}
+		}
+		for i := range srcP.SZone {
+			if c := srcP.SZone[i]; c != nil {
+				totalCards++
+				totalU32 += len(c.Overlays)
+			}
+		}
+		for i := range srcP.Hand {
+			totalU32 += len(srcP.Hand[i].Overlays)
+		}
+		for i := range srcP.Grave {
+			totalU32 += len(srcP.Grave[i].Overlays)
+		}
+		for i := range srcP.Removed {
+			totalU32 += len(srcP.Removed[i].Overlays)
+		}
+		for i := range srcP.Extra {
+			totalU32 += len(srcP.Extra[i].Overlays)
+		}
+	}
+
+	var cardSlab []CardInstance
+	if totalCards > 0 {
+		cardSlab = make([]CardInstance, totalCards)
+	}
+	var u32Slab []uint32
+	if totalU32 > 0 {
+		u32Slab = make([]uint32, totalU32)
+	}
+	cardOff := 0
+	u32Off := 0
+
+	cloneU32 := func(src []uint32) []uint32 {
+		if len(src) == 0 {
+			return nil
+		}
+		end := u32Off + len(src)
+		dst := u32Slab[u32Off:end:end]
+		copy(dst, src)
+		u32Off = end
+		return dst
+	}
+	cloneCards := func(src []CardInstance) []CardInstance {
+		if len(src) == 0 {
+			return nil
+		}
+		end := cardOff + len(src)
+		dst := cardSlab[cardOff:end:end]
+		copy(dst, src)
+		for i := range dst {
+			if len(dst[i].Overlays) > 0 {
+				dst[i].Overlays = cloneU32(dst[i].Overlays)
+			}
+		}
+		cardOff = end
+		return dst
+	}
+
 	for p := 0; p < 2; p++ {
 		if len(bs.OppKnownHand[p]) > 0 {
-			cp.OppKnownHand[p] = append([]uint32(nil), bs.OppKnownHand[p]...)
+			cp.OppKnownHand[p] = cloneU32(bs.OppKnownHand[p])
 		}
 		srcP := &bs.Players[p]
 		dstP := &cp.Players[p]
@@ -198,22 +254,42 @@ func (bs *BoardState) Clone() *BoardState {
 		dstP.Extra = cloneCards(srcP.Extra)
 		for i := range srcP.MZone {
 			if srcP.MZone[i] != nil {
-				c := cloneCard(*srcP.MZone[i])
-				dstP.MZone[i] = &c
+				cardSlab[cardOff] = *srcP.MZone[i]
+				if len(cardSlab[cardOff].Overlays) > 0 {
+					cardSlab[cardOff].Overlays = cloneU32(cardSlab[cardOff].Overlays)
+				}
+				dstP.MZone[i] = &cardSlab[cardOff]
+				cardOff++
 			}
 		}
 		for i := range srcP.SZone {
 			if srcP.SZone[i] != nil {
-				c := cloneCard(*srcP.SZone[i])
-				dstP.SZone[i] = &c
+				cardSlab[cardOff] = *srcP.SZone[i]
+				if len(cardSlab[cardOff].Overlays) > 0 {
+					cardSlab[cardOff].Overlays = cloneU32(cardSlab[cardOff].Overlays)
+				}
+				dstP.SZone[i] = &cardSlab[cardOff]
+				cardOff++
 			}
 		}
 	}
 	if len(bs.ActionLog) > 0 {
+		totalLogBytes := 0
+		for _, b := range bs.ActionLog {
+			totalLogBytes += len(b)
+		}
 		cp.ActionLog = make([][]byte, len(bs.ActionLog))
-		for i, b := range bs.ActionLog {
-			if len(b) > 0 {
-				cp.ActionLog[i] = append([]byte(nil), b...)
+		if totalLogBytes > 0 {
+			byteSlab := make([]byte, totalLogBytes)
+			off := 0
+			for i, b := range bs.ActionLog {
+				if len(b) > 0 {
+					end := off + len(b)
+					dst := byteSlab[off:end:end]
+					copy(dst, b)
+					cp.ActionLog[i] = dst
+					off = end
+				}
 			}
 		}
 	}

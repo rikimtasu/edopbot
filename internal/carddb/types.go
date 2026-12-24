@@ -139,6 +139,23 @@ type ScriptAnalysis struct {
 	CustomActLock bool           `json:"custom_act_lock,omitempty"`
 }
 
+// TextFlag encodes precomputed lowercase card-description signals for zero-allocation search evaluation.
+type TextFlag uint32
+
+const (
+	TextFlagCounterGatedNegate TextFlag = 1 << iota
+	TextFlagCounterGenerator
+	TextFlagEffectBecomes
+	TextFlagStandbySummon
+	TextFlagEndPhaseAdd
+	TextFlagPiercing
+	TextFlagWinDuel
+	TextFlagQuickEffect
+	TextFlagCanAttackInDef
+	TextFlagApplyDefDamage
+	TextFlagCenterMMZ
+)
+
 // CardRecord combines cards.cdb data/texts with parsed Lua analysis and role scores.
 type CardRecord struct {
 	ID         uint32            `json:"id"`
@@ -161,6 +178,98 @@ type CardRecord struct {
 	Analysis   ScriptAnalysis    `json:"analysis"`
 	RoleMask   RoleMask          `json:"role_mask"`
 	Scores     [NumRoles]float64 `json:"scores"`
+
+	descLower     string
+	nameLower     string
+	textFlags     TextFlag
+	textCacheInit bool
+}
+
+// InitTextCache precomputes lowercased Name/Desc and hot-path text flags once at load time
+// so concurrent ISMCTS search goroutines read them lock-free with zero allocations.
+func (c *CardRecord) InitTextCache() {
+	if c == nil || c.textCacheInit {
+		return
+	}
+	c.nameLower = strings.ToLower(c.Name)
+	c.descLower = strings.ToLower(c.Desc)
+	c.textFlags = computeTextFlags(c.descLower)
+	c.textCacheInit = true
+}
+
+func computeTextFlags(low string) TextFlag {
+	if low == "" {
+		return 0
+	}
+	var f TextFlag
+	if strings.Contains(low, "remove ") && strings.Contains(low, " counter") &&
+		(strings.Contains(low, "negate") || strings.Contains(low, "destroy")) {
+		f |= TextFlagCounterGatedNegate
+	}
+	if strings.Contains(low, "place ") && strings.Contains(low, " counter") {
+		f |= TextFlagCounterGenerator
+	}
+	if strings.Contains(low, "the activated effect becomes") {
+		f |= TextFlagEffectBecomes
+	}
+	if strings.Contains(low, "during each standby phase: you can special summon") {
+		f |= TextFlagStandbySummon
+	}
+	if strings.Contains(low, "during the end phase") && strings.Contains(low, "add 1") {
+		f |= TextFlagEndPhaseAdd
+	}
+	if strings.Contains(low, "piercing battle damage") {
+		f |= TextFlagPiercing
+	}
+	if strings.Contains(low, "you win the duel") {
+		f |= TextFlagWinDuel
+	}
+	if strings.Contains(low, "(quick effect)") {
+		f |= TextFlagQuickEffect
+	}
+	if strings.Contains(low, "can attack while in face-up defense position") {
+		f |= TextFlagCanAttackInDef
+	}
+	if strings.Contains(low, "apply its def for damage calculation") {
+		f |= TextFlagApplyDefDamage
+	}
+	if strings.Contains(low, "center main monster zone") {
+		f |= TextFlagCenterMMZ
+	}
+	return f
+}
+
+// LowerDesc returns the lowercased card description (zero-alloc when InitTextCache was called).
+func (c *CardRecord) LowerDesc() string {
+	if c == nil {
+		return ""
+	}
+	if c.textCacheInit {
+		return c.descLower
+	}
+	return strings.ToLower(c.Desc)
+}
+
+// LowerName returns the lowercased card name (zero-alloc when InitTextCache was called).
+func (c *CardRecord) LowerName() string {
+	if c == nil {
+		return ""
+	}
+	if c.textCacheInit {
+		return c.nameLower
+	}
+	return strings.ToLower(c.Name)
+}
+
+// HasTextFlag reports whether the card description matches a precomputed TextFlag.
+func (c *CardRecord) HasTextFlag(flag TextFlag) bool {
+	if c == nil || c.Desc == "" {
+		return false
+	}
+	if c.textCacheInit {
+		return (c.textFlags & flag) != 0
+	}
+	return (computeTextFlags(strings.ToLower(c.Desc)) & flag) != 0
 }
 
 // SynergyEdge represents a directed card-to-card synergy relationship.

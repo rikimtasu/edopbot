@@ -303,6 +303,97 @@ func CalculateComboOdds(
 		if drawK <= 0 || drawK > N {
 			return perRule, 0.0
 		}
+
+		// Fast exact uint64 path for all standard Yu-Gi-Oh! deck sizes (N <= 66).
+		if N < len(combU64) {
+			den := combU64[N][drawK]
+			if den == 0 {
+				return perRule, 0.0
+			}
+			m := len(activeCounts)
+			var drawnBuf [16]int
+			var drawn []int
+			if m <= len(drawnBuf) {
+				drawn = drawnBuf[:m]
+			} else {
+				drawn = make([]int, m)
+			}
+			var ruleNumsBuf [16]uint64
+			var ruleNums []uint64
+			if len(compiledRules) <= len(ruleNumsBuf) {
+				ruleNums = ruleNumsBuf[:len(compiledRules)]
+			} else {
+				ruleNums = make([]uint64, len(compiledRules))
+			}
+			var anyNum uint64
+
+			var dfsU64 func(idx int, rem int, accWays uint64)
+			dfsU64 = func(idx int, rem int, accWays uint64) {
+				if idx == m {
+					if rem > otherCount {
+						return
+					}
+					wOther := combU64[otherCount][rem]
+					if wOther == 0 {
+						return
+					}
+					stateWays := accWays * wOther
+					anyMatched := false
+					for rIdx, cr := range compiledRules {
+						if cr.impossible {
+							continue
+						}
+						ok := true
+						for _, cc := range cr.conds {
+							v := drawn[cc.activeIdx]
+							if v < cc.minVal || (cc.hasMax && v > cc.maxVal) {
+								ok = false
+								break
+							}
+						}
+						if ok {
+							ruleNums[rIdx] += stateWays
+							anyMatched = true
+						}
+					}
+					if anyMatched {
+						anyNum += stateWays
+					}
+					return
+				}
+
+				cnt := activeCounts[idx]
+				maxTake := cnt
+				if rem < maxTake {
+					maxTake = rem
+				}
+				for take := 0; take <= maxTake; take++ {
+					w := combU64[cnt][take]
+					if w == 0 {
+						continue
+					}
+					drawn[idx] = take
+					dfsU64(idx+1, rem-take, accWays*w)
+				}
+				drawn[idx] = 0
+			}
+
+			dfsU64(0, drawK, 1)
+			invDen := 1.0 / float64(den)
+			for i := range compiledRules {
+				f := float64(ruleNums[i]) * invDen
+				if f > 1.0 {
+					f = 1.0
+				}
+				perRule[i] = f
+			}
+			anyProb = float64(anyNum) * invDen
+			if anyProb > 1.0 {
+				anyProb = 1.0
+			}
+			return perRule, anyProb
+		}
+
 		den := Comb(N, drawK)
 		if den.Sign() == 0 {
 			return perRule, 0.0

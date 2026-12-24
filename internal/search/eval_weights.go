@@ -5,7 +5,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"edopbot/internal/carddb"
@@ -277,13 +276,14 @@ func ExtractBoardFeatures(st *state.BoardState, perspective uint8, lookup *CardL
 					}
 					// Counter-gated negates (e.g. Jizukiru removing 3 Kaiju Counters) are offline when
 					// no counter-generating card is face-up on field.
-					if isCounterGatedNegate(cd) && !hasFaceUpCounterGenerator(ps, lookup) {
+					counterGated := isCounterGatedNegate(cd)
+					if counterGated && !hasFaceUpCounterGenerator(ps, lookup) {
 						negMultiplier = 0.0
 						bossMultiplier = 0.25
 					}
 					effNeg := cd.Scores[carddb.IdxNegate]
 					if effNeg < 0.5 && cd.Scores[carddb.IdxOmniNegate] < 0.5 && cd.Scores[carddb.IdxQuickDisruption] < 0.5 &&
-						!isCounterGatedNegate(cd) && strings.Contains(strings.ToLower(cd.Desc), "the activated effect becomes") {
+						!counterGated && cd.HasTextFlag(carddb.TextFlagEffectBecomes) {
 						effNeg = 0.85
 					}
 					feats[FeatMonsterOmniNegate] += scale * cd.Scores[carddb.IdxOmniNegate] * negMultiplier
@@ -293,10 +293,9 @@ func ExtractBoardFeatures(st *state.BoardState, perspective uint8, lookup *CardL
 					feats[FeatMonsterBossPayoff] += scale * cd.Scores[carddb.IdxBossPayoff] * bossMultiplier
 					// Credit recurring Standby-Phase Deck summoners (e.g. Kashtira Shangri-Ira) and
 					// End-Phase searchers (e.g. Sky Striker Ace - Shizuku) whose triggers fire outside the Main Phase window.
-					lowDesc := strings.ToLower(cd.Desc)
-					if strings.Contains(lowDesc, "during each standby phase: you can special summon") {
+					if cd.HasTextFlag(carddb.TextFlagStandbySummon) {
 						fixedBias += scale * 2.2
-					} else if st.Turn <= 1 && strings.Contains(lowDesc, "during the end phase") && strings.Contains(lowDesc, "add 1") {
+					} else if st.Turn <= 1 && cd.HasTextFlag(carddb.TextFlagEndPhaseAdd) {
 						fixedBias += scale * 2.0
 					}
 				} else if cd.ATK <= 1000 {
@@ -317,7 +316,8 @@ func ExtractBoardFeatures(st *state.BoardState, perspective uint8, lookup *CardL
 
 		// 3. Spell/Trap Zone presence (with diminishing returns for duplicate/clogged backrow)
 		setCount := 0
-		seenSet := make(map[uint32]int, 5)
+		var seenCodes [5]uint32
+		seenN := 0
 		for _, s := range ps.SZone {
 			if s == nil {
 				continue
@@ -340,9 +340,18 @@ func ExtractBoardFeatures(st *state.BoardState, perspective uint8, lookup *CardL
 				}
 				mult := sign
 				if s.Code != 0 {
-					seenSet[s.Code]++
-					if seenSet[s.Code] >= 2 {
+					dup := false
+					for i := 0; i < seenN; i++ {
+						if seenCodes[i] == s.Code {
+							dup = true
+							break
+						}
+					}
+					if dup {
 						mult *= 0.55
+					} else if seenN < len(seenCodes) {
+						seenCodes[seenN] = s.Code
+						seenN++
 					}
 				}
 				if setCount == 4 {
@@ -746,36 +755,20 @@ func endBoardProtectionAndWipeBias(st *state.BoardState, player uint8, lookup *C
 }
 
 func isCounterGatedNegate(cd *carddb.CardRecord) bool {
-	if cd == nil || cd.Desc == "" {
-		return false
-	}
-	low := strings.ToLower(cd.Desc)
-	return strings.Contains(low, "remove ") && strings.Contains(low, " counter") &&
-		(strings.Contains(low, "negate") || strings.Contains(low, "destroy"))
+	return cd.HasTextFlag(carddb.TextFlagCounterGatedNegate)
 }
 
 func hasFaceUpCounterGenerator(ps *state.PlayerState, lookup *CardLookup) bool {
 	if ps == nil || lookup == nil {
 		return false
 	}
-	check := func(c *state.CardInstance) bool {
-		if c == nil || c.Code == 0 || !isFaceUpFieldCard(c) {
-			return false
-		}
-		cd := lookup.Get(c.Code)
-		if cd == nil || cd.Desc == "" {
-			return false
-		}
-		low := strings.ToLower(cd.Desc)
-		return strings.Contains(low, "place ") && strings.Contains(low, " counter")
-	}
 	for _, m := range ps.MZone {
-		if check(m) {
+		if m != nil && m.Code != 0 && isFaceUpFieldCard(m) && lookup.Get(m.Code).HasTextFlag(carddb.TextFlagCounterGenerator) {
 			return true
 		}
 	}
 	for _, s := range ps.SZone {
-		if check(s) {
+		if s != nil && s.Code != 0 && isFaceUpFieldCard(s) && lookup.Get(s.Code).HasTextFlag(carddb.TextFlagCounterGenerator) {
 			return true
 		}
 	}

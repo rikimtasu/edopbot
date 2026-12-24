@@ -9,6 +9,7 @@ import (
 
 	"edopbot/internal/botrunner"
 	"github.com/egoist/mygo"
+	mygoprotocol "github.com/egoist/mygo/protocol"
 )
 
 // RunDesktopApp launches the 100% offline EDOPBot Deck Builder & Optimizer inside a native
@@ -87,7 +88,7 @@ func RunDesktopApp(cfg Config) error {
 	}
 
 	handler := NewHandler(cfg)
-	if err := mygo.Protocol.Handle("edopbot", handler); err != nil {
+	if err := mygoprotocol.Handle("edopbot", handler); err != nil {
 		return fmt.Errorf("mygo protocol handle: %w", err)
 	}
 

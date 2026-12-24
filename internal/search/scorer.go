@@ -1858,6 +1858,45 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				if nibScore, handled := cpTable.EvaluateNibiru(ch.Code, st, me, opp, topLink, topIsOpponent, lookup); handled {
 					return nibScore
 				}
+				// Lingering draw handtraps (Maxx "C", Mulcharmy Fuwalos / Purulia / Meowls):
+				// never gate behind isLimitedNegate/oppMonsters>0; fire on opponent's Special Summon chain
+				// or proactively in opponent's Standby / Main Phase 1 (avoiding End Phase & own turn).
+				if isLingeringDrawHandtrap(ch.Code) && st != nil {
+					alreadyChained := false
+					for _, cl := range st.CurrentChain {
+						if cl.Controller == me && cl.Code == ch.Code {
+							alreadyChained = true
+							break
+						}
+					}
+					if alreadyChained {
+						return 0.2
+					}
+					if topIsOpponent {
+						topCard := lookup.Get(topLink.Code)
+						if topCard != nil && strings.Contains(topCard.LowerDesc(), "special summon") {
+							return 10.5
+						}
+						if st.TurnPlayer == opp && st.Phase != protocol.PhaseEnd {
+							return 8.5
+						}
+						return 0.5
+					}
+					if st.TurnPlayer == opp {
+						if st.Phase == protocol.PhaseStandby {
+							return 8.2
+						}
+						if st.Phase == protocol.PhaseMain1 {
+							return 7.8
+						}
+						if st.Phase == protocol.PhaseBattleStart || st.Phase == protocol.PhaseBattleStep || st.Phase == protocol.PhaseBattle {
+							if oppMonsters > 0 {
+								return 5.5
+							}
+						}
+					}
+					return 0.4
+				}
 				isTrapDisrupt := (cd.Type & protocol.TypeTrap) != 0
 				if topIsOpponent {
 					topCard := lookup.Get(topLink.Code)
@@ -2276,6 +2315,17 @@ func scorePlaceSelection(pr *protocol.SelectPlacePrompt, resp []byte, me uint8, 
 		}
 	}
 	return score
+}
+
+func isLingeringDrawHandtrap(code uint32) bool {
+	switch code {
+	case 23434538, // Maxx "C"
+		42141493, // Mulcharmy Fuwalos
+		84192580, // Mulcharmy Purulia
+		87126721: // Mulcharmy Meowls
+		return true
+	}
+	return false
 }
 
 func scoreBackrowColumnPlacement(me uint8, seq int, st *state.BoardState) float64 {

@@ -472,6 +472,161 @@
       "priority": 1.1,
       "best_hand_traps": [14558127],
       "note": "High-impact Spell (Draw 2 / Change of Heart / Hand-rip); worth negating when chainable"
+    },
+    "35844557": {
+      "name": "Sword Ryzeal",
+      "archetype": "Ryzeal",
+      "priority": 0.9,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "note": "Stops Ext/Ice Ryzeal search if Duo Drive is not yet accessible"
+    },
+    "34909328": {
+      "name": "Ryzeal Detonator",
+      "archetype": "Ryzeal",
+      "priority": 1.3,
+      "best_hand_traps": [10045474, 97268402],
+      "must_interrupt": true,
+      "note": "Imperm/Veiler neutralizes multiple non-OPT quick pops"
+    },
+    "68059897": {
+      "name": "Maliss <Q> Red Ransom",
+      "archetype": "Maliss",
+      "priority": 1.4,
+      "best_hand_traps": [10045474, 97268402, 14558127, 40366667],
+      "must_interrupt": true,
+      "note": "Core Maliss Link-3 spell search + banish climb choke point"
+    },
+    "68337209": {
+      "name": "Maliss in Underground",
+      "archetype": "Maliss",
+      "priority": 0.9,
+      "best_hand_traps": [59438930],
+      "avoid_hand_traps": [14558127],
+      "note": "Field Spell banish starter; hold Ash for Red Ransom / White Binder"
+    },
+    "20938824": {
+      "name": "Maliss <P> March Hare",
+      "archetype": "Maliss",
+      "priority": 0.85,
+      "best_hand_traps": [40366667, 73642296],
+      "note": "Quick-Effect banish extender from hand"
+    },
+    "17947697": {
+      "name": "Maiden of White",
+      "archetype": "Blue-Eyes",
+      "priority": 1.1,
+      "best_hand_traps": [73642296, 24224830],
+      "note": "Places True Light directly and revives from GY when Blue-Eyes is summoned"
+    },
+    "17725109": {
+      "name": "Roar of the Blue-Eyed Dragons",
+      "archetype": "Blue-Eyes",
+      "priority": 1.3,
+      "best_hand_traps": [14558127, 40366667],
+      "must_interrupt": true,
+      "note": "Deck Special Summon + GY Fusion follow-up choke point"
+    },
+    "63198739": {
+      "name": "Primite Dragon Ether Beryl",
+      "archetype": "Primite",
+      "priority": 1.1,
+      "best_hand_traps": [10045474, 97268402],
+      "note": "Sets Primite Lordly Lode / Drillbeam directly from Deck"
+    },
+    "56506740": {
+      "name": "Primite Lordly Lode",
+      "archetype": "Primite",
+      "priority": 1.2,
+      "best_hand_traps": [14558127, 59438930],
+      "must_interrupt": true,
+      "note": "Searches Primite card + summons Normal Monster from Deck"
+    },
+    "30581601": {
+      "name": "Yummy★Snatchy",
+      "archetype": "Yummy",
+      "priority": 1.3,
+      "best_hand_traps": [10045474, 97268402, 59438930],
+      "must_interrupt": true,
+      "note": "Link-1 Field Spell placement + Quick Synchro engine pivot"
+    },
+    "31603289": {
+      "name": "Cupsy★Yummy Way",
+      "archetype": "Yummy",
+      "priority": 1.4,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "must_interrupt": true,
+      "note": "Double Yummy search Synchro choke point"
+    },
+    "32548318": {
+      "name": "Rahu Dracotail",
+      "archetype": "Dracotail",
+      "priority": 1.5,
+      "best_hand_traps": [14558127, 40366667, 97045738],
+      "must_interrupt": true,
+      "note": "Deck-material Fusion Spell choke point; Ash Blossom stops Dracotail Arthalion + set chain"
+    },
+    "1498449": {
+      "name": "Dracotail Faimena",
+      "archetype": "Dracotail",
+      "priority": 1.2,
+      "best_hand_traps": [24224830, 40366667],
+      "note": "Hand Quick-Fusion starter on either turn"
+    },
+    "33760966": {
+      "name": "Dracotail Arthalion",
+      "archetype": "Dracotail",
+      "priority": 1.3,
+      "best_hand_traps": [10045474, 97268402],
+      "must_interrupt": true,
+      "note": "Multi-bounce + recursion Fusion boss"
+    },
+    "16387555": {
+      "name": "Kewl Tune Cue",
+      "archetype": "Kewl Tune",
+      "priority": 1.2,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "must_interrupt": true,
+      "note": "Primary Kewl Tune deck-summon Tuner starter"
+    },
+    "42781164": {
+      "name": "Kewl Tune Track Maker",
+      "archetype": "Kewl Tune",
+      "priority": 1.3,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "must_interrupt": true,
+      "note": "Core Kewl Tune Synchro climb search choke point"
+    },
+    "73639099": {
+      "name": "Traptrix Sera",
+      "archetype": "Traptrix",
+      "priority": 1.5,
+      "best_hand_traps": [97268402, 14558127, 59438930],
+      "avoid_hand_traps": [10045474, 40366667],
+      "must_interrupt": true,
+      "note": "Trap-immune Link-1 engine; use Effect Veiler / Ash Blossom / Ghost Ogre (never Trap negates)"
+    },
+    "49027020": {
+      "name": "Traptrix Pudica",
+      "archetype": "Traptrix",
+      "priority": 1.0,
+      "best_hand_traps": [10045474, 97268402, 14558127],
+      "note": "Stops Traptrip Garden search and extra Normal Summon extension"
+    },
+    "63288573": {
+      "name": "Sky Striker Ace - Kagari",
+      "archetype": "Sky Striker",
+      "priority": 1.2,
+      "best_hand_traps": [10045474, 97268402, 73642296],
+      "must_interrupt": true,
+      "note": "Imperm/Veiler/Belle stops Engage! recursion from GY"
+    },
+    "56465981": {
+      "name": "Swordsoul Emergence",
+      "archetype": "Swordsoul",
+      "priority": -0.25,
+      "hold_bait": true,
+      "avoid_hand_traps": [14558127],
+      "note": "Prefer holding Imperm/Veiler for Mo Ye / Taia or Ash for Chixiao/Desires follow-up"
     }
   }
 }

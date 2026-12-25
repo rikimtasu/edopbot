@@ -127,10 +127,10 @@ func makeBenchClassifyRecords() []CardRecord {
 			Desc:  "This legendary dragon is a powerful engine of destruction. Virtually invincible, very few have faced this awesome creature and lived to tell the tale.",
 		},
 		{
-			ID:    44362883,
-			Name:  "Branded Fusion",
-			Type:  protocol.TypeSpell,
-			Desc:  "Fusion Summon 1 Fusion Monster that mentions \"Fallen of Albaz\" as material from your Extra Deck, using 2 monsters from your hand, Deck, or field as material. You cannot Special Summon monsters from the Extra Deck, except Fusion Monsters, the turn you activate this card. You can only activate 1 \"Branded Fusion\" per turn.",
+			ID:   44362883,
+			Name: "Branded Fusion",
+			Type: protocol.TypeSpell,
+			Desc: "Fusion Summon 1 Fusion Monster that mentions \"Fallen of Albaz\" as material from your Extra Deck, using 2 monsters from your hand, Deck, or field as material. You cannot Special Summon monsters from the Extra Deck, except Fusion Monsters, the turn you activate this card. You can only activate 1 \"Branded Fusion\" per turn.",
 			Analysis: ScriptAnalysis{
 				Effects: []ParsedEffect{
 					{
@@ -144,10 +144,10 @@ func makeBenchClassifyRecords() []CardRecord {
 			},
 		},
 		{
-			ID:    55144522,
-			Name:  "Pot of Greed",
-			Type:  protocol.TypeSpell,
-			Desc:  "Draw 2 cards.",
+			ID:   55144522,
+			Name: "Pot of Greed",
+			Type: protocol.TypeSpell,
+			Desc: "Draw 2 cards.",
 			Analysis: ScriptAnalysis{
 				Effects: []ParsedEffect{
 					{

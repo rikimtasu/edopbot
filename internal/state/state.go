@@ -68,6 +68,9 @@ type BoardState struct {
 	OpponentInterruptionCount int
 	SelfActionsThisTurn       int
 	SelfSummonsThisTurn       int
+	LiveTurn                  int      // live duel turn number preserved across shadow simulations
+	NormalSummonedThisTurn    [2]bool  // whether player p used Normal Summon / Monster Set this turn
+	LingeringDrawActive       [2]uint8 // resolved Maxx "C" / Mulcharmy count per player this turn
 	ActivatedThisTurn         map[uint32]int
 	ActivatedEffectsThisTurn  map[uint64]int // (code<<32)|(desc&0xffffffff) activated by SelfPlayer this turn
 	SpecialSummonedThisTurn   map[uint32]int // monster codes Special Summoned by SelfPlayer this turn
@@ -109,6 +112,9 @@ func (bs *BoardState) Reset() {
 	bs.OpponentInterruptionCount = 0
 	bs.SelfActionsThisTurn = 0
 	bs.SelfSummonsThisTurn = 0
+	bs.LiveTurn = 0
+	bs.NormalSummonedThisTurn = [2]bool{}
+	bs.LingeringDrawActive = [2]uint8{}
 	clear(bs.ActivatedThisTurn)
 	clear(bs.ActivatedEffectsThisTurn)
 	clear(bs.SpecialSummonedThisTurn)
@@ -143,6 +149,9 @@ func (bs *BoardState) Clone() *BoardState {
 		OpponentInterruptionCount: bs.OpponentInterruptionCount,
 		SelfActionsThisTurn:       bs.SelfActionsThisTurn,
 		SelfSummonsThisTurn:       bs.SelfSummonsThisTurn,
+		LiveTurn:                  bs.LiveTurn,
+		NormalSummonedThisTurn:    bs.NormalSummonedThisTurn,
+		LingeringDrawActive:       bs.LingeringDrawActive,
 		ActivatedThisTurn:         make(map[uint32]int, len(bs.ActivatedThisTurn)),
 		ActivatedEffectsThisTurn:  make(map[uint64]int, len(bs.ActivatedEffectsThisTurn)),
 		SpecialSummonedThisTurn:   make(map[uint32]int, len(bs.SpecialSummonedThisTurn)),
@@ -308,6 +317,28 @@ func (bs *BoardState) RecordAction(resp []byte) {
 // such as ActiveAttackerSeq when a SelectBattleCmd attack is declared.
 func (bs *BoardState) RecordPromptAction(prompt protocol.Prompt, resp []byte) {
 	bs.RecordAction(resp)
+	if idle, ok := prompt.(*protocol.SelectIdleCmdPrompt); ok && len(resp) >= 4 {
+		v := binary.LittleEndian.Uint32(resp[:4])
+		cmdType := v & 0xffff
+		idx := int(v >> 16)
+		switch cmdType {
+		case 0:
+			bs.NormalSummonedThisTurn[idle.Player()&0x1] = true
+			if idx >= 0 && idx < len(idle.Summonable) && idle.Summonable[idx].Code != 0 {
+				bs.LastHintCardCode = idle.Summonable[idx].Code
+			}
+		case 1:
+			if idx >= 0 && idx < len(idle.SpSummonable) && idle.SpSummonable[idx].Code != 0 {
+				bs.LastHintCardCode = idle.SpSummonable[idx].Code
+			}
+		case 3:
+			bs.NormalSummonedThisTurn[idle.Player()&0x1] = true
+			if idx >= 0 && idx < len(idle.MSetable) && idle.MSetable[idx].Code != 0 {
+				bs.LastHintCardCode = idle.MSetable[idx].Code
+			}
+		}
+		return
+	}
 	if bp, ok := prompt.(*protocol.SelectBattleCmdPrompt); ok {
 		if len(resp) >= 4 {
 			v := binary.LittleEndian.Uint32(resp[:4])
@@ -394,6 +425,10 @@ func (bs *BoardState) StateHash() uint64 {
 	h = mixU32(h, uint32(bs.OpponentInterruptionCount))
 	h = mixU32(h, uint32(bs.SelfActionsThisTurn))
 	h = mixU32(h, uint32(bs.SelfSummonsThisTurn))
+	h = mixU8(h, boolByte(bs.NormalSummonedThisTurn[0]))
+	h = mixU8(h, boolByte(bs.NormalSummonedThisTurn[1]))
+	h = mixU8(h, bs.LingeringDrawActive[0])
+	h = mixU8(h, bs.LingeringDrawActive[1])
 	h = mixU8(h, bs.LastHintType)
 	h = mixU32(h, bs.LastHintCardCode)
 	for _, hint := range bs.LastSelectHint {
@@ -623,6 +658,12 @@ func (bs *BoardState) ApplyMsgWithDialect(msg protocol.RawMsg, dialect protocol.
 				bs.removeOppKnownHand(controller, code)
 			}
 		}
+		if uint32(location) == protocol.LocationMZone {
+			bs.NormalSummonedThisTurn[controller&0x1] = true
+			if (controller & 0x1) != (bs.SelfPlayer & 0x1) {
+				bs.OppNormalSummoned = true
+			}
+		}
 		instance.Position = position
 		instance.Public = (position & protocol.PosFaceUp) != 0
 		bs.addCard(controller, location, sequence, instance)
@@ -819,6 +860,7 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 	case protocol.MsgNewTurn:
 		if len(b) >= 1 {
 			bs.Turn++
+			bs.LiveTurn = bs.Turn
 			bs.TurnPlayer = b[0] & 0x1
 			clear(bs.AttackedThisTurn)
 			bs.ActiveAttackerSeq = -1
@@ -828,6 +870,8 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			bs.OpponentInterruptionCount = 0
 			bs.SelfActionsThisTurn = 0
 			bs.SelfSummonsThisTurn = 0
+			bs.NormalSummonedThisTurn = [2]bool{}
+			bs.LingeringDrawActive = [2]uint8{}
 			clear(bs.ActivatedThisTurn)
 			clear(bs.ActivatedEffectsThisTurn)
 			clear(bs.SpecialSummonedThisTurn)
@@ -1057,12 +1101,25 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			}
 		}
 
+	case protocol.MsgSet:
+		// EDOPro MSG_SET: u32 code, LocInfo(10B) = 14 bytes (card placement itself arrived via MSG_MOVE).
+		if len(b) >= 14 {
+			loc := readLocInfoBytes(b[4:14])
+			if uint32(loc.Location) == protocol.LocationMZone {
+				bs.NormalSummonedThisTurn[loc.Controller&0x1] = true
+				if (loc.Controller & 0x1) != (bs.SelfPlayer & 0x1) {
+					bs.OppNormalSummoned = true
+				}
+			}
+		}
+
 	case protocol.MsgSummoning:
 		if len(b) >= 5 {
 			if code := binary.LittleEndian.Uint32(b[0:4]); code != 0 {
 				bs.LastHintCardCode = code
 			}
 			controller := b[4] & 0x1
+			bs.NormalSummonedThisTurn[controller] = true
 			if controller == bs.TurnPlayer {
 				bs.SelfSummonsThisTurn++
 			}
@@ -1141,11 +1198,42 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 		bs.ResolvingChainIndex = 0
 		bs.CurrentChain = bs.CurrentChain[:0]
 	case protocol.MsgChainSolved:
+		if len(b) >= 1 {
+			idx := int(b[0]) - 1
+			if idx >= 0 && idx < len(bs.CurrentChain) {
+				solved := bs.CurrentChain[idx]
+				if !solved.Negated && isLingeringDrawEffectCode(solved.Code) {
+					p := solved.Controller & 0x1
+					if bs.LingeringDrawActive[p] < 10 {
+						bs.LingeringDrawActive[p]++
+					}
+				}
+			}
+		} else if len(bs.CurrentChain) > 0 {
+			solved := bs.CurrentChain[len(bs.CurrentChain)-1]
+			if !solved.Negated && isLingeringDrawEffectCode(solved.Code) {
+				p := solved.Controller & 0x1
+				if bs.LingeringDrawActive[p] < 10 {
+					bs.LingeringDrawActive[p]++
+				}
+			}
+		}
 		bs.ResolvingChainIndex = 0
 		if len(bs.CurrentChain) > 0 {
 			bs.CurrentChain = bs.CurrentChain[:len(bs.CurrentChain)-1]
 		}
 	}
+}
+
+func isLingeringDrawEffectCode(code uint32) bool {
+	switch code {
+	case 23434538, // Maxx "C"
+		42141493, // Mulcharmy Fuwalos
+		84192580, // Mulcharmy Purulia
+		87126721: // Mulcharmy Meowls
+		return true
+	}
+	return false
 }
 
 // ResolvingLink returns the ChainLink currently being resolved (from MsgChainSolving),

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -104,6 +105,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("LoadBanlistCatalog(%s): %v", *lflistsDir, err)
 	}
+	if fi, stErr := os.Stat(*deckTypesPath); stErr != nil || fi.IsDir() || fi.Size() == 0 {
+		*deckTypesPath = search.ResolveDataAssetPath(filepath.Dir(*indexPath), "deck_types.json")
+	}
 	catalog, err := deckbuilder.LoadDeckTypeCatalog(*deckTypesPath)
 	if err != nil {
 		log.Fatalf("LoadDeckTypeCatalog(%s): %v", *deckTypesPath, err)
@@ -132,7 +136,7 @@ func main() {
 		return
 	}
 
-	lookup, err := search.LoadCardLookup(*indexPath)
+	lookup, err := search.LoadCardLookupWithCDB(*indexPath, *cdbPath)
 	if err != nil {
 		log.Fatalf("LoadCardLookup(%s): %v", *indexPath, err)
 	}

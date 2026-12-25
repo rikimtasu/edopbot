@@ -871,6 +871,9 @@ func (d *ygoDuel) queryLocation(con uint8, loc uint32, flags uint32) ([]protocol
 	if d == nil || d.handle == 0 || d.env == nil || d.env.dll == nil {
 		return nil, errors.New("ocgcore: nil Duel")
 	}
+	// Mask out EDOPro-only query bits not implemented by Fluorohydride ygopro-core;
+	// otherwise card::get_infos echoes them in query_flag without writing payload bytes.
+	flags &^= protocol.QueryIsPublic | protocol.QueryIsHidden | protocol.QueryCover
 	ygoDLLMu.Lock()
 	ygoActiveEnv = d.env
 	var buf [0x10000]byte

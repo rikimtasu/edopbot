@@ -194,3 +194,64 @@ func (p *WorkerPool) CloseWithTimeout(timeout time.Duration) bool {
 		return false
 	}
 }
+
+// WarmupCards preloads and compiles Lua scripts for mainCodes and extraCodes into the shared
+// Env script cache before Turn 1 so the first live ISMCTS decision runs at full throughput.
+func (p *WorkerPool) WarmupCards(ctx context.Context, mainCodes, extraCodes []uint32) {
+	if p == nil {
+		return
+	}
+	seenMain := make(map[uint32]bool, len(mainCodes)+24)
+	mainList := make([]uint32, 0, 60)
+	addMain := func(code uint32) {
+		if code != 0 && !seenMain[code] && len(mainList) < 60 {
+			seenMain[code] = true
+			mainList = append(mainList, code)
+		}
+	}
+	for _, c := range mainCodes {
+		addMain(c)
+	}
+	for _, staple := range []uint32{
+		14558127, 23434538, 10045474, 97268402, 24224830, 65681983,
+		27204311, 94145021, 59438930, 73642296, 42141493, 84192580,
+		12580477, 18144506, 14532163, 24299458, 25311006, 15693423,
+	} {
+		addMain(staple)
+	}
+	for len(mainList) < 5 {
+		mainList = append(mainList, 423705)
+	}
+
+	seenExtra := make(map[uint32]bool, len(extraCodes)+6)
+	extraList := make([]uint32, 0, 15)
+	for _, c := range extraCodes {
+		if c != 0 && !seenExtra[c] && len(extraList) < 15 {
+			seenExtra[c] = true
+			extraList = append(extraList, c)
+		}
+	}
+	for _, stapleEx := range []uint32{29301450, 65741786, 90448279, 93039339} {
+		if !seenExtra[stapleEx] && len(extraList) < 15 {
+			seenExtra[stapleEx] = true
+			extraList = append(extraList, stapleEx)
+		}
+	}
+
+	warmCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	_ = p.Submit(warmCtx, func(_ context.Context, env *Env) error {
+		d, err := env.NewDuel(DuelConfig{
+			Seed:      [4]uint64{1, 2, 3, 4},
+			LP:        [2]uint32{8000, 8000},
+			StartHand: [2]uint32{5, 5},
+			DrawCount: [2]uint32{1, 1},
+			MainDeck:  [2][]uint32{mainList, mainList},
+			ExtraDeck: [2][]uint32{extraList, extraList},
+		})
+		if err == nil && d != nil {
+			d.Close()
+		}
+		return nil
+	})
+}

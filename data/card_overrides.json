@@ -126,6 +126,56 @@
       "name": "Pot of Desires",
       "prefer_after": [73628505, 32807846, 81439173],
       "note": "Resolve deck searches and Foolish Burial before banishing 10"
+    },
+    "42141493": {
+      "name": "Mulcharmy Fuwalos",
+      "must_negate_before_effect": true,
+      "threat_bonus": 3.8,
+      "note": "Lingering Deck/Extra Deck draw hand trap; negate immediately with Ash/Called by/Crossout"
+    },
+    "84192580": {
+      "name": "Mulcharmy Purulia",
+      "must_negate_before_effect": true,
+      "threat_bonus": 3.2,
+      "note": "Lingering hand-summon draw hand trap; high negate priority"
+    },
+    "87126721": {
+      "name": "Mulcharmy Meowls",
+      "must_negate_before_effect": true,
+      "threat_bonus": 3.0,
+      "note": "Lingering GY/banish-summon draw hand trap; high negate priority"
+    },
+    "40366667": {
+      "name": "Dominus Impulse",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.5,
+      "note": "Hold to negate opponent Special Summon effect choke point"
+    },
+    "97045737": {
+      "name": "Dominus Purge",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.5,
+      "note": "Hold to negate opponent deck-add choke point"
+    },
+    "97045738": {
+      "name": "Dominus Purge",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.5,
+      "note": "Hold to negate opponent deck-add choke point (alt ID)"
+    },
+    "10443957": {
+      "name": "Cyber Dragon Infinity",
+      "must_negate_before_effect": true,
+      "threat_bonus": 3.5,
+      "sacrifice_cost_bonus": 4.0,
+      "note": "Omni-negate + attach-absorption boss; protect our copy and bait/negate opponent's"
+    },
+    "90448279": {
+      "name": "Divine Arsenal AA-ZEUS - Sky Thunder",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.5,
+      "sacrifice_cost_bonus": 5.0,
+      "note": "Non-OPT quick full-field send wipe; highest threat and retention priority"
     }
   }
 }

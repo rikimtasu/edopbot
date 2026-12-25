@@ -236,6 +236,19 @@ const fullEDOQueryMask = protocol.QueryCode | protocol.QueryPosition | protocol.
 	protocol.QueryCounters | protocol.QueryOwner | protocol.QueryStatus |
 	protocol.QueryIsPublic | protocol.QueryLScale | protocol.QueryRScale | protocol.QueryLink
 
+const fullYGOQueryMask = protocol.QueryCode | protocol.QueryPosition |
+	protocol.QueryType | protocol.QueryLevel | protocol.QueryRank | protocol.QueryAttribute |
+	protocol.QueryRace | protocol.QueryAttack | protocol.QueryDefense |
+	protocol.QueryBaseAttack | protocol.QueryBaseDefense |
+	protocol.QueryOverlayCard | protocol.QueryIsPublic | protocol.QueryLink
+
+func queryMaskForDuel(duel *ocgcore.Duel) uint32 {
+	if duel != nil && duel.ProtocolDialect() == protocol.DialectYGOPro {
+		return fullYGOQueryMask
+	}
+	return fullEDOQueryMask
+}
+
 // sendRefreshAll pushes classic MSG_UPDATE_DATA for all visible zones of both players,
 // masking opponent hidden information identically to a standard YGOPro server.
 func sendRefreshAll(conn net.Conn, duel *ocgcore.Duel, viewer uint8) error {
@@ -247,9 +260,10 @@ func sendRefreshAll(conn net.Conn, duel *ocgcore.Duel, viewer uint8) error {
 		protocol.LocationRemoved,
 		protocol.LocationExtra,
 	}
+	qMask := queryMaskForDuel(duel)
 	for p := uint8(0); p < 2; p++ {
 		for _, loc := range locs {
-			cards, err := duel.QueryLocation(p, loc, fullEDOQueryMask)
+			cards, err := duel.QueryLocation(p, loc, qMask)
 			if err != nil {
 				return fmt.Errorf("player %d location %d: %w", p, loc, err)
 			}

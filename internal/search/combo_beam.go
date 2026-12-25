@@ -538,7 +538,11 @@ func (e *Engine) seedISMCTSFromBeamLinesLocked(
 		ch.visits += seedVisits
 		ch.availVisits += seedVisits
 		ch.sumVal += float64(seedVisits) * ln.score
+		ch.normVisits += seedVisits
+		ch.sumNormVal += float64(seedVisits) * normalizeQ(ln.score)
 		root.visits += seedVisits
 		root.sumVal += float64(seedVisits) * ln.score
+		root.normVisits += seedVisits
+		root.sumNormVal += float64(seedVisits) * normalizeQ(ln.score)
 	}
 }

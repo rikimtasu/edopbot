@@ -79,7 +79,11 @@ func main() {
 		log.Fatalf("no .lua puzzles found in %q", *puzzleDir)
 	}
 
-	engine := search.NewEngine(pool, lookup, search.Config{
+	searchPool := pool
+	if *think <= 0 {
+		searchPool = nil
+	}
+	engine := search.NewEngine(searchPool, lookup, search.Config{
 		ThinkBudget: *think,
 	})
 

@@ -81,6 +81,13 @@ func (r *arenaDuelRunner) ProtocolDialect() protocol.ProtocolDialect {
 	return r.dialect
 }
 
+func poolForThink(pool *ocgcore.WorkerPool, budget time.Duration) *ocgcore.WorkerPool {
+	if budget <= 0 {
+		return nil
+	}
+	return pool
+}
+
 func startArenaDuel(ctx context.Context, env *ocgcore.Env, cfg ocgcore.DuelConfig) (*arenaDuelRunner, error) {
 	r := &arenaDuelRunner{
 		dialect: env.ProtocolDialect(),
@@ -495,7 +502,18 @@ func playMatch(
 					}
 				}
 			}
-			if winner != -1 || res.Status == ocgcore.StatusEnd || pendingPrompt == nil {
+			if winner != -1 || res.Status == ocgcore.StatusEnd {
+				break
+			}
+			if pendingPrompt == nil {
+				if res.Status == ocgcore.StatusContinue {
+					var steppedOut bool
+					res, err, steppedOut = duel.Step(gameCtx)
+					if steppedOut || err != nil {
+						break
+					}
+					continue
+				}
 				break
 			}
 			ap := pendingPrompt.Player() & 0x1
@@ -660,8 +678,8 @@ func main() {
 	swapFirst := flag.Bool("swap-first", true, "Alternate which bot goes first each game")
 	paired := flag.Bool("paired", false, "Paired-seed benchmarking: play each RNG seed twice with seats swapped (reduces draw/first-turn variance)")
 	think := flag.Duration("think", 250*time.Millisecond, "Max ISMCTS think budget per decision")
-	thinkA := flag.Duration("think-a", 0, "Optional Bot A think budget override for 1v1 A/B tests (0 = use -think)")
-	thinkB := flag.Duration("think-b", 0, "Optional Bot B think budget override for 1v1 A/B tests (0 = use -think)")
+	thinkA := flag.Duration("think-a", -1, "Optional Bot A think budget override for 1v1 A/B tests (<0 = use -think, 0 = heuristic-only)")
+	thinkB := flag.Duration("think-b", -1, "Optional Bot B think budget override for 1v1 A/B tests (<0 = use -think, 0 = heuristic-only)")
 	pwA := flag.Float64("pw-a", 0, "Optional Bot A progressive widening W override (0 = default 2.5, <0 = disable)")
 	pwB := flag.Float64("pw-b", 0, "Optional Bot B progressive widening W override (0 = default 2.5, <0 = disable)")
 	beamA := flag.Int("beam-a", 0, "Optional Bot A Main Phase beam width override (0 = default 3, <0 = disable)")
@@ -941,10 +959,10 @@ func main() {
 			nameB += " (B)"
 		}
 		budgetA, budgetB := *think, *think
-		if *thinkA > 0 {
+		if *thinkA >= 0 {
 			budgetA = *thinkA
 		}
-		if *thinkB > 0 {
+		if *thinkB >= 0 {
 			budgetB = *thinkB
 		}
 
@@ -959,8 +977,8 @@ func main() {
 					lookup.EvalWeights = candW
 				}
 				defer func() { lookup.EvalWeights = origW }()
-				cBotA := arenaBot{name: nameA, deck: deckA, engine: search.NewEngine(pool, lookup, candCfg)}
-				cBotB := arenaBot{name: nameB, deck: deckB, engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: budgetB, PWConstant: *pwB, BeamWidth: *beamB})}
+				cBotA := arenaBot{name: nameA, deck: deckA, engine: search.NewEngine(poolForThink(pool, candCfg.ThinkBudget), lookup, candCfg)}
+				cBotB := arenaBot{name: nameB, deck: deckB, engine: search.NewEngine(poolForThink(pool, budgetB), lookup, search.Config{ThinkBudget: budgetB, PWConstant: *pwB, BeamWidth: *beamB})}
 				res := playMatch(ctx, env, lookup, oppProfiles, cBotA, cBotB, matchConfig{
 					games:       *games,
 					swapFirst:   *swapFirst,
@@ -1031,7 +1049,7 @@ func main() {
 		botA := arenaBot{
 			name:   nameA,
 			deck:   deckA,
-			engine: search.NewEngine(pool, lookupA, cfgA),
+			engine: search.NewEngine(poolForThink(pool, budgetA), lookupA, cfgA),
 		}
 		if *gauntletDir != "" {
 			totalSaved = runSnapshotGauntlet(ctx, env, pool, lookup, oppProfiles, botA, deckB, nameB, budgetB, *pwB, *beamB, *gauntletDir, matchConfig{
@@ -1049,7 +1067,7 @@ func main() {
 			botB := arenaBot{
 				name:   nameB,
 				deck:   deckB,
-				engine: search.NewEngine(pool, lookupB, cfgB),
+				engine: search.NewEngine(poolForThink(pool, budgetB), lookupB, cfgB),
 			}
 
 			modeTag := ""

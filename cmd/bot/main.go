@@ -75,7 +75,7 @@ func main() {
 
 	log.SetFlags(log.Ltime)
 
-	lookup, err := search.LoadCardLookup(*indexPath)
+	lookup, err := search.LoadCardLookupWithCDB(*indexPath, *cdbPath)
 	if err != nil {
 		log.Fatalf("Failed to load card index %q (run cmd/indexer first): %v", *indexPath, err)
 	}
@@ -96,7 +96,11 @@ func main() {
 		log.Printf("Loaded choke points %q (%d rules)", *chokePointsPath, len(cp.Cards))
 	}
 
-	catalog, cerr := deckbuilder.LoadDeckTypeCatalog(*deckTypesPath)
+	resolvedDeckTypes := *deckTypesPath
+	if fi, stErr := os.Stat(resolvedDeckTypes); stErr != nil || fi.IsDir() || fi.Size() == 0 {
+		resolvedDeckTypes = search.ResolveDataAssetPath(filepath.Dir(*indexPath), "deck_types.json")
+	}
+	catalog, cerr := deckbuilder.LoadDeckTypeCatalog(resolvedDeckTypes)
 	if cerr != nil {
 		log.Printf("Note: deck-type catalog unavailable (%v); opponent archetype inference disabled", cerr)
 	}
@@ -209,6 +213,7 @@ func main() {
 		if p, perr := ocgcore.NewWorkerPool(env, 0); perr == nil {
 			pool = p
 			defer pool.Close()
+			pool.WarmupCards(context.Background(), deck.Main, deck.Extra)
 		}
 	} else {
 		log.Printf("Note: local ocgcore env unavailable (core=%s: %v); running pure heuristic/index mode", coreOpts.Core, err)

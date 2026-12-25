@@ -47,13 +47,10 @@ try {
         }
     }
 
-    foreach ($dataFile in @("card_overrides.json", "combo_book.json", "chokepoints.json")) {
-        $dataSrc = Join-Path $repoRoot ("data\" + $dataFile)
-        if (Test-Path $dataSrc) {
-            $stageDataDir = Join-Path $stageDir "data"
-            New-Item -ItemType Directory -Force -Path $stageDataDir | Out-Null
-            Copy-Item -Path $dataSrc -Destination (Join-Path $stageDataDir $dataFile) -Force
-        }
+    $stageDataDir = Join-Path $stageDir "data"
+    New-Item -ItemType Directory -Force -Path $stageDataDir | Out-Null
+    foreach ($df in (Get-ChildItem -Path (Join-Path $repoRoot "data") -Filter "*.json" -File -ErrorAction SilentlyContinue)) {
+        Copy-Item -Path $df.FullName -Destination (Join-Path $stageDataDir $df.Name) -Force
     }
 
     $zipName = "edopbot-$Version-windows-amd64.zip"

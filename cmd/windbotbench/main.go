@@ -34,17 +34,26 @@ import (
 
 type windbotSeat struct {
 	conn net.Conn
+	proc *exec.Cmd
 }
 
 func (w *windbotSeat) close() {
-	if w != nil && w.conn != nil {
+	if w == nil {
+		return
+	}
+	if w.conn != nil {
 		_ = writeClassicPacket(w.conn, stocDuelEnd, nil)
 		_ = w.conn.Close()
 		w.conn = nil
 	}
+	if w.proc != nil && w.proc.Process != nil {
+		_ = w.proc.Process.Kill()
+		_ = w.proc.Wait()
+		w.proc = nil
+	}
 }
 
-func connectWindBot(ctx context.Context, windbotURL, botName, deckName string, seat uint8, oppName string, deck *deckbuilder.Deck) (*windbotSeat, error) {
+func connectWindBot(ctx context.Context, windbotURL, windbotExe, cdbPath, botName, deckName string, seat uint8, oppName string, deck *deckbuilder.Deck) (*windbotSeat, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("listen ephemeral tcp: %w", err)
@@ -52,45 +61,82 @@ func connectWindBot(ctx context.Context, windbotURL, botName, deckName string, s
 	defer ln.Close()
 	addr := ln.Addr().(*net.TCPAddr)
 
-	// Trigger WindBot HTTP server to connect to our ephemeral TCP port.
-	q := url.Values{}
-	q.Set("name", botName)
-	q.Set("deck", deckName)
-	q.Set("host", "127.0.0.1")
-	q.Set("port", fmt.Sprintf("%d", addr.Port))
-	q.Set("password", "bench")
-	q.Set("chat", "false")
-	reqURL := strings.TrimRight(windbotURL, "/") + "/runbot?" + q.Encode()
+	var proc *exec.Cmd
+	if windbotURL == "" {
+		absExe, err := filepath.Abs(windbotExe)
+		if err != nil {
+			return nil, err
+		}
+		absCDB, err := filepath.Abs(cdbPath)
+		if err != nil {
+			return nil, err
+		}
+		proc = exec.CommandContext(ctx, absExe,
+			"Name="+botName,
+			"Deck="+deckName,
+			"Host=127.0.0.1",
+			fmt.Sprintf("Port=%d", addr.Port),
+			"HostInfo=bench",
+			"Chat=false",
+			"DbPath="+absCDB,
+		)
+		proc.Dir = filepath.Dir(absExe)
+		if os.Getenv("WINDBOT_DEBUG") != "" {
+			proc.Stdout = os.Stderr
+			proc.Stderr = os.Stderr
+		}
+		if err := proc.Start(); err != nil {
+			return nil, fmt.Errorf("start direct WindBot: %w", err)
+		}
+	} else {
+		// Trigger WindBot HTTP server to connect to our ephemeral TCP port.
+		q := url.Values{}
+		q.Set("name", botName)
+		q.Set("deck", deckName)
+		q.Set("host", "127.0.0.1")
+		q.Set("port", fmt.Sprintf("%d", addr.Port))
+		q.Set("password", "bench")
+		q.Set("chat", "false")
+		reqURL := strings.TrimRight(windbotURL, "/") + "/runbot?" + q.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("GET %s: %w", reqURL, err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("WindBot /runbot HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("GET %s: %w", reqURL, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("WindBot /runbot HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
 	}
 
-	_ = ln.(*net.TCPListener).SetDeadline(time.Now().Add(10 * time.Second))
+	_ = ln.(*net.TCPListener).SetDeadline(time.Now().Add(15 * time.Second))
 	conn, err := ln.Accept()
 	if err != nil {
+		if proc != nil && proc.Process != nil {
+			_ = proc.Process.Kill()
+			_ = proc.Wait()
+		}
 		return nil, fmt.Errorf("accept WindBot TCP: %w", err)
 	}
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 	if err := handshakeWindBot(conn, seat, botName, oppName, deck); err != nil {
 		conn.Close()
+		if proc != nil && proc.Process != nil {
+			_ = proc.Process.Kill()
+			_ = proc.Wait()
+		}
 		return nil, err
 	}
 	_ = conn.SetDeadline(time.Time{})
-	return &windbotSeat{conn: conn}, nil
+	return &windbotSeat{conn: conn, proc: proc}, nil
 }
 
-func readWindBotResponse(w *windbotSeat, prompt protocol.Prompt, timeout time.Duration) ([]byte, error) {
+func readWindBotResponse(w *windbotSeat, prompt protocol.Prompt, dialect protocol.ProtocolDialect, timeout time.Duration) ([]byte, error) {
 	_ = w.conn.SetReadDeadline(time.Now().Add(timeout))
 	defer w.conn.SetReadDeadline(time.Time{})
 	for {
@@ -100,6 +146,9 @@ func readWindBotResponse(w *windbotSeat, prompt protocol.Prompt, timeout time.Du
 		}
 		switch op {
 		case ctosResponse:
+			if dialect == protocol.DialectYGOPro {
+				return payload, nil
+			}
 			return translateClassicResponseToEDOPro(prompt, payload), nil
 		case ctosSurrender:
 			return nil, fmt.Errorf("WindBot surrendered without a core win message")
@@ -136,6 +185,8 @@ func playOneGame(
 	lookup *search.CardLookup,
 	oppProfiles map[string][]uint32,
 	windbotURL string,
+	windbotExe string,
+	cdbPath string,
 	windbotDeckName string,
 	edopDeck *deckbuilder.Deck,
 	windbotDeck *deckbuilder.Deck,
@@ -168,7 +219,7 @@ func playOneGame(
 	if mode == "windbot-vs-windbot" {
 		seatNames = [2]string{"WindBot0", "WindBot1"}
 		for p := 0; p < 2; p++ {
-			w, err := connectWindBot(gameCtx, windbotURL, seatNames[p], windbotDeckName, uint8(p), seatNames[1-p], windbotDeck)
+			w, err := connectWindBot(gameCtx, windbotURL, windbotExe, cdbPath, seatNames[p], windbotDeckName, uint8(p), seatNames[1-p], windbotDeck)
 			if err != nil {
 				for q := 0; q < p; q++ {
 					wb[q].close()
@@ -181,7 +232,7 @@ func playOneGame(
 		wbSeat := 1 - edopbotSeat
 		seatNames[edopbotSeat] = "EDOPBot"
 		seatNames[wbSeat] = "WindBot"
-		w, err := connectWindBot(gameCtx, windbotURL, "WindBot", windbotDeckName, uint8(wbSeat), "EDOPBot", windbotDeck)
+		w, err := connectWindBot(gameCtx, windbotURL, windbotExe, cdbPath, "WindBot", windbotDeckName, uint8(wbSeat), "EDOPBot", windbotDeck)
 		if err != nil {
 			return gameStats{winner: -1, elapsed: time.Since(start), reason: fmt.Sprintf("wb connect err: %v", err)}
 		}
@@ -312,20 +363,31 @@ func playOneGame(
 					endCode = int(f.Body[1])
 					winner = int(f.Body[0])
 				}
+				dialect := duel.ProtocolDialect()
 				if !protocol.IsPromptMsgType(f.Type) {
 					bodyCopy := append([]byte(nil), f.Body...)
 					recorded = append(recorded, replay.Packet{Message: f.Type, Body: bodyCopy})
-					obsBoard.ApplyMsg(f)
+					obsBoard.ApplyMsgWithDialect(f, dialect)
 					for p := 0; p < 2; p++ {
-						visible, ok := protocol.ViewerMessage(f, byte(p))
+						var visible protocol.RawMsg
+						var ok bool
+						if dialect == protocol.DialectYGOPro {
+							visible, ok = viewerMessageYGOPro(f, byte(p))
+						} else {
+							visible, ok = protocol.ViewerMessage(f, byte(p))
+						}
 						if !ok {
 							continue
 						}
 						if boards[p] != nil {
-							boards[p].ApplyMsg(visible)
+							boards[p].ApplyMsgWithDialect(visible, dialect)
 						}
 						if wb[p] != nil {
-							if cBody, ok := translateNonPromptToClassic(visible, uint8(p)); ok {
+							if dialect == protocol.DialectYGOPro {
+								if err := sendGameMsg(wb[p].conn, f.Type, visible.Body); err != nil && winner == -1 {
+									result.reason = fmt.Sprintf("WindBot message %d: %v", f.Type, err)
+								}
+							} else if cBody, ok := translateNonPromptToClassic(visible, uint8(p)); ok {
 								if err := sendGameMsg(wb[p].conn, f.Type, cBody); err != nil && winner == -1 {
 									result.reason = fmt.Sprintf("WindBot message %d: %v", f.Type, err)
 								}
@@ -333,7 +395,7 @@ func playOneGame(
 						}
 					}
 				} else {
-					if pr, perr := protocol.ParsePrompt(f); perr == nil {
+					if pr, perr := protocol.DecodePromptWithDialect(f, dialect); perr == nil {
 						pendingPrompt = pr
 						protocol.MaskSelection(pr)
 					} else {
@@ -347,11 +409,23 @@ func playOneGame(
 				winner = -1
 				break
 			}
-			if winner != -1 || res.Status == ocgcore.StatusEnd || pendingPrompt == nil || result.reason != "" {
+			if winner != -1 || res.Status == ocgcore.StatusEnd || result.reason != "" {
+				break
+			}
+			if pendingPrompt == nil {
+				if res.Status == ocgcore.StatusContinue {
+					res, err = duel.Step()
+					if err != nil {
+						result.reason = fmt.Sprintf("Step err: %v", err)
+						break
+					}
+					continue
+				}
 				break
 			}
 			ap := pendingPrompt.Player() & 1
 			previousPlayer, previousPrompt = ap, pendingPrompt
+			dialect := duel.ProtocolDialect()
 			var resp []byte
 			if ch, ok := pendingPrompt.(*protocol.SelectChainPrompt); ok && len(ch.Chains) == 0 {
 				// Both clients have exactly one legal response to an empty chain.
@@ -371,7 +445,7 @@ func playOneGame(
 					result.reason = fmt.Sprintf("send prompt err: %v", err)
 					break
 				}
-				resp, err = readWindBotResponse(wb[ap], pendingPrompt, 10*time.Second)
+				resp, err = readWindBotResponse(wb[ap], pendingPrompt, dialect, 10*time.Second)
 				if err != nil {
 					result.reason = fmt.Sprintf("wb read err (%T): %v", pendingPrompt, err)
 					break
@@ -406,6 +480,9 @@ func playOneGame(
 					}
 				}
 				botrunner.RecordDecision(boards[ap], pendingPrompt, resp, lookup)
+				if dialect == protocol.DialectYGOPro {
+					resp = protocol.TranslateResponseForDialect(pendingPrompt, resp, dialect)
+				}
 			}
 
 			isTrivialChain := false
@@ -493,7 +570,7 @@ func syncVisibleBoard(bs *state.BoardState, duel *ocgcore.Duel, self uint8) erro
 			if isOpp && loc == protocol.LocationHand {
 				continue // never leak opponent hidden hand
 			}
-			cards, err := duel.QueryLocation(p, loc, fullEDOQueryMask)
+			cards, err := duel.QueryLocation(p, loc, queryMaskForDuel(duel))
 			if err != nil {
 				return fmt.Errorf("player %d location %d: %w", p, loc, err)
 			}
@@ -502,6 +579,52 @@ func syncVisibleBoard(bs *state.BoardState, duel *ocgcore.Duel, self uint8) erro
 		}
 	}
 	return nil
+}
+
+func viewerMessageYGOPro(f protocol.RawMsg, viewer byte) (protocol.RawMsg, bool) {
+	b := f.Body
+	hide := func(at int) {
+		if at+4 <= len(b) {
+			if &f.Body[0] == &b[0] {
+				f.Body = append([]byte(nil), b...)
+			}
+			clear(f.Body[at : at+4])
+		}
+	}
+	switch f.Type {
+	case protocol.MsgHint:
+		if len(b) < 2 {
+			return f, false
+		}
+		switch b[0] {
+		case protocol.HintSkill, protocol.HintEvent, protocol.HintMessage, protocol.HintSelectMsg, protocol.HintEffect:
+			return f, b[1] == viewer
+		case protocol.HintOpSelected, protocol.HintRace, protocol.HintAttrib, protocol.HintCode, protocol.HintNumber, protocol.HintZone:
+			return f, b[1] != viewer
+		}
+	case protocol.MsgDraw:
+		if len(b) >= 2 && b[0] != viewer {
+			for off := 2; off+4 <= len(b); off += 4 {
+				hide(off)
+			}
+		}
+	case protocol.MsgShuffleHand, protocol.MsgShuffleExtra:
+		if len(b) >= 2 && b[0] != viewer {
+			for off := 2; off+4 <= len(b); off += 4 {
+				hide(off)
+			}
+		}
+	case protocol.MsgSet:
+		hide(0)
+	case protocol.MsgMove:
+		if len(b) >= 12 && b[8] != viewer {
+			loc, pos := uint32(b[9]), uint32(b[11])
+			if (loc&protocol.LocationOverlay) == 0 && (loc == protocol.LocationDeck || loc == protocol.LocationHand || ((loc == protocol.LocationMZone || loc == protocol.LocationSZone || loc == protocol.LocationRemoved || loc == protocol.LocationExtra) && (pos&protocol.PosFaceDown) != 0)) {
+				hide(0)
+			}
+		}
+	}
+	return f, true
 }
 
 func startWindBotServer(ctx context.Context, exePath, cdbPath string, port int) (*exec.Cmd, string, error) {
@@ -577,6 +700,7 @@ func gamePath(dir, name string, game int, ext string) string {
 func main() {
 	windbotExe := flag.String("windbot-exe", "", "Path to WindBot.exe")
 	windbotPort := flag.Int("windbot-port", 17922, "Port for managed WindBot HTTP server")
+	windbotDirect := flag.Bool("windbot-direct", false, "Launch WindBot.exe directly per game over TCP instead of HTTP ServerMode (no admin URLACL needed)")
 	mode := flag.String("mode", "edopbot-vs-windbot", "Mode: edopbot-vs-windbot or windbot-vs-windbot")
 	decksCSV := flag.String("decks", "Blue-Eyes,SkyStriker,Labrynth,Swordsoul,Albaz,Kashtira,CyberDragon,DarkMagician", "Comma-separated executor names or all")
 	edopDeckPath := flag.String("edop-deck", "", "Optional .ydk path for EDOPBot; defaults to the selected WindBot deck")
@@ -591,6 +715,8 @@ func main() {
 	indexPath := flag.String("index", "./data/card_index.db", "Path to card_index.db")
 	cdbPath := flag.String("cdb", "./data/cards.cdb", "Path to cards.cdb")
 	scriptsDir := flag.String("scripts", "./third_party/scripts", "Path to CardScripts directory")
+	coreFlag := flag.String("core", "edopro", "Simulation core: edopro or ygopro (Fluorohydride DLL)")
+	coreDLL := flag.String("core-dll", "", "Optional path to Fluorohydride ygopro-core DLL (used with -core ygopro)")
 	deckTypesPath := flag.String("deck-types", "./data/deck_types.json", "Path to deck_types.json")
 	replayDir := flag.String("replay-dir", "", "Optional directory to save .yrpX replays")
 	traceDir := flag.String("trace-dir", "", "Optional directory to save EDOPBot JSONL traces")
@@ -630,9 +756,13 @@ func main() {
 		oppProfiles = catalog.BuildOppDeckProfiles(lookup, "ocg")
 	}
 
-	env, err := ocgcore.NewEnv(*cdbPath, *scriptsDir)
+	coreKind, err := ocgcore.ParseCoreKind(*coreFlag)
 	if err != nil {
-		log.Fatalf("ocgcore.NewEnv: %v", err)
+		log.Fatal(err)
+	}
+	env, err := ocgcore.NewEnvWithOptions(*cdbPath, *scriptsDir, ocgcore.EnvOptions{Core: coreKind, CoreDLLPath: *coreDLL})
+	if err != nil {
+		log.Fatalf("ocgcore.NewEnvWithOptions: %v", err)
 	}
 	numWorkers := *workers
 	if numWorkers <= 0 {
@@ -727,11 +857,15 @@ func main() {
 		report = csv.NewWriter(file)
 		report.Write([]string{"executor", "game", "seed", "seat", "result", "turns", "lp0", "lp1", "decisions", "win_reason", "error"})
 	}
-	wbCmd, wbURL, err := startWindBotServer(ctx, *windbotExe, *cdbPath, *windbotPort)
-	if err != nil {
-		log.Fatal(err)
+	var wbURL string
+	if !*windbotDirect {
+		wbCmd, urlStr, err := startWindBotServer(ctx, *windbotExe, *cdbPath, *windbotPort)
+		if err != nil {
+			log.Fatal(err)
+		}
+		wbURL = urlStr
+		defer func() { wbCmd.Process.Kill(); wbCmd.Wait() }()
 	}
-	defer func() { wbCmd.Process.Kill(); wbCmd.Wait() }()
 	type match struct {
 		name       string
 		game, seat int
@@ -754,7 +888,7 @@ func main() {
 					m.seat = (m.game - 1) % 2
 				}
 				gameSeed := duelSeed(*seed, m.name, uint64(pair))
-				m.stats = playOneGame(ctx, env, pool, lookup, oppProfiles, wbURL, m.name, botDeck, deck, *mode, m.seat, gameSeed, *think, max(1, numWorkers / *parallel), *gameTimeout, *maxSteps, gamePath(*replayDir, m.name, m.game, "yrpX"), gamePath(*traceDir, m.name, m.game, "trace.jsonl"), *verbose)
+				m.stats = playOneGame(ctx, env, pool, lookup, oppProfiles, wbURL, *windbotExe, *cdbPath, m.name, botDeck, deck, *mode, m.seat, gameSeed, *think, max(1, numWorkers / *parallel), *gameTimeout, *maxSteps, gamePath(*replayDir, m.name, m.game, "yrpX"), gamePath(*traceDir, m.name, m.game, "trace.jsonl"), *verbose)
 				results <- m
 			}
 		})

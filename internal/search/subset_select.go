@@ -71,6 +71,20 @@ func LegalResponsesForSearch(p protocol.Prompt, st *state.BoardState, lookup *Ca
 				if cmdType == 8 {
 					continue // Never search or sample no-op Shuffle Hand (idle:8)
 				}
+				// Never Normal Summon or Set a pure low-ATK hand trap (e.g. Ash Blossom, Veiler, Fuwalos)
+				// onto an empty Monster Zone when no Extra Deck climb exists or on Turn 1 / Main Phase 2.
+				if (cmdType == 0 || cmdType == 3) && st != nil && lookup != nil && myMonsters == 0 {
+					var htCode uint32
+					if cmdType == 0 && idx >= 0 && idx < len(pr.Summonable) {
+						htCode = pr.Summonable[idx].Code
+					} else if cmdType == 3 && idx >= 0 && idx < len(pr.MSetable) {
+						htCode = pr.MSetable[idx].Code
+					}
+					if cd := lookup.Get(htCode); isStrandedFieldHandTrap(cd) &&
+						(cmdType == 3 || st.Turn == 1 || !pr.CanBP || st.Phase == protocol.PhaseMain2 || cd.ATK <= 500 || len(pr.SpSummonable) == 0) {
+						continue
+					}
+				}
 				if cmdType == 4 && st != nil && lookup != nil && len(st.Players[me].Hand) <= 6 && idx >= 0 && idx < len(pr.SSetable) {
 					// Never waste S/T zones or MCTS visits setting non-Quick-Play Spells face-down
 					// (e.g. Normal, Continuous, Field, Equip, Ritual Spells like Kashtiratheosis or Kashtira Birth).
@@ -158,8 +172,57 @@ func LegalResponsesForSearch(p protocol.Prompt, st *state.BoardState, lookup *Ca
 				return out, nil
 			}
 		}
+	case *protocol.SortCardPrompt:
+		if len(pr.Cards) >= 2 {
+			if out := smartSortCardResponses(pr, st, lookup); len(out) > 0 {
+				return out, nil
+			}
+		}
 	}
 	return protocol.LegalResponses(p, decl)
+}
+
+func smartSortCardResponses(pr *protocol.SortCardPrompt, st *state.BoardState, lookup *CardLookup) [][]byte {
+	n := len(pr.Cards)
+	if n <= 1 {
+		return nil
+	}
+	type rankedItem struct {
+		origIdx int
+		prio    float64
+	}
+	items := make([]rankedItem, n)
+	for i, c := range pr.Cards {
+		items[i] = rankedItem{
+			origIdx: i,
+			prio:    sortCardSlotOnePriority(pr.Type, c.Code, st, lookup),
+		}
+	}
+	// Highest priority gets rank 0 (Chain Link 1 in MSG_SORT_CHAIN so later chain links
+	// chain-block Ash Blossom/negates; #1 top-of-deck card in MSG_SORT_CARD).
+	sort.SliceStable(items, func(i, j int) bool {
+		return items[i].prio > items[j].prio
+	})
+	optPerm := make([]byte, n)
+	for rank, it := range items {
+		optPerm[it.origIdx] = byte(rank)
+	}
+	identity := make([]byte, n)
+	reverse := make([]byte, n)
+	for i := 0; i < n; i++ {
+		identity[i] = byte(i)
+		reverse[i] = byte(n - 1 - i)
+	}
+	out := make([][]byte, 0, 3)
+	seen := make(map[string]bool, 3)
+	for _, cand := range [][]byte{optPerm, identity, reverse} {
+		k := string(cand)
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, cand)
+		}
+	}
+	return out
 }
 
 func smartSelectCardSubsets(pr *protocol.SelectCardPrompt, st *state.BoardState, lookup *CardLookup) [][]byte {

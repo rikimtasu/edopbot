@@ -89,6 +89,9 @@ func ParseLuaPuzzle(name, path, src string) (*ParsedPuzzle, error) {
 		cleaned.WriteByte('\n')
 	}
 	text := cleaned.String()
+	if strings.Contains(text, "DUEL_ATTACK_FIRST_TURN") {
+		p.StateCfg.Flags |= protocol.DuelAttackFirstTurn
+	}
 
 	for _, m := range reSetPlayerInfo.FindAllStringSubmatch(text, -1) {
 		player, err1 := parseLuaUint(m[1], nil)

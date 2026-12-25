@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"edopbot/internal/carddb"
@@ -280,13 +281,21 @@ func ExtractBoardFeatures(st *state.BoardState, perspective uint8, lookup *CardL
 					if counterGated && !hasFaceUpCounterGenerator(ps, lookup) {
 						negMultiplier = 0.0
 						bossMultiplier = 0.25
+					} else if isAttributeGYGatedNegate(cd, ps, lookup) {
+						negMultiplier = 0.0
+					}
+					omniNeg := cd.Scores[carddb.IdxOmniNegate]
+					if omniNeg > 0 && isSpellTrapOnlyNegate(cd) {
+						// Spell/Trap-only negates (e.g. Adamancipator Risen - Dragite) already count in FeatMonsterNegate
+						// and must not be double-counted as full monster+S/T omni-negates like Baronne de Fleur.
+						omniNeg = 0
 					}
 					effNeg := cd.Scores[carddb.IdxNegate]
-					if effNeg < 0.5 && cd.Scores[carddb.IdxOmniNegate] < 0.5 && cd.Scores[carddb.IdxQuickDisruption] < 0.5 &&
+					if effNeg < 0.5 && omniNeg < 0.5 && cd.Scores[carddb.IdxQuickDisruption] < 0.5 &&
 						!counterGated && cd.HasTextFlag(carddb.TextFlagEffectBecomes) {
 						effNeg = 0.85
 					}
-					feats[FeatMonsterOmniNegate] += scale * cd.Scores[carddb.IdxOmniNegate] * negMultiplier
+					feats[FeatMonsterOmniNegate] += scale * omniNeg * negMultiplier
 					feats[FeatMonsterNegate] += scale * effNeg * negMultiplier
 					feats[FeatMonsterQuickDisrupt] += scale * cd.Scores[carddb.IdxQuickDisruption] * negMultiplier
 					feats[FeatMonsterFloodgate] += scale * cd.Scores[carddb.IdxFloodgate]
@@ -299,8 +308,8 @@ func ExtractBoardFeatures(st *state.BoardState, perspective uint8, lookup *CardL
 						fixedBias += scale * 2.0
 					}
 				} else if cd.ATK <= 1000 {
-					// Pure hand traps (Ash/Veiler/Purulia/Fuwalos) stranded on field are a net loss.
-					fixedBias -= scale * 2.2
+					// Pure hand traps (Ash/Veiler/Purulia/Fuwalos) stranded on field lose their hand-only negate and waste Normal Summon.
+					fixedBias -= scale * 3.8
 				}
 			}
 		}
@@ -360,15 +369,36 @@ func ExtractBoardFeatures(st *state.BoardState, perspective uint8, lookup *CardL
 				feats[FeatBackrowBase] += mult
 				feats[FeatBackrowSetNegate] += mult * cd.Scores[carddb.IdxNegate]
 				feats[FeatBackrowSetOmniNegate] += mult * cd.Scores[carddb.IdxOmniNegate]
-				feats[FeatBackrowSetQuickDisrupt] += mult * cd.Scores[carddb.IdxQuickDisruption]
+				setQuick := cd.Scores[carddb.IdxQuickDisruption]
+				if (cd.Type & protocol.TypeTrap) != 0 {
+					// Engine/summon/tutor Traps (e.g. Welcome Labrynth, Big Welcome, Revolt, Superfactorial,
+					// Branded Banishment) are live opponent-turn plays once Set face-down, unlike in hand.
+					engineScore := math.Max(cd.Scores[carddb.IdxStarter], math.Max(cd.Scores[carddb.IdxExtender], cd.Scores[carddb.IdxBossPayoff]))
+					if engineQuick := 0.85 * engineScore; engineQuick > setQuick {
+						setQuick = engineQuick
+					}
+					if setQuick < 0.35 && cd.Scores[carddb.IdxNegate] < 0.3 && cd.Scores[carddb.IdxOmniNegate] < 0.3 && cd.Scores[carddb.IdxFloodgate] < 0.3 {
+						setQuick = 0.35
+					}
+				}
+				feats[FeatBackrowSetQuickDisrupt] += mult * setQuick
 				feats[FeatBackrowSetFloodgate] += mult * cd.Scores[carddb.IdxFloodgate]
 			}
 		}
 
 		// 4. Hand advantage + HandTrap reserve
 		for _, h := range ps.Hand {
+			cd := lookup.Get(h.Code)
+			isUnsetOnlyTrap := cd != nil && (cd.Type&protocol.TypeTrap) != 0 &&
+				!cd.RoleMask.Has(carddb.RoleHandTrap) && cd.Scores[carddb.IdxHandTrap] < 0.5 &&
+				!strings.Contains(cd.LowerDesc(), "from your hand")
+			if isUnsetOnlyTrap {
+				// A normal Trap stranded in hand cannot be activated on the opponent's turn until Set.
+				feats[FeatHandBase] += sign * 0.65
+				continue
+			}
 			feats[FeatHandBase] += sign
-			if cd := lookup.Get(h.Code); cd != nil {
+			if cd != nil {
 				feats[FeatHandTrapReserve] += sign * cd.Scores[carddb.IdxHandTrap]
 				feats[FeatHandStarter] += sign * cd.Scores[carddb.IdxStarter]
 				feats[FeatHandExtender] += sign * cd.Scores[carddb.IdxExtender]
@@ -457,7 +487,7 @@ func ExtractBoardFeatures(st *state.BoardState, perspective uint8, lookup *CardL
 				continue
 			}
 			myATKSum += float64(effectiveATK(m, lookup))
-			if cd := lookup.Get(m.Code); cd != nil {
+			if cd := lookup.Get(m.Code); cd != nil && !isStrandedFieldHandTrap(cd) {
 				negates += cd.Scores[carddb.IdxOmniNegate] + 0.7*cd.Scores[carddb.IdxNegate]
 				floodgates += cd.Scores[carddb.IdxFloodgate]
 			}
@@ -477,6 +507,10 @@ func ExtractBoardFeatures(st *state.BoardState, perspective uint8, lookup *CardL
 		breakers := 0.0
 		for _, h := range ps.Hand {
 			if cd := lookup.Get(h.Code); cd != nil {
+				if (cd.Type&protocol.TypeTrap) != 0 && !cd.RoleMask.Has(carddb.RoleHandTrap) &&
+					cd.Scores[carddb.IdxHandTrap] < 0.5 && !strings.Contains(cd.LowerDesc(), "from your hand") {
+					continue
+				}
 				followUp += cd.Scores[carddb.IdxStarter] + 0.5*cd.Scores[carddb.IdxExtender]
 				breakers += cd.Scores[carddb.IdxBoardBreaker]
 			}
@@ -756,6 +790,57 @@ func endBoardProtectionAndWipeBias(st *state.BoardState, player uint8, lookup *C
 
 func isCounterGatedNegate(cd *carddb.CardRecord) bool {
 	return cd.HasTextFlag(carddb.TextFlagCounterGatedNegate)
+}
+
+func isSpellTrapOnlyNegate(cd *carddb.CardRecord) bool {
+	if cd == nil || cd.Desc == "" {
+		return false
+	}
+	ld := cd.LowerDesc()
+	if strings.Contains(ld, "monster effect") || strings.Contains(ld, "when a card or effect is activated") ||
+		strings.Contains(ld, "when your opponent activates a card or effect") {
+		return false
+	}
+	return strings.Contains(ld, "activates a spell/trap") ||
+		strings.Contains(ld, "activates a spell card") ||
+		strings.Contains(ld, "activates a trap card")
+}
+
+// isAttributeGYGatedNegate returns true when a monster's negate explicitly requires a specific
+// Attribute monster in its controller's GY (e.g. Dragite requiring a WATER monster in GY) and none is present.
+func isAttributeGYGatedNegate(cd *carddb.CardRecord, ps *state.PlayerState, lookup *CardLookup) bool {
+	if cd == nil || ps == nil || cd.Desc == "" {
+		return false
+	}
+	ld := cd.LowerDesc()
+	var reqAttr uint32
+	switch {
+	case strings.Contains(ld, "while a water monster is in your gy"):
+		reqAttr = protocol.AttributeWater
+	case strings.Contains(ld, "while a fire monster is in your gy"):
+		reqAttr = protocol.AttributeFire
+	case strings.Contains(ld, "while a wind monster is in your gy"):
+		reqAttr = protocol.AttributeWind
+	case strings.Contains(ld, "while an earth monster is in your gy"):
+		reqAttr = protocol.AttributeEarth
+	case strings.Contains(ld, "while a light monster is in your gy"):
+		reqAttr = protocol.AttributeLight
+	case strings.Contains(ld, "while a dark monster is in your gy"):
+		reqAttr = protocol.AttributeDark
+	default:
+		return false
+	}
+	for _, g := range ps.Grave {
+		if (g.Attribute & reqAttr) != 0 {
+			return false
+		}
+		if lookup != nil && g.Code != 0 {
+			if gcd := lookup.Get(g.Code); gcd != nil && (gcd.Type&protocol.TypeMonster) != 0 && (gcd.Attribute&reqAttr) != 0 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func hasFaceUpCounterGenerator(ps *state.PlayerState, lookup *CardLookup) bool {

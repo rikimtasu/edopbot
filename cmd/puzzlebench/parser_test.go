@@ -26,6 +26,9 @@ aux.BeginPuzzle()
 	if p.Skipped {
 		t.Fatalf("expected puzzle not to be skipped, got reason=%q", p.SkipReason)
 	}
+	if (p.StateCfg.Flags & protocol.DuelAttackFirstTurn) == 0 {
+		t.Fatalf("expected DuelAttackFirstTurn flag set for DUEL_ATTACK_FIRST_TURN puzzle, got 0x%x", p.StateCfg.Flags)
+	}
 	if p.StateCfg.LP[0] != 1000 || p.StateCfg.LP[1] != 3000 {
 		t.Fatalf("unexpected LP: %+v", p.StateCfg.LP)
 	}

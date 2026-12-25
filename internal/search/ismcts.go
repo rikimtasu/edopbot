@@ -124,8 +124,9 @@ type ttKey struct {
 }
 
 type ttEntry struct {
-	visits int
-	sumVal float64
+	visits     int
+	sumVal     float64
+	sumNormVal float64
 }
 
 const (
@@ -149,6 +150,17 @@ func (t *searchTT) lookup(stateHash uint64, player, promptType uint8, actionKey 
 	return e.visits, e.sumVal
 }
 
+func (t *searchTT) lookupNorm(stateHash uint64, player, promptType uint8, actionKey string) (int, float64) {
+	if t == nil || stateHash == 0 || actionKey == "" {
+		return 0, 0
+	}
+	e := t.entries[ttKey{stateHash: stateHash, player: player, promptType: promptType, actionKey: actionKey}]
+	if e.visits <= 0 {
+		return 0, 0
+	}
+	return e.visits, e.sumNormVal / float64(e.visits)
+}
+
 func (t *searchTT) record(stateHash uint64, player, promptType uint8, actionKey string, val float64) {
 	if t == nil || stateHash == 0 || actionKey == "" {
 		return
@@ -160,6 +172,7 @@ func (t *searchTT) record(stateHash uint64, player, promptType uint8, actionKey 
 	}
 	e.visits++
 	e.sumVal += val
+	e.sumNormVal += normalizeQ(val)
 	t.entries[k] = e
 }
 
@@ -690,6 +703,8 @@ func (e *Engine) warmStartRoot(root *mctsNode, edges []legalEdge, previous *mcts
 		root.children[edge.key] = seed
 		root.visits += seed.visits
 		root.sumVal += seed.sumVal
+		root.normVisits += seed.normVisits
+		root.sumNormVal += seed.sumNormVal
 	}
 }
 
@@ -713,6 +728,10 @@ func cloneWarmNode(source, parent *mctsNode) *mctsNode {
 	}
 	if source.visits > 0 {
 		seed.sumVal = source.sumVal * float64(visits) / float64(source.visits)
+		if source.normVisits > 0 && visits > 0 {
+			seed.normVisits = visits
+			seed.sumNormVal = (source.sumNormVal / float64(source.normVisits)) * float64(visits)
+		}
 	}
 	if len(source.children) > 0 {
 		seed.children = make(map[string]*mctsNode, len(source.children))
@@ -746,6 +765,8 @@ type mctsNode struct {
 	availVisits       int
 	failures          int
 	sumVal            float64
+	sumNormVal        float64
+	normVisits        int
 	prior             float64
 	rawPrior          float64
 	sampleResp        []byte
@@ -755,6 +776,16 @@ type mctsNode struct {
 	hasActionPlayer   bool
 	actionPromptType  uint8
 	amaf              map[string]amafEntry
+}
+
+func (n *mctsNode) meanNormQ() float64 {
+	if n == nil || n.visits <= 0 {
+		return 0
+	}
+	if n.normVisits > 0 {
+		return n.sumNormVal / float64(n.normVisits)
+	}
+	return normalizeQ(n.sumVal / float64(n.visits))
 }
 
 // ChooseAction picks the highest-value legal response for prompt within ThinkBudget.
@@ -914,8 +945,8 @@ func (e *Engine) ChooseAction(
 		}
 		moTable = e.moTable
 	}
-	runConcurrentBeam := useShadow && isIdlePrompt && e.cfg.BeamWidth > 0 && thinkBudget >= 80*time.Millisecond && len(rootEdges) >= 3
-	runConcurrentRHEA := useShadow && isIdlePrompt && !e.cfg.DisableRHEA && e.cfg.RHEAGenerations >= 0 && thinkBudget >= 100*time.Millisecond && len(rootEdges) >= 3 && (st == nil || st.Turn <= 2)
+	runConcurrentBeam := useShadow && isIdlePrompt && e.cfg.BeamWidth > 0 && workers >= 2 && thinkBudget >= 130*time.Millisecond && len(rootEdges) >= 3
+	runConcurrentRHEA := useShadow && isIdlePrompt && !e.cfg.DisableRHEA && e.cfg.RHEAGenerations >= 0 && workers >= 3 && thinkBudget >= 220*time.Millisecond && len(rootEdges) >= 3 && (st == nil || st.Turn <= 2 || st.Phase == protocol.PhaseMain1)
 
 	// Pass waitCtx (ThinkBudget + bounded grace) to RunParallel so active workers can finish
 	// their in-flight episode cleanly after searchCtx expires, without ever blocking indefinitely
@@ -942,14 +973,19 @@ func (e *Engine) ChooseAction(
 				if len(beamLines) > 0 {
 					e.recordBeamLinesNST(turn, beamLines)
 					treeMu.Lock()
+					prevVisits := root.visits
 					e.seedISMCTSFromBeamLinesLocked(root, rootEdges, rootPerspective, tt, beamLines)
+					if added := root.visits - prevVisits; added > 0 {
+						totalSim += added
+					}
 					treeMu.Unlock()
 				}
 			}
 			if runConcurrentRHEA && searchCtx.Err() == nil {
 				rheaBudget := thinkBudget / 5
 				if rheaBudget < 20*time.Millisecond {
-					rheaBudget = 20 * time.Millisecond
+					beamMin := 20 * time.Millisecond
+					rheaBudget = beamMin
 				}
 				if rheaBudget > 40*time.Millisecond {
 					rheaBudget = 40 * time.Millisecond
@@ -960,7 +996,11 @@ func (e *Engine) ChooseAction(
 				if len(rheaLines) > 0 {
 					e.recordBeamLinesNST(turn, rheaLines)
 					treeMu.Lock()
+					prevVisits := root.visits
 					e.seedISMCTSFromBeamLinesLocked(root, rootEdges, rootPerspective, tt, rheaLines)
+					if added := root.visits - prevVisits; added > 0 {
+						totalSim += added
+					}
 					treeMu.Unlock()
 				}
 			}
@@ -968,7 +1008,15 @@ func (e *Engine) ChooseAction(
 
 		for searchCtx.Err() == nil {
 			treeMu.Lock()
-			abort := totalSim == 0 && setupFailures >= 8
+			allRootDead := len(rootEdges) > 0
+			for _, re := range rootEdges {
+				ch := root.children[re.key]
+				if ch == nil || ch.visits > 0 || ch.failures < 2 {
+					allRootDead = false
+					break
+				}
+			}
+			abort := (totalSim == 0 && setupFailures >= 8) || allRootDead
 			treeMu.Unlock()
 			if abort {
 				break
@@ -1043,6 +1091,11 @@ func (e *Engine) ChooseAction(
 		}
 	}
 	minEligibleVisits := 6
+	if useShadow && totalSim >= 8 && totalSim < 24 {
+		// Under shorter adaptive budgets or parallel worker contention, scale the minimum
+		// visit floor proportionally so 10-20 clean simulations still inform move choice.
+		minEligibleVisits = max(3, totalSim/4)
+	}
 	if useShadow && maxVisits < minEligibleVisits {
 		// With only one or two samples per move, the most visited child
 		// often just drew the easiest opposing hand. Preserve the tactical
@@ -1075,10 +1128,12 @@ func (e *Engine) ChooseAction(
 		if ch == nil || ch.visits == 0 {
 			continue
 		}
-		mean := ch.sumVal / float64(ch.visits)
-		tieScore := mean + 0.05*ch.rawPrior
+		qNorm := ch.meanNormQ()
+		tieScore := qNorm + 0.005*math.Tanh(ch.rawPrior/10.0)
 		if useLCB && ch.visits >= minEligibleVisits {
-			lcb := mean - 4.0/math.Sqrt(float64(ch.visits)) + 0.03*ch.rawPrior
+			// Bounded [-1, +1] normalized LCB prevents a single +/-10000 terminal rollout
+			// outlier from hijacking selection over consistently stronger lines.
+			lcb := qNorm - 0.35/math.Sqrt(float64(ch.visits)) + 0.005*math.Tanh(ch.rawPrior/10.0)
 			if lcb > bestLCB || (lcb == bestLCB && ch.visits > bestVisits) {
 				bestLCB = lcb
 				bestVisits = ch.visits
@@ -1254,7 +1309,7 @@ func stepShadowUntilIdle(
 	decl []protocol.DeclarableCard,
 ) (*protocol.SelectIdleCmdPrompt, ocgcore.StepResult, bool) {
 	dialect := duel.ProtocolDialect()
-	for pre := 0; pre < 8; pre++ {
+	for pre := 0; pre < 24; pre++ {
 		if ctx.Err() != nil || res.Status != ocgcore.StatusAwaiting {
 			return nil, res, false
 		}
@@ -1295,7 +1350,7 @@ func stepShadowUntilBattle(
 	decl []protocol.DeclarableCard,
 ) (*protocol.SelectBattleCmdPrompt, ocgcore.StepResult, bool) {
 	dialect := duel.ProtocolDialect()
-	for pre := 0; pre < 8; pre++ {
+	for pre := 0; pre < 24; pre++ {
 		if ctx.Err() != nil || res.Status != ocgcore.StatusAwaiting {
 			return nil, res, false
 		}
@@ -1625,6 +1680,9 @@ func (e *Engine) runTreeEpisodeWithTables(
 				n.inFlight--
 				n.visits++
 				n.sumVal += backupVal
+				stepNorm := normalizeQ(backupVal)
+				n.sumNormVal += stepNorm
+				n.normVisits++
 				nPlayer := n.player
 				if n.hasActionPlayer {
 					nPlayer = n.actionPlayer
@@ -1633,7 +1691,7 @@ func (e *Engine) runTreeEpisodeWithTables(
 					tt.record(n.expectedStateHash, nPlayer, n.actionPromptType, n.key, backupVal)
 				}
 				if moTable != nil && n.expectedStateHash != 0 {
-					obsNorm := normalizeQ(backupVal)
+					obsNorm := stepNorm
 					if nPlayer != rootPerspective {
 						obsNorm = -obsNorm
 					}
@@ -1659,6 +1717,8 @@ func (e *Engine) runTreeEpisodeWithTables(
 			}
 			root.visits++
 			root.sumVal += backupVal
+			root.sumNormVal += normalizeQ(backupVal)
+			root.normVisits++
 			*totalSim++
 		} else {
 			for _, n := range visited {
@@ -1678,6 +1738,8 @@ func (e *Engine) runTreeEpisodeWithTables(
 	}()
 
 	curNode := root
+	rootSimTurn := simState.Turn
+	rootSimTurnPlayer := simState.TurnPlayer & 0x1
 	var prev2, prev1, prevAny string
 	for depth := 0; depth < e.cfg.MaxTreeDepth; depth++ {
 		var (
@@ -1821,7 +1883,7 @@ func (e *Engine) runTreeEpisodeWithTables(
 	if remRollout < 2 {
 		remRollout = 2
 	}
-	val, ok, coreErr, rolloutMoves := e.runRolloutWithDepthAndNST(ctx, duel, simState, res, rootPerspective, remRollout, rng, blockedAttackers, prev2, prev1, replayCfg == nil)
+	val, ok, coreErr, rolloutMoves := e.runRolloutWithDepthAndNST(ctx, duel, simState, res, rootPerspective, remRollout, rng, blockedAttackers, prev2, prev1, replayCfg == nil, rootSimTurn, rootSimTurnPlayer)
 	if len(rolloutMoves) > 0 {
 		selfActionSeq = append(selfActionSeq, rolloutMoves...)
 	}
@@ -2019,7 +2081,7 @@ func selectOrExpandChild(
 		qNorm := 0.0
 		hasQ := false
 		if ch.visits > 0 {
-			qNorm = normalizeQ(ch.sumVal / float64(ch.visits))
+			qNorm = ch.meanNormQ()
 			if curPlayer != rootPerspective {
 				qNorm = -qNorm
 			}
@@ -2145,7 +2207,13 @@ func (e *Engine) runRolloutWithDepth(
 	rng *rand.Rand,
 	blockedAttackers map[blockedAttackKey]bool,
 ) (float64, bool, bool) {
-	val, ok, coreErr, _ := e.runRolloutWithDepthAndNST(ctx, duel, simState, res, perspective, maxDepth, rng, blockedAttackers, "", "", false)
+	startTurn := 0
+	startTP := uint8(0)
+	if simState != nil {
+		startTurn = simState.Turn
+		startTP = simState.TurnPlayer & 0x1
+	}
+	val, ok, coreErr, _ := e.runRolloutWithDepthAndNST(ctx, duel, simState, res, perspective, maxDepth, rng, blockedAttackers, "", "", false, startTurn, startTP)
 	return val, ok, coreErr
 }
 
@@ -2162,6 +2230,13 @@ func copyActivatedThisTurn(src, dst *state.BoardState) {
 	if src == nil || dst == nil {
 		return
 	}
+	if src.LiveTurn > 0 {
+		dst.LiveTurn = src.LiveTurn
+	} else if src.Turn > 0 {
+		dst.LiveTurn = src.Turn
+	}
+	dst.NormalSummonedThisTurn = src.NormalSummonedThisTurn
+	dst.LingeringDrawActive = src.LingeringDrawActive
 	if len(src.ActivatedThisTurn) > 0 {
 		if dst.ActivatedThisTurn == nil {
 			dst.ActivatedThisTurn = make(map[uint32]int, len(src.ActivatedThisTurn))
@@ -2206,6 +2281,8 @@ func (e *Engine) runRolloutWithDepthAndNST(
 	prev2 string,
 	prev1 string,
 	isShadow bool,
+	startTurn int,
+	startTurnPlayer uint8,
 ) (float64, bool, bool, []string) {
 	var selfMoves []string
 
@@ -2238,11 +2315,10 @@ func (e *Engine) runRolloutWithDepthAndNST(
 
 	// Zero-horizon-bias Turn-End rollout: run our current turn to completion (up to selfTurnCap plies,
 	// including Battle Phase and End Phase triggers like Shizuku/Branded/White Stone), and stop cleanly
-	// as soon as the turn passes to the opponent (before the opponent takes free uncontested turn plies).
+	// as soon as the root turn passes to the opponent (even if To End Phase already happened inside the tree).
 	// This evaluates fast clean boards (e.g. Baronne + EP, Shizuku + EP) on the exact same footing as
 	// longer combo lines, while opponent hand traps & quick disruptions still fire inside our turn.
-	startTurn := simState.Turn
-	startTurnPlayer := simState.TurnPlayer & 0x1
+	startTurnPlayer &= 0x1
 	selfTurnCap := maxDepth
 	if selfTurnCap < 18 {
 		selfTurnCap = 18
@@ -2612,6 +2688,9 @@ func canonicalActionKey(p protocol.Prompt, resp []byte) string {
 			}
 			return fmt.Sprintf("optidx:%d", idx)
 		}
+
+	case *protocol.SortCardPrompt:
+		return fmt.Sprintf("sort:%d:%x", pr.Type, resp)
 	}
 
 	return fmt.Sprintf("raw:%d:%x", p.MsgType(), resp)

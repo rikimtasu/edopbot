@@ -190,3 +190,41 @@ func TestCatalogMainStaplesPrependsMeta(t *testing.T) {
 		seen[code] = true
 	}
 }
+
+func TestCatalogExtraStaplesAndCopyTargets(t *testing.T) {
+	cat := &DeckTypeCatalog{
+		MetaStaples: &MetaStaples{
+			TCGMain:  []CardWeight{{Code: 24224830, Copies: 1, Rate: 70}},
+			TCGExtra: []CardWeight{{Code: 88877766, Copies: 2, Rate: 65}, {Code: 29301450, Copies: 1, Rate: 60}},
+			MDExtra:  []CardWeight{{Code: 77766655, Copies: 1, Rate: 80}},
+		},
+	}
+
+	tcgBL := &Banlist{Format: FormatTCG}
+	gotExtra := catalogExtraStaples(cat, tcgBL)
+	if len(gotExtra) == 0 || gotExtra[0] != 88877766 {
+		t.Fatalf("expected live TCGExtra 88877766 first, got %v", gotExtra[:min(3, len(gotExtra))])
+	}
+	seen := make(map[uint32]bool, len(gotExtra))
+	for _, code := range gotExtra {
+		if seen[code] {
+			t.Fatalf("duplicate extra staple code %d in catalogExtraStaples", code)
+		}
+		seen[code] = true
+	}
+
+	mdBL := &Banlist{Format: FormatMD}
+	gotMDExtra := catalogExtraStaples(cat, mdBL)
+	if len(gotMDExtra) == 0 || gotMDExtra[0] != 77766655 {
+		t.Fatalf("expected live MDExtra 77766655 first, got %v", gotMDExtra[:min(3, len(gotMDExtra))])
+	}
+
+	mainCopies := catalogStapleCopies(cat, tcgBL, "main")
+	if stapleWantCopies(mainCopies, 24224830, 3) != 1 || stapleWantCopies(mainCopies, 14558127, 3) != 3 {
+		t.Fatalf("unexpected main staple copy targets: %+v", mainCopies)
+	}
+	extraCopies := catalogStapleCopies(cat, tcgBL, "extra")
+	if stapleWantCopies(extraCopies, 88877766, 1) != 2 || stapleWantCopies(extraCopies, 29301450, 1) != 1 {
+		t.Fatalf("unexpected extra staple copy targets: %+v", extraCopies)
+	}
+}

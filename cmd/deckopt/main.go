@@ -91,10 +91,13 @@ func main() {
 			fmt.Printf("  YGOPRODeck  : %d TCG + %d OCG tournament decks merged\n", res.YGOPRODeckTCGDecks, res.YGOPRODeckOCGDecks)
 		}
 		if res.MyCardCards > 0 || res.MyCardArchetypes > 0 {
-			fmt.Printf("  MyCard OCG  : %d ranked card stats, %d archetypes\n", res.MyCardCards, res.MyCardArchetypes)
+			fmt.Printf("  MyCard OCG  : %d ranked card stats, %d archetypes (%d enriched)\n", res.MyCardCards, res.MyCardArchetypes, res.MyCardMatched)
 		}
 		if res.ROTKReports > 0 {
 			fmt.Printf("  RoadOfKing  : %d OCG report(s), %d decks tabulated, %d archetypes merged\n", res.ROTKReports, res.ROTKDecks, res.ROTKMatched)
+		}
+		for _, w := range res.Warnings {
+			fmt.Printf("  Warning     : %s\n", w)
 		}
 		if !*listDeckTypes && !*guiMode && *serveAddr == "" && strings.TrimSpace(*autoBuild) == "" && !*autoBuildFromDeck && strings.TrimSpace(*batchDecks) == "" && *batchTop <= 0 && !*brewMode && strings.TrimSpace(*brewSeedCard) == "" && !*optimize {
 			return

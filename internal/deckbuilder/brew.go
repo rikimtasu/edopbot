@@ -515,11 +515,12 @@ func addCardToBrewDeck(d *Deck, code uint32, copies int, lookup *search.CardLook
 }
 
 func fillBrewStaples(d *Deck, lookup *search.CardLookup, catalog *DeckTypeCatalog, bl *Banlist, targetMain, targetSide int) {
+	mainCopies := catalogStapleCopies(catalog, bl, "main")
 	for _, code := range FilterCompatibleStaples(catalogMainStaples(catalog, bl), d, lookup) {
 		if len(d.Main) >= targetMain {
 			break
 		}
-		addCardToBrewDeck(d, code, 3, lookup, bl, targetMain, 15)
+		addCardToBrewDeck(d, code, stapleWantCopies(mainCopies, code, 3), lookup, bl, targetMain, 15)
 	}
 	// If still short (e.g. minimal synthetic lookup in unit tests), pad with high-utility legal main cards.
 	if len(d.Main) < targetMain && lookup != nil {
@@ -548,6 +549,7 @@ func fillBrewStaples(d *Deck, lookup *search.CardLookup, catalog *DeckTypeCatalo
 		}
 	}
 	if targetSide > 0 {
+		sideCopies := catalogStapleCopies(catalog, bl, "side")
 		for _, code := range catalogSideStaples(catalog, bl) {
 			if len(d.Side) >= targetSide {
 				break
@@ -563,8 +565,9 @@ func fillBrewStaples(d *Deck, lookup *search.CardLookup, catalog *DeckTypeCatalo
 				}
 				maxLegal = bl.MaxCopies(cd)
 			}
+			want := stapleWantCopies(sideCopies, code, 3)
 			cur := countCopiesInDeck(d, code)
-			for k := 0; k < 3 && cur < maxLegal && len(d.Side) < targetSide; k++ {
+			for k := 0; k < want && cur < maxLegal && len(d.Side) < targetSide; k++ {
 				d.Side = append(d.Side, code)
 				cur++
 			}

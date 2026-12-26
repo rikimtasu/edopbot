@@ -597,19 +597,18 @@ func catalogMainStaples(catalog *DeckTypeCatalog, bl *Banlist) []uint32 {
 	return out
 }
 
-// catalogSideStaples prepends live format-appropriate YGOPRODeck/MyCard side staples
-// ahead of the static fallback list (deduplicated).
-func catalogSideStaples(catalog *DeckTypeCatalog, bl *Banlist) []uint32 {
-	base := formatSideStaples(bl)
+// catalogExtraStaples prepends live format-appropriate Extra Deck meta staples
+// (YGOPRODeck TCG, MyCard OCG, or Master Duel Meta) ahead of the static fallback list.
+func catalogExtraStaples(catalog *DeckTypeCatalog, bl *Banlist) []uint32 {
+	base := formatExtraStaples(bl)
 	if catalog == nil || catalog.MetaStaples == nil {
 		return base
 	}
-	var dyn []CardWeight
-	if bl != nil && bl.Format == FormatOCG {
-		dyn = catalog.MetaStaples.OCGSide
-	} else {
-		dyn = catalog.MetaStaples.TCGSide
+	fmtName := FormatTCG
+	if bl != nil && bl.Format != "" {
+		fmtName = bl.Format
 	}
+	dyn := catalog.MetaExtraStaplePool(fmtName)
 	if len(dyn) == 0 {
 		return base
 	}
@@ -628,6 +627,76 @@ func catalogSideStaples(catalog *DeckTypeCatalog, bl *Banlist) []uint32 {
 		}
 	}
 	return out
+}
+
+// catalogSideStaples prepends live format-appropriate YGOPRODeck/MyCard side staples
+// ahead of the static fallback list (deduplicated).
+func catalogSideStaples(catalog *DeckTypeCatalog, bl *Banlist) []uint32 {
+	base := formatSideStaples(bl)
+	if catalog == nil || catalog.MetaStaples == nil {
+		return base
+	}
+	fmtName := FormatTCG
+	if bl != nil && bl.Format != "" {
+		fmtName = bl.Format
+	}
+	dyn := catalog.MetaSideStaplePool(fmtName)
+	if len(dyn) == 0 {
+		return base
+	}
+	seen := make(map[uint32]bool, len(dyn)+len(base))
+	out := make([]uint32, 0, len(dyn)+len(base))
+	for _, cw := range dyn {
+		if cw.Code != 0 && !seen[cw.Code] {
+			seen[cw.Code] = true
+			out = append(out, cw.Code)
+		}
+	}
+	for _, code := range base {
+		if code != 0 && !seen[code] {
+			seen[code] = true
+			out = append(out, code)
+		}
+	}
+	return out
+}
+
+// catalogStapleCopies builds a code -> modal copy-count map from the catalog's
+// format-appropriate MetaStaples section ("main", "extra", or "side").
+func catalogStapleCopies(catalog *DeckTypeCatalog, bl *Banlist, section string) map[uint32]int {
+	if catalog == nil || catalog.MetaStaples == nil {
+		return nil
+	}
+	fmtName := FormatTCG
+	if bl != nil && bl.Format != "" {
+		fmtName = bl.Format
+	}
+	var pool []CardWeight
+	switch section {
+	case "extra":
+		pool = catalog.MetaExtraStaplePool(fmtName)
+	case "side":
+		pool = catalog.MetaSideStaplePool(fmtName)
+	default:
+		pool = catalog.MetaStaplePool(fmtName)
+	}
+	if len(pool) == 0 {
+		return nil
+	}
+	m := make(map[uint32]int, len(pool))
+	for _, cw := range pool {
+		if cw.Code != 0 && cw.Copies >= 1 && cw.Copies <= 3 {
+			m[cw.Code] = cw.Copies
+		}
+	}
+	return m
+}
+
+func stapleWantCopies(copiesMap map[uint32]int, code uint32, fallback int) int {
+	if n, ok := copiesMap[code]; ok && n >= 1 && n <= 3 {
+		return n
+	}
+	return fallback
 }
 
 func buildFromCatalogEntry(
@@ -768,6 +837,7 @@ func buildFromCatalogEntry(
 		for _, cw := range extraCands {
 			plannedExtra = append(plannedExtra, cw.Code)
 		}
+		mainCopies := catalogStapleCopies(catalog, bl, "main")
 		compatDeck := &Deck{Main: deck.Main, Extra: plannedExtra, Side: deck.Side}
 		for _, code := range FilterCompatibleStaples(catalogMainStaples(catalog, bl), compatDeck, lookup) {
 			if len(deck.Main) >= targetMain {
@@ -777,7 +847,7 @@ func buildFromCatalogEntry(
 			if !StapleCompatibleWithDeck(code, compatDeck, lookup) {
 				continue
 			}
-			addCard(&deck.Main, targetMain, code, 3, false)
+			addCard(&deck.Main, targetMain, code, stapleWantCopies(mainCopies, code, 3), false)
 		}
 	}
 
@@ -788,7 +858,7 @@ func buildFromCatalogEntry(
 		}
 		addCard(&deck.Extra, targetExtra, cw.Code, cw.Copies, true)
 	}
-	// Top up Extra Deck with synergy Extra cards then format-legal generic Extra staples
+	// Top up Extra Deck with synergy Extra cards then format-legal meta Extra staples
 	if len(deck.Extra) < targetExtra {
 		_, synergyExtra := mineSynergyCandidates(deck.Main, lookup, bl)
 		for _, code := range synergyExtra {
@@ -799,8 +869,9 @@ func buildFromCatalogEntry(
 		}
 	}
 	if len(deck.Extra) < targetExtra {
+		extraCopies := catalogStapleCopies(catalog, bl, "extra")
 		ac := buildMainDeckAuditContext(deck.Main, lookup)
-		for _, code := range formatExtraStaples(bl) {
+		for _, code := range catalogExtraStaples(catalog, bl) {
 			if len(deck.Extra) >= targetExtra {
 				break
 			}
@@ -814,12 +885,13 @@ func buildFromCatalogEntry(
 			if ac.lockExtraCount >= 3 && !ac.sharesArchetypeOrSynergy(cd, lookup) {
 				continue
 			}
-			addCard(&deck.Extra, targetExtra, code, 1, false)
+			addCard(&deck.Extra, targetExtra, code, stapleWantCopies(extraCopies, code, 1), false)
 		}
 	}
 
 	// 5. Assemble Side Deck from meta side breakdown + format-legal side staples
 	if targetSide > 0 {
+		sideCopies := catalogStapleCopies(catalog, bl, "side")
 		for _, cw := range primarySide {
 			if len(deck.Side) >= targetSide {
 				break
@@ -830,7 +902,7 @@ func buildFromCatalogEntry(
 			if len(deck.Side) >= targetSide {
 				break
 			}
-			addCard(&deck.Side, targetSide, code, 3, false)
+			addCard(&deck.Side, targetSide, code, stapleWantCopies(sideCopies, code, 3), false)
 		}
 	}
 
@@ -1676,7 +1748,8 @@ func buildFromSeedDeck(
 		}
 		addCard(&deck.Extra, targetExtra, sc.code, sc.want, false)
 	}
-	for _, code := range formatExtraStaples(bl) {
+	extraCopies := catalogStapleCopies(catalog, bl, "extra")
+	for _, code := range catalogExtraStaples(catalog, bl) {
 		if len(deck.Extra) >= targetExtra {
 			break
 		}
@@ -1690,7 +1763,7 @@ func buildFromSeedDeck(
 		if ac.lockExtraCount >= 3 && !ac.sharesArchetypeOrSynergy(cd, lookup) {
 			continue
 		}
-		addCard(&deck.Extra, targetExtra, code, 1, false)
+		addCard(&deck.Extra, targetExtra, code, stapleWantCopies(extraCopies, code, 1), false)
 	}
 
 	// 6. Assemble Side Deck (for Bo3 formats).
@@ -2310,8 +2383,9 @@ func buildFromArchetypeCombination(
 			engineExtraAdded[i] += addCard(&deck.Extra, targetExtra, cand.code, cand.want)
 		}
 	}
+	extraCopies := catalogStapleCopies(catalog, bl, "extra")
 	ac := buildMainDeckAuditContext(deck.Main, lookup)
-	for _, code := range formatExtraStaples(bl) {
+	for _, code := range catalogExtraStaples(catalog, bl) {
 		if len(deck.Extra) >= targetExtra {
 			break
 		}
@@ -2325,11 +2399,12 @@ func buildFromArchetypeCombination(
 		if ac.lockExtraCount >= 3 && !ac.sharesArchetypeOrSynergy(cd, lookup) {
 			continue
 		}
-		addCard(&deck.Extra, targetExtra, code, 1)
+		addCard(&deck.Extra, targetExtra, code, stapleWantCopies(extraCopies, code, 1))
 	}
 
 	// Side Deck: combine side cards from matched engines + format side staples.
 	if targetSide > 0 {
+		sideCopies := catalogStapleCopies(catalog, bl, "side")
 		for _, pkg := range pkgs {
 			for _, cw := range pkg.sideCands {
 				if len(deck.Side) >= targetSide {
@@ -2338,11 +2413,11 @@ func buildFromArchetypeCombination(
 				addCard(&deck.Side, targetSide, cw.Code, cw.Copies)
 			}
 		}
-		for _, code := range formatSideStaples(bl) {
+		for _, code := range catalogSideStaples(catalog, bl) {
 			if len(deck.Side) >= targetSide {
 				break
 			}
-			addCard(&deck.Side, targetSide, code, 3)
+			addCard(&deck.Side, targetSide, code, stapleWantCopies(sideCopies, code, 3))
 		}
 	}
 

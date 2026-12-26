@@ -50,9 +50,12 @@ type rssItem struct {
 }
 
 var (
-	rotkTabulatesRe    = regexp.MustCompile(`(?i)tabulates\s+(\d+)\s+(?:top[-\s]*)?performing\s+decks?(?:\s+from\s+(\d+)\s+tournaments?)?`)
+	rotkTabulatesRe    = regexp.MustCompile(`(?i)tabulate[sd]?\s+(\d+)\s+(?:top[-\s]*)?performing\s+decks?(?:\s+(?:from|across)\s+(\d+)\s+tournaments?)?`)
 	rotkTitleTagRe     = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 	rotkH1TagRe        = regexp.MustCompile(`(?is)<h1[^>]*>(.*?)</h1>`)
+	rotkMetaPubTimeRe  = regexp.MustCompile(`(?i)<meta[^>]+property=["']article:published_time["'][^>]+content=["'](\d{4}-\d{2}-\d{2})`)
+	rotkTimeDatetimeRe = regexp.MustCompile(`(?i)<time[^>]+datetime=["'](\d{4}-\d{2}-\d{2})`)
+	rotkDatePubJSONRe  = regexp.MustCompile(`(?i)"datePublished"\s*:\s*"(\d{4}-\d{2}-\d{2})`)
 	rotkStripScriptRe  = regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</(script|style)>`)
 	rotkBreakSectionRe = regexp.MustCompile(`(?is)(?:metagame\s+breakdown|deck\s+breakdown)`)
 	rotkSectionStopRe  = regexp.MustCompile(`(?is)<h[1-4][^>]*>[^<]*(?:references|conclusion|deck\s+analysis|featured|summary|comments)`)
@@ -71,14 +74,15 @@ var (
 	//   "32 Harpie/Amazoness (24.4%)"
 	//   "28 - Elfnote (21.4%)"
 	//   "12 Power Patron (4 Power Patron Ars Magna, ...)"
-	rotkLeadingCountRe = regexp.MustCompile(`^\s*(\d{1,3})\s*(?:[-–—:\.]\s*)?([A-Za-z0-9][A-Za-z0-9\s/'&+\-:.!?]{1,64}?)(?:\s*\(([^)]*)\))?\s*$`)
+	//   "3 @Ignister (2.2%)"
+	rotkLeadingCountRe = regexp.MustCompile(`^\s*(\d{1,3})\s*(?:[-–—:\.]\s*)?([@A-Za-z0-9][@A-Za-z0-9\s/'’&+\-:.!?]{1,64}?)(?:\s*\(([^)]*)\))?\s*$`)
 
 	// Trailing count patterns:
 	//   "Harpie/Amazoness - 32 (24.4%)"
 	//   "Elfnote: 28 (21.4%)"
 	//   "Magistus (5)"
-	rotkTrailingDashRe  = regexp.MustCompile(`^\s*([A-Za-z0-9][A-Za-z0-9\s/'&+\-:.!?]{1,64}?)\s*(?:[-–—:]\s*)(\d{1,3})(?:\s*(?:decks?|tops?))?(?:\s*\(([^)]*)\))?\s*$`)
-	rotkTrailingParenRe = regexp.MustCompile(`^\s*([A-Za-z0-9][A-Za-z0-9\s/'&+\-:.!?]{1,64}?)\s*\(\s*(\d{1,3})\s*(?:,\s*([0-9.]+)\s*%)?\s*\)\s*$`)
+	rotkTrailingDashRe  = regexp.MustCompile(`^\s*([@A-Za-z0-9][@A-Za-z0-9\s/'’&+\-:.!?]{1,64}?)\s*(?:[-–—:]\s*)(\d{1,3})(?:\s*(?:decks?|tops?))?(?:\s*\(([^)]*)\))?\s*$`)
+	rotkTrailingParenRe = regexp.MustCompile(`^\s*([@A-Za-z0-9][@A-Za-z0-9\s/'’&+\-:.!?]{1,64}?)\s*\(\s*(\d{1,3})\s*(?:,\s*([0-9.]+)\s*%)?\s*\)\s*$`)
 	rotkPercentRe       = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*%`)
 )
 
@@ -220,6 +224,15 @@ func parseROTKReportHTML(title, reportURL, date, rawHTML string) ROTKReportSumma
 			rep.Title = cleanHTMLText(m[1])
 		} else if m := rotkTitleTagRe.FindStringSubmatch(rawHTML); len(m) == 2 {
 			rep.Title = cleanHTMLText(m[1])
+		}
+	}
+	if rep.Date == "" {
+		if m := rotkMetaPubTimeRe.FindStringSubmatch(rawHTML); len(m) == 2 {
+			rep.Date = m[1]
+		} else if m := rotkTimeDatetimeRe.FindStringSubmatch(rawHTML); len(m) == 2 {
+			rep.Date = m[1]
+		} else if m := rotkDatePubJSONRe.FindStringSubmatch(rawHTML); len(m) == 2 {
+			rep.Date = m[1]
 		}
 	}
 
@@ -480,64 +493,8 @@ func fetchROTKReports(
 	return nil, fmt.Errorf("rotk: no OCG Metagame Weekly report parsed from %s", tagBase+"/")
 }
 
-// rotkArchetypeAliases maps common Road of the King OCG report archetype names
-// to candidate catalog slugs used by YugiohMeta / YGOPRODeck.
-var rotkArchetypeAliases = map[string][]string{
-	"amazoness-harpie":       {"harpie-amazoness", "amazoness", "harpie"},
-	"harpie-amazoness":       {"harpie-amazoness", "amazoness", "harpie"},
-	"elfnote-ars-magna":      {"elfnote"},
-	"power-patron-ars-magna": {"power-patron"},
-	"sacred-beasts":          {"sacred-beast"},
-	"spellcaster":            {"magistus-fairy-tail", "magistus", "witchcrafter"},
-	"magistus":               {"magistus-fairy-tail", "magistus"},
-	"rolad":                  {"dark-magician-chaos-ritual", "mitsurugi-chaos-ritual", "rolad"},
-	"light-and-darkness":     {"dark-magician-chaos-ritual", "mitsurugi-chaos-ritual"},
-	"mitsu-rolad":            {"mitsurugi-chaos-ritual", "mitsurugi"},
-	"fallen-rolad":           {"branded", "fallen-of-albaz"},
-	"killer-tune":            {"kewl-tune", "killer-tune"},
-}
-
 func resolveROTKSlug(name string, bySlug map[string]*DeckTypeEntry) string {
-	slug := slugifyDeckType(name)
-	if slug == "" {
-		return ""
-	}
-	if bySlug[slug] != nil {
-		return slug
-	}
-	if alts, ok := rotkArchetypeAliases[slug]; ok {
-		for _, cand := range alts {
-			if bySlug[cand] != nil {
-				return cand
-			}
-		}
-	}
-	rotkTokens := strings.Split(slug, "-")
-	rotkSet := make(map[string]bool, len(rotkTokens))
-	for _, tok := range rotkTokens {
-		if len(tok) >= 3 {
-			rotkSet[tok] = true
-		}
-	}
-	bestSlug := ""
-	bestScore := 0
-	for k := range bySlug {
-		ktoks := strings.Split(k, "-")
-		if len(ktoks) == 0 {
-			continue
-		}
-		matched := 0
-		for _, tok := range ktoks {
-			if len(tok) >= 3 && rotkSet[tok] {
-				matched++
-			}
-		}
-		if matched > 0 && matched == len(ktoks) && matched > bestScore {
-			bestScore = matched
-			bestSlug = k
-		}
-	}
-	return bestSlug
+	return resolveCatalogSlug(name, bySlug)
 }
 
 // mergeROTKIntoCatalog blends Road of the King OCG CS tournament top-cut counts
@@ -580,7 +537,20 @@ func mergeROTKIntoCatalog(
 		}
 	}
 
-	for slug, a := range byResolved {
+	resolvedSlugs := make([]string, 0, len(byResolved))
+	for slug := range byResolved {
+		resolvedSlugs = append(resolvedSlugs, slug)
+	}
+	sort.Slice(resolvedSlugs, func(i, j int) bool {
+		ai, aj := byResolved[resolvedSlugs[i]], byResolved[resolvedSlugs[j]]
+		if ai.tops != aj.tops {
+			return ai.tops > aj.tops
+		}
+		return resolvedSlugs[i] < resolvedSlugs[j]
+	})
+
+	for _, slug := range resolvedSlugs {
+		a := byResolved[slug]
 		if existing := bySlug[slug]; existing != nil {
 			existing.ROTKTops += a.tops
 			if a.latestShare > 0 {

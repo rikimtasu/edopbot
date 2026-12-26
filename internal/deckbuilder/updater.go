@@ -54,23 +54,26 @@ type UpdateMetaConfig struct {
 
 // UpdateMetaResult summarizes what was updated on disk.
 type UpdateMetaResult struct {
-	UpdatedAt          string `json:"updated_at"`
-	TCGBanlist         string `json:"tcg_banlist"`
-	OCGBanlist         string `json:"ocg_banlist"`
-	MDBanlist          string `json:"md_banlist"`
-	MDForbidden        int    `json:"md_forbidden"`
-	MDLimited          int    `json:"md_limited"`
-	MDSemiLimited      int    `json:"md_semi_limited"`
-	MDReleased         int    `json:"md_released"`
-	DeckTypesCount     int    `json:"deck_types_count"`
-	YGOPRODeckTCGDecks int    `json:"ygoprodeck_tcg_decks,omitempty"`
-	YGOPRODeckOCGDecks int    `json:"ygoprodeck_ocg_decks,omitempty"`
-	MyCardCards        int    `json:"mycard_cards,omitempty"`
-	MyCardArchetypes   int    `json:"mycard_archetypes,omitempty"`
-	ROTKReports        int    `json:"rotk_reports,omitempty"`
-	ROTKDecks          int    `json:"rotk_decks,omitempty"`
-	ROTKMatched        int    `json:"rotk_matched,omitempty"`
-	Elapsed            string `json:"elapsed"`
+	UpdatedAt          string   `json:"updated_at"`
+	TCGBanlist         string   `json:"tcg_banlist"`
+	OCGBanlist         string   `json:"ocg_banlist"`
+	MDBanlist          string   `json:"md_banlist"`
+	MDForbidden        int      `json:"md_forbidden"`
+	MDLimited          int      `json:"md_limited"`
+	MDSemiLimited      int      `json:"md_semi_limited"`
+	MDReleased         int      `json:"md_released"`
+	DeckTypesCount     int      `json:"deck_types_count"`
+	YGOPRODeckTCGDecks int      `json:"ygoprodeck_tcg_decks,omitempty"`
+	YGOPRODeckOCGDecks int      `json:"ygoprodeck_ocg_decks,omitempty"`
+	MyCardCards        int      `json:"mycard_cards,omitempty"`
+	MyCardArchetypes   int      `json:"mycard_archetypes,omitempty"`
+	MyCardMatched      int      `json:"mycard_matched,omitempty"`
+	ROTKReports        int      `json:"rotk_reports,omitempty"`
+	ROTKDecks          int      `json:"rotk_decks,omitempty"`
+	ROTKMatched        int      `json:"rotk_matched,omitempty"`
+	Sources            []string `json:"sources,omitempty"`
+	Warnings           []string `json:"warnings,omitempty"`
+	Elapsed            string   `json:"elapsed"`
 }
 
 type updCardEntry struct {
@@ -150,19 +153,32 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 		client = &http.Client{Timeout: 45 * time.Second}
 	}
 
-	byID, byName, err := loadCardVerificationMaps(cfg.CDBPath, cfg.Lookup)
+	byID, byName, byType, err := loadCardVerificationMaps(cfg.CDBPath, cfg.Lookup)
 	if err != nil {
 		return UpdateMetaResult{}, fmt.Errorf("update-meta: load card map: %w", err)
 	}
 
-	// 1. Download latest official ProjectIgnis TCG & OCG banlists.
-	tcgRaw, err := fetchURL(ctx, client, cfg.TCGListURL)
-	if err != nil {
-		return UpdateMetaResult{}, fmt.Errorf("update-meta: fetch TCG banlist: %w", err)
+	// 1. Download latest official ProjectIgnis TCG & OCG banlists concurrently.
+	var (
+		tcgRaw, ocgRaw []byte
+		tcgErr, ocgErr error
+		banWG          sync.WaitGroup
+	)
+	banWG.Add(2)
+	go func() {
+		defer banWG.Done()
+		tcgRaw, tcgErr = fetchURL(ctx, client, cfg.TCGListURL)
+	}()
+	go func() {
+		defer banWG.Done()
+		ocgRaw, ocgErr = fetchURL(ctx, client, cfg.OCGListURL)
+	}()
+	banWG.Wait()
+	if tcgErr != nil {
+		return UpdateMetaResult{}, fmt.Errorf("update-meta: fetch TCG banlist: %w", tcgErr)
 	}
-	ocgRaw, err := fetchURL(ctx, client, cfg.OCGListURL)
-	if err != nil {
-		return UpdateMetaResult{}, fmt.Errorf("update-meta: fetch OCG banlist: %w", err)
+	if ocgErr != nil {
+		return UpdateMetaResult{}, fmt.Errorf("update-meta: fetch OCG banlist: %w", ocgErr)
 	}
 	tcgName := parseFirstListHeader(tcgRaw, "TCG")
 	ocgName := parseFirstListHeader(ocgRaw, "OCG")
@@ -322,25 +338,67 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 		}
 	}
 
-	// 3. Fetch TCG/OCG deck types from yugiohmeta.com.
-	var allYM []updYMDeckType
-	for page := 1; page <= 5; page++ {
-		u := fmt.Sprintf("%s/api/v1/deck-types?limit=600&page=%d", strings.TrimRight(cfg.YugiohMetaBase, "/"), page)
-		body, ferr := fetchURL(ctx, client, u)
-		if ferr != nil {
-			return UpdateMetaResult{}, fmt.Errorf("update-meta: fetch yugiohmeta deck-types: %w", ferr)
+	// 3 & 4. Fetch TCG/OCG deck types (yugiohmeta.com) and Master Duel deck types (masterduelmeta.com) concurrently.
+	var (
+		allYM []updYMDeckType
+		allMD []updMDDeckType
+		ymErr error
+		mdErr error
+		dtWG  sync.WaitGroup
+	)
+	dtWG.Add(2)
+	go func() {
+		defer dtWG.Done()
+		for page := 1; page <= 5; page++ {
+			u := fmt.Sprintf("%s/api/v1/deck-types?limit=600&page=%d", strings.TrimRight(cfg.YugiohMetaBase, "/"), page)
+			body, ferr := fetchURL(ctx, client, u)
+			if ferr != nil {
+				ymErr = fmt.Errorf("update-meta: fetch yugiohmeta deck-types: %w", ferr)
+				return
+			}
+			var batch []updYMDeckType
+			if uerr := json.Unmarshal(body, &batch); uerr != nil {
+				ymErr = fmt.Errorf("update-meta: decode yugiohmeta deck-types: %w", uerr)
+				return
+			}
+			if len(batch) == 0 {
+				break
+			}
+			allYM = append(allYM, batch...)
+			if len(batch) < 600 {
+				break
+			}
 		}
-		var batch []updYMDeckType
-		if uerr := json.Unmarshal(body, &batch); uerr != nil {
-			return UpdateMetaResult{}, fmt.Errorf("update-meta: decode yugiohmeta deck-types: %w", uerr)
+	}()
+	go func() {
+		defer dtWG.Done()
+		for page := 1; page <= 4; page++ {
+			u := fmt.Sprintf("%s/api/v1/deck-types?limit=600&page=%d", strings.TrimRight(cfg.MasterDuelBase, "/"), page)
+			body, ferr := fetchURL(ctx, client, u)
+			if ferr != nil {
+				mdErr = fmt.Errorf("update-meta: fetch masterduelmeta deck-types: %w", ferr)
+				return
+			}
+			var batch []updMDDeckType
+			if uerr := json.Unmarshal(body, &batch); uerr != nil {
+				mdErr = fmt.Errorf("update-meta: decode masterduelmeta deck-types: %w", uerr)
+				return
+			}
+			if len(batch) == 0 {
+				break
+			}
+			allMD = append(allMD, batch...)
+			if len(batch) < 600 {
+				break
+			}
 		}
-		if len(batch) == 0 {
-			break
-		}
-		allYM = append(allYM, batch...)
-		if len(batch) < 600 {
-			break
-		}
+	}()
+	dtWG.Wait()
+	if ymErr != nil {
+		return UpdateMetaResult{}, ymErr
+	}
+	if mdErr != nil {
+		return UpdateMetaResult{}, mdErr
 	}
 
 	var activeYM []updYMDeckType
@@ -449,27 +507,6 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 		wg.Wait()
 	}
 
-	// 4. Fetch Master Duel deck types from masterduelmeta.com.
-	var allMD []updMDDeckType
-	for page := 1; page <= 4; page++ {
-		u := fmt.Sprintf("%s/api/v1/deck-types?limit=600&page=%d", strings.TrimRight(cfg.MasterDuelBase, "/"), page)
-		body, ferr := fetchURL(ctx, client, u)
-		if ferr != nil {
-			return UpdateMetaResult{}, fmt.Errorf("update-meta: fetch masterduelmeta deck-types: %w", ferr)
-		}
-		var batch []updMDDeckType
-		if uerr := json.Unmarshal(body, &batch); uerr != nil {
-			return UpdateMetaResult{}, fmt.Errorf("update-meta: decode masterduelmeta deck-types: %w", uerr)
-		}
-		if len(batch) == 0 {
-			break
-		}
-		allMD = append(allMD, batch...)
-		if len(batch) < 600 {
-			break
-		}
-	}
-
 	var activeMD []updMDDeckType
 	for _, dt := range allMD {
 		if dt.Name == "" || len(dt.DeckBreakdown.Cards) == 0 {
@@ -549,8 +586,8 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 		}
 	}
 
-	// 5b. Best-effort ingestion of YGOPRODeck Tournament Meta Decks (TCG & OCG)
-	// and MyCard Arena OCG ranked ladder analytics.
+	// 5b. Best-effort concurrent ingestion of YGOPRODeck Tournament Meta Decks (TCG & OCG),
+	// MyCard Arena OCG ranked ladder analytics, and Road of the King OCG Metagame Weekly reports.
 	isDefaultLive := cfg.YugiohMetaBase == "https://www.yugiohmeta.com"
 	ygpBase := cfg.YGOPRODeckBase
 	if ygpBase == "" && isDefaultLive {
@@ -566,15 +603,38 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 	}
 
 	var (
-		ygpTCGDecks int
-		ygpOCGDecks int
-		metaStaples *MetaStaples
-		myCardArchs []MyCardDeckStat
-		myCardCards int
-		rotkReports []ROTKReportSummary
-		rotkDecks   int
-		rotkMatched int
-		sources     = []string{"yugiohmeta.com", "masterduelmeta.com"}
+		ygpTCGDecks   int
+		ygpOCGDecks   int
+		metaStaples   *MetaStaples
+		myCardArchs   []MyCardDeckStat
+		myCardCards   int
+		myCardMatched int
+		rotkReports   []ROTKReportSummary
+		rotkDecks     int
+		rotkMatched   int
+		sources       = []string{"yugiohmeta.com", "masterduelmeta.com"}
+		warnings      []string
+	)
+
+	// Derive Master Duel format-wide Main/Extra staples directly from active Master Duel Meta breakdowns.
+	if mdMain, mdExtra := aggregateMDMetaStaples(activeMD, mdResolved, byType); len(mdMain) > 0 || len(mdExtra) > 0 {
+		if metaStaples == nil {
+			metaStaples = &MetaStaples{}
+		}
+		metaStaples.MDMain = mdMain
+		metaStaples.MDExtra = mdExtra
+	}
+
+	var (
+		ygpTCGRes *ygpFetchResult
+		ygpTCGErr error
+		ygpOCGRes *ygpFetchResult
+		ygpOCGErr error
+		mcRes     *myCardAnalyticsData
+		mcErr     error
+		rotkReps  []ROTKReportSummary
+		rotkErr   error
+		extWG     sync.WaitGroup
 	)
 
 	if ygpBase != "" {
@@ -582,32 +642,66 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 		if ygpPages <= 0 {
 			ygpPages = 5
 		}
-		tcgAggs, tcgStapleMain, tcgStapleSide, tcgN, tcgErr := fetchYGOPRODeckTournaments(
-			ctx, client, ygpBase, "Tournament Meta Decks", ygpPages, cfg.MinPlayRate, byID,
-		)
-		if tcgErr == nil && tcgN > 0 {
-			mergeYGOPRODeckIntoCatalog(bySlug, &order, tcgAggs, false, cfg.MinPlayRate)
-			ygpTCGDecks = tcgN
+		extWG.Add(2)
+		go func() {
+			defer extWG.Done()
+			ygpTCGRes, ygpTCGErr = fetchYGOPRODeckTournaments(
+				ctx, client, ygpBase, "Tournament Meta Decks", ygpPages, cfg.MinPlayRate, byID,
+			)
+		}()
+		go func() {
+			defer extWG.Done()
+			ygpOCGRes, ygpOCGErr = fetchYGOPRODeckTournaments(
+				ctx, client, ygpBase, "Tournament Meta Decks OCG", ygpPages, cfg.MinPlayRate, byID,
+			)
+		}()
+	}
+	if myCardBase != "" {
+		extWG.Add(1)
+		go func() {
+			defer extWG.Done()
+			mcRes, mcErr = fetchMyCardAnalytics(ctx, client, myCardBase, byID)
+		}()
+	}
+	if rotkBase != "" || len(cfg.ROTKReportURLs) > 0 {
+		extWG.Add(1)
+		go func() {
+			defer extWG.Done()
+			rotkReps, rotkErr = fetchROTKReports(ctx, client, rotkBase, cfg.ROTKReportURLs, cfg.ROTKMaxReports)
+		}()
+	}
+	extWG.Wait()
+
+	// Merge external sources in deterministic order: YGOPRODeck TCG -> YGOPRODeck OCG -> MyCard -> ROTK.
+	if ygpBase != "" {
+		if ygpTCGErr != nil {
+			warnings = append(warnings, fmt.Sprintf("ygoprodeck TCG: %v", ygpTCGErr))
+		} else if ygpTCGRes != nil && ygpTCGRes.TotalDecks > 0 {
+			mergeYGOPRODeckIntoCatalog(bySlug, &order, ygpTCGRes.Aggs, false, cfg.MinPlayRate)
+			ygpTCGDecks = ygpTCGRes.TotalDecks
 			if metaStaples == nil {
 				metaStaples = &MetaStaples{}
 			}
-			metaStaples.TCGMain = tcgStapleMain
-			metaStaples.TCGSide = tcgStapleSide
+			metaStaples.TCGMain = ygpTCGRes.StapleMain
+			metaStaples.TCGExtra = ygpTCGRes.StapleExtra
+			metaStaples.TCGSide = ygpTCGRes.StapleSide
 		}
-		ocgAggs, ocgStapleMain, ocgStapleSide, ocgN, ocgErr := fetchYGOPRODeckTournaments(
-			ctx, client, ygpBase, "Tournament Meta Decks OCG", ygpPages, cfg.MinPlayRate, byID,
-		)
-		if ocgErr == nil && ocgN > 0 {
-			mergeYGOPRODeckIntoCatalog(bySlug, &order, ocgAggs, true, cfg.MinPlayRate)
-			ygpOCGDecks = ocgN
+		if ygpOCGErr != nil {
+			warnings = append(warnings, fmt.Sprintf("ygoprodeck OCG: %v", ygpOCGErr))
+		} else if ygpOCGRes != nil && ygpOCGRes.TotalDecks > 0 {
+			mergeYGOPRODeckIntoCatalog(bySlug, &order, ygpOCGRes.Aggs, true, cfg.MinPlayRate)
+			ygpOCGDecks = ygpOCGRes.TotalDecks
 			if metaStaples == nil {
 				metaStaples = &MetaStaples{}
 			}
 			if len(metaStaples.OCGMain) == 0 {
-				metaStaples.OCGMain = ocgStapleMain
+				metaStaples.OCGMain = ygpOCGRes.StapleMain
+			}
+			if len(metaStaples.OCGExtra) == 0 {
+				metaStaples.OCGExtra = ygpOCGRes.StapleExtra
 			}
 			if len(metaStaples.OCGSide) == 0 {
-				metaStaples.OCGSide = ocgStapleSide
+				metaStaples.OCGSide = ygpOCGRes.StapleSide
 			}
 		}
 		if ygpTCGDecks > 0 || ygpOCGDecks > 0 {
@@ -616,29 +710,34 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 	}
 
 	if myCardBase != "" {
-		if mc, mcErr := fetchMyCardAnalytics(ctx, client, myCardBase, byID); mcErr == nil && mc != nil {
+		if mcErr != nil {
+			warnings = append(warnings, fmt.Sprintf("mycard.world: %v", mcErr))
+		} else if mcRes != nil {
 			if metaStaples == nil {
 				metaStaples = &MetaStaples{}
 			}
-			if len(mc.OCGMain) > 0 {
-				metaStaples.OCGMain = mc.OCGMain
+			if len(mcRes.OCGMain) > 0 {
+				metaStaples.OCGMain = mcRes.OCGMain
 			}
-			if len(mc.OCGExtra) > 0 {
-				metaStaples.OCGExtra = mc.OCGExtra
+			if len(mcRes.OCGExtra) > 0 {
+				metaStaples.OCGExtra = mcRes.OCGExtra
 			}
-			if len(mc.OCGSide) > 0 {
-				metaStaples.OCGSide = mc.OCGSide
+			if len(mcRes.OCGSide) > 0 {
+				metaStaples.OCGSide = mcRes.OCGSide
 			}
-			myCardArchs = mc.Archetypes
-			myCardCards = mc.CardCount
+			myCardArchs = mcRes.Archetypes
+			myCardCards = mcRes.CardCount
+			myCardMatched = mergeMyCardIntoCatalog(bySlug, myCardArchs)
 			sources = append(sources, "mycard.world")
 		}
 	}
 
 	if rotkBase != "" || len(cfg.ROTKReportURLs) > 0 {
-		if reps, rerr := fetchROTKReports(ctx, client, rotkBase, cfg.ROTKReportURLs, cfg.ROTKMaxReports); rerr == nil && len(reps) > 0 {
-			rotkReports = reps
-			rotkMatched, rotkDecks = mergeROTKIntoCatalog(bySlug, &order, reps)
+		if rotkErr != nil {
+			warnings = append(warnings, fmt.Sprintf("roadoftheking.com: %v", rotkErr))
+		} else if len(rotkReps) > 0 {
+			rotkReports = rotkReps
+			rotkMatched, rotkDecks = mergeROTKIntoCatalog(bySlug, &order, rotkReps)
 			sources = append(sources, "roadoftheking.com")
 		}
 	}
@@ -661,6 +760,18 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 	for _, slug := range order {
 		catOut.DeckTypes = append(catOut.DeckTypes, *bySlug[slug])
 	}
+	// Deterministic final ordering by total competitive volume, then MD power, then slug ID.
+	sort.SliceStable(catOut.DeckTypes, func(i, j int) bool {
+		ti := catOut.DeckTypes[i].TCGTops + catOut.DeckTypes[i].OCGTops + catOut.DeckTypes[i].MDTops
+		tj := catOut.DeckTypes[j].TCGTops + catOut.DeckTypes[j].OCGTops + catOut.DeckTypes[j].MDTops
+		if ti != tj {
+			return ti > tj
+		}
+		if catOut.DeckTypes[i].MDPower != catOut.DeckTypes[j].MDPower {
+			return catOut.DeckTypes[i].MDPower > catOut.DeckTypes[j].MDPower
+		}
+		return catOut.DeckTypes[i].ID < catOut.DeckTypes[j].ID
+	})
 	catBytes, err := json.Marshal(catOut)
 	if err != nil {
 		return UpdateMetaResult{}, err
@@ -674,47 +785,62 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 		}
 	}
 
-	// 5. Optionally refresh offline Japanese SQLite card DB + EN/JA setcode strings.conf
-	// when running against live defaults (or explicit overrides). Best-effort so banlist/meta
-	// updates still succeed even if the mirror is unreachable.
+	// 6. Optionally refresh offline Japanese SQLite card DB + EN/JA setcode strings.conf
+	// concurrently when running against live defaults (or explicit overrides). Best-effort so
+	// banlist/meta updates still succeed even if the mirror is unreachable.
 	dataDir := filepath.Dir(cfg.DeckTypesPath)
 	jaCDBURL := cfg.JACDBURL
 	if jaCDBURL == "" && isDefaultLive {
 		jaCDBURL = "https://raw.githubusercontent.com/mycard/ygopro-database/master/locales/ja-JP/cards.cdb"
 	}
-	if jaCDBURL != "" {
-		jaOut := cfg.JACDBPath
-		if jaOut == "" {
-			jaOut = filepath.Join(dataDir, "cards_ja.cdb")
-		}
-		if rawJA, jerr := fetchURL(ctx, client, jaCDBURL); jerr == nil && len(rawJA) > 1024 {
-			_ = writeFileAtomic(jaOut, rawJA)
-		}
-	}
 	strENURL := cfg.StringsENURL
 	if strENURL == "" && isDefaultLive {
 		strENURL = "https://raw.githubusercontent.com/mycard/ygopro-database/master/locales/en-US/strings.conf"
-	}
-	if strENURL != "" {
-		if rawEN, serr := fetchURL(ctx, client, strENURL); serr == nil && len(rawEN) > 256 {
-			_ = writeFileAtomic(filepath.Join(dataDir, "strings_en.conf"), rawEN)
-			if cfg.ExtraAssetRoot != "" {
-				_ = writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "strings_en.conf"), rawEN)
-			}
-		}
 	}
 	strJAURL := cfg.StringsJAURL
 	if strJAURL == "" && isDefaultLive {
 		strJAURL = "https://raw.githubusercontent.com/mycard/ygopro-database/master/locales/ja-JP/strings.conf"
 	}
-	if strJAURL != "" {
-		if rawSJ, serr := fetchURL(ctx, client, strJAURL); serr == nil && len(rawSJ) > 256 {
-			_ = writeFileAtomic(filepath.Join(dataDir, "strings_ja.conf"), rawSJ)
-			if cfg.ExtraAssetRoot != "" {
-				_ = writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "strings_ja.conf"), rawSJ)
+
+	var optWG sync.WaitGroup
+	if jaCDBURL != "" {
+		optWG.Add(1)
+		go func() {
+			defer optWG.Done()
+			jaOut := cfg.JACDBPath
+			if jaOut == "" {
+				jaOut = filepath.Join(dataDir, "cards_ja.cdb")
 			}
-		}
+			if rawJA, jerr := fetchURL(ctx, client, jaCDBURL); jerr == nil && len(rawJA) > 1024 {
+				_ = writeFileAtomic(jaOut, rawJA)
+			}
+		}()
 	}
+	if strENURL != "" {
+		optWG.Add(1)
+		go func() {
+			defer optWG.Done()
+			if rawEN, serr := fetchURL(ctx, client, strENURL); serr == nil && len(rawEN) > 256 {
+				_ = writeFileAtomic(filepath.Join(dataDir, "strings_en.conf"), rawEN)
+				if cfg.ExtraAssetRoot != "" {
+					_ = writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "strings_en.conf"), rawEN)
+				}
+			}
+		}()
+	}
+	if strJAURL != "" {
+		optWG.Add(1)
+		go func() {
+			defer optWG.Done()
+			if rawSJ, serr := fetchURL(ctx, client, strJAURL); serr == nil && len(rawSJ) > 256 {
+				_ = writeFileAtomic(filepath.Join(dataDir, "strings_ja.conf"), rawSJ)
+				if cfg.ExtraAssetRoot != "" {
+					_ = writeFileAtomic(filepath.Join(cfg.ExtraAssetRoot, "strings_ja.conf"), rawSJ)
+				}
+			}
+		}()
+	}
+	optWG.Wait()
 
 	return UpdateMetaResult{
 		UpdatedAt:          today.Format("2006-01-02"),
@@ -730,84 +856,149 @@ func UpdateMetaData(ctx context.Context, cfg UpdateMetaConfig) (UpdateMetaResult
 		YGOPRODeckOCGDecks: ygpOCGDecks,
 		MyCardCards:        myCardCards,
 		MyCardArchetypes:   len(myCardArchs),
+		MyCardMatched:      myCardMatched,
 		ROTKReports:        len(rotkReports),
 		ROTKDecks:          rotkDecks,
 		ROTKMatched:        rotkMatched,
+		Sources:            sources,
+		Warnings:           warnings,
 		Elapsed:            time.Since(start).Round(time.Millisecond).String(),
 	}, nil
 }
 
-func loadCardVerificationMaps(cdbPath string, lookup *search.CardLookup) (map[uint32]string, map[string]uint32, error) {
+func loadCardVerificationMaps(cdbPath string, lookup *search.CardLookup) (map[uint32]string, map[string]uint32, map[uint32]uint32, error) {
 	if lookup != nil && len(lookup.Cards) > 0 {
 		byID := make(map[uint32]string, len(lookup.Cards))
 		byName := make(map[string]uint32, len(lookup.Cards))
+		byType := make(map[uint32]uint32, len(lookup.Cards))
 		for id, cd := range lookup.Cards {
 			if cd.OT == 0 || cd.OT > 3 {
 				continue
 			}
 			byID[id] = cd.Name
+			byType[id] = cd.Type
 			low := strings.ToLower(strings.TrimSpace(cd.Name))
 			if _, ok := byName[low]; !ok {
 				byName[low] = id
 			}
 		}
-		return byID, byName, nil
+		return byID, byName, byType, nil
 	}
 	if cdbPath == "" {
 		cdbPath = "./data/cards.cdb"
 	}
 	db, err := sql.Open("sqlite", cdbPath+"?_pragma=query_only(ON)&_pragma=busy_timeout(5000)")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT d.id, t.name FROM datas d JOIN texts t ON d.id = t.id WHERE d.ot <= 3 AND d.ot > 0`)
+	rows, err := db.Query(`SELECT d.id, d.type, t.name FROM datas d JOIN texts t ON d.id = t.id WHERE d.ot <= 3 AND d.ot > 0`)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer rows.Close()
 
 	byID := make(map[uint32]string, 15000)
 	byName := make(map[string]uint32, 15000)
+	byType := make(map[uint32]uint32, 15000)
 	for rows.Next() {
 		var id uint32
+		var typ uint32
 		var name string
-		if err := rows.Scan(&id, &name); err != nil {
-			return nil, nil, err
+		if err := rows.Scan(&id, &typ, &name); err != nil {
+			return nil, nil, nil, err
 		}
 		byID[id] = name
+		byType[id] = typ
 		low := strings.ToLower(strings.TrimSpace(name))
 		if _, ok := byName[low]; !ok {
 			byName[low] = id
 		}
 	}
-	return byID, byName, rows.Err()
+	return byID, byName, byType, rows.Err()
 }
 
 const maxFetchURLBytes = 128 << 20 // 128 MiB cap for external HTTP responses
 
+func isRetryableStatus(code int) bool {
+	return code == http.StatusTooManyRequests || (code >= 500 && code <= 599)
+}
+
+func parseRetryAfter(header string, fallback time.Duration) time.Duration {
+	if s := strings.TrimSpace(header); s != "" {
+		if secs, err := strconv.Atoi(s); err == nil && secs > 0 {
+			d := time.Duration(secs) * time.Second
+			if d > 5*time.Second {
+				d = 5 * time.Second
+			}
+			return d
+		}
+	}
+	return fallback
+}
+
 func fetchURL(ctx context.Context, client *http.Client, rawURL string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
+	const maxAttempts = 3
+	var lastErr error
+	backoff := 300 * time.Millisecond
+
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "edopbot-meta-updater/1.0")
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil || attempt == maxAttempts {
+				return nil, lastErr
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(backoff):
+				backoff *= 3
+			}
+			continue
+		}
+
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxFetchURLBytes+1))
+		resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("HTTP %d for %s", resp.StatusCode, rawURL)
+			if !isRetryableStatus(resp.StatusCode) || attempt == maxAttempts {
+				return nil, lastErr
+			}
+			wait := parseRetryAfter(resp.Header.Get("Retry-After"), backoff)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(wait):
+				backoff *= 3
+			}
+			continue
+		}
+		if readErr != nil {
+			lastErr = readErr
+			if ctx.Err() != nil || attempt == maxAttempts {
+				return nil, lastErr
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(backoff):
+				backoff *= 3
+			}
+			continue
+		}
+		if len(data) > maxFetchURLBytes {
+			return nil, fmt.Errorf("response from %s exceeded %d bytes", rawURL, maxFetchURLBytes)
+		}
+		return data, nil
 	}
-	req.Header.Set("User-Agent", "edopbot-meta-updater/1.0")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d for %s", resp.StatusCode, rawURL)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchURLBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxFetchURLBytes {
-		return nil, fmt.Errorf("response from %s exceeded %d bytes", rawURL, maxFetchURLBytes)
-	}
-	return data, nil
+	return nil, lastErr
 }
 
 func writeFileAtomic(dst string, data []byte) error {

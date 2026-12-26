@@ -2,10 +2,12 @@ package deckbuilder
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"edopbot/internal/carddb"
@@ -322,5 +324,192 @@ func TestUpdateMetaDataYGOPRODeckAndMyCardMock(t *testing.T) {
 	}
 	if !hasFuwalos {
 		t.Fatalf("expected sparse Tri-Brigade Toon profile to backfill Mulcharmy Fuwalos from OCG MetaStaples, got %v", profs["Tri-Brigade Toon"])
+	}
+}
+
+func TestCleanYGOPRODeckName(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"[TCG] Maliss (Top 8)", "Maliss"},
+		{"1st Place YCS Bologna - Ryzeal Mitsurugi", "Ryzeal Mitsurugi"},
+		{"Blue-Eyes Primite - 2nd Place Regional", "Blue-Eyes Primite"},
+		{"2026 OCG Elfnote (Winner)", "Elfnote"},
+		{"Sky Striker", "Sky Striker"},
+		{"[OCG]", "[OCG]"}, // never strip to empty
+	}
+	for _, tc := range cases {
+		if got := cleanYGOPRODeckName(tc.in); got != tc.want {
+			t.Errorf("cleanYGOPRODeckName(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestResolveCatalogSlugAndFind(t *testing.T) {
+	cat := &DeckTypeCatalog{
+		DeckTypes: []DeckTypeEntry{
+			{ID: "harpie-amazoness", Name: "Harpie/Amazoness", OCGTops: 30},
+			{ID: "dark-magician-chaos-ritual", Name: "Dark Magician Chaos Ritual", OCGTops: 15},
+			{ID: "kewl-tune", Name: "Kewl Tune", OCGTops: 10},
+			{ID: "power-patron", Name: "Power Patron", OCGTops: 12},
+		},
+	}
+	cat.byID = make(map[string]*DeckTypeEntry, len(cat.DeckTypes))
+	cat.byName = make(map[string]*DeckTypeEntry, len(cat.DeckTypes))
+	for i := range cat.DeckTypes {
+		dt := &cat.DeckTypes[i]
+		cat.byID[dt.ID] = dt
+		cat.byName[strings.ToLower(dt.Name)] = dt
+	}
+
+	if got := cat.Find("Amazoness Harpie"); got == nil || got.ID != "harpie-amazoness" {
+		t.Fatalf("expected order-invariant match for Amazoness Harpie, got %+v", got)
+	}
+	if got := cat.Find("Light and Darkness Ritual"); got == nil || got.ID != "dark-magician-chaos-ritual" {
+		t.Fatalf("expected alias match for Light and Darkness Ritual, got %+v", got)
+	}
+	if got := cat.Find("Killer Tune"); got == nil || got.ID != "kewl-tune" {
+		t.Fatalf("expected alias match for Killer Tune, got %+v", got)
+	}
+	if got := cat.Find("Ars Magna Power Patron"); got == nil || got.ID != "power-patron" {
+		t.Fatalf("expected alias/subset match for Ars Magna Power Patron, got %+v", got)
+	}
+}
+
+func TestAggregateMDMetaStaplesAndPool(t *testing.T) {
+	mdResolved := map[string]uint32{
+		"c_ash":  14558127,
+		"c_maxx": 23434538,
+		"c_sp":   29301450,
+	}
+	byType := map[uint32]uint32{
+		14558127: protocol.TypeMonster | protocol.TypeEffect,
+		23434538: protocol.TypeMonster | protocol.TypeEffect,
+		29301450: protocol.TypeMonster | protocol.TypeLink,
+	}
+	activeMD := []updMDDeckType{
+		{
+			Name:            "DeckA",
+			TournamentPower: 10,
+			DeckBreakdown: updBreakdown{
+				Total: 40,
+				Cards: []updCardEntry{
+					{Card: "c_ash", At: 3, TotalPer: 95},
+					{Card: "c_maxx", At: 2, TotalPer: 100},
+					{Card: "c_sp", At: 1, TotalPer: 80},
+				},
+			},
+		},
+		{
+			Name:            "DeckB",
+			TournamentPower: 5,
+			DeckBreakdown: updBreakdown{
+				Total: 20,
+				Cards: []updCardEntry{
+					{Card: "c_ash", At: 3, TotalPer: 90},
+					{Card: "c_maxx", At: 2, TotalPer: 100},
+					{Card: "c_sp", At: 1, TotalPer: 60},
+				},
+			},
+		},
+	}
+	mdMain, mdExtra := aggregateMDMetaStaples(activeMD, mdResolved, byType)
+	if len(mdMain) != 2 || len(mdExtra) != 1 || mdExtra[0].Code != 29301450 {
+		t.Fatalf("unexpected MD staple split: main=%+v extra=%+v", mdMain, mdExtra)
+	}
+	cat := &DeckTypeCatalog{
+		MetaStaples: &MetaStaples{
+			TCGMain: []CardWeight{{Code: 14558127, Copies: 3, Rate: 90}},
+			MDMain:  mdMain,
+			MDExtra: mdExtra,
+		},
+	}
+	pool := cat.MetaStaplePool(FormatMD)
+	if len(pool) != 2 || pool[0].Code != 23434538 {
+		t.Fatalf("expected FormatMD MetaStaplePool to return MDMain (Maxx C #1), got %+v", pool)
+	}
+}
+
+func TestMergeYGOPRODeckAndMyCardEnrichment(t *testing.T) {
+	bySlug := map[string]*DeckTypeEntry{
+		"harpie-amazoness": {
+			ID:         "harpie-amazoness",
+			Name:       "Harpie/Amazoness",
+			TCGTops:    10,
+			AvgMainTCG: 40,
+			TCGCards:   []CardWeight{{Code: 14558127, Copies: 3, Rate: 90}},
+		},
+	}
+	order := []string{"harpie-amazoness"}
+
+	mergeYGOPRODeckIntoCatalog(bySlug, &order, []ygpTournamentAgg{
+		{
+			Slug:        "amazoness-harpie",
+			Name:        "Amazoness Harpie",
+			DeckCount:   10,
+			WeightSum:   10,
+			MainSizeSum: 440, // avg 44
+			MainCards:   []CardWeight{{Code: 14558127, Copies: 3, Rate: 100}, {Code: 42141493, Copies: 3, Rate: 80}},
+		},
+	}, false, 15.0)
+
+	if len(bySlug) != 1 {
+		t.Fatalf("expected Amazoness Harpie to merge into harpie-amazoness without duplicating, got %d entries", len(bySlug))
+	}
+	e := bySlug["harpie-amazoness"]
+	if e.TCGTops != 20 || e.AvgMainTCG != 42 {
+		t.Fatalf("expected blended TCGTops=20 and AvgMainTCG=42, got tops=%d avg=%d", e.TCGTops, e.AvgMainTCG)
+	}
+
+	matched := mergeMyCardIntoCatalog(bySlug, []MyCardDeckStat{
+		{Name: "Amazoness Harpie", Count: 12345, FirstWR: 58.4, SecondWR: 44.2},
+	})
+	if matched != 1 || e.MyCardCount != 12345 || e.MyCardFirstWR != 58.4 || e.MyCardSecondWR != 44.2 {
+		t.Fatalf("expected MyCard enrichment on harpie-amazoness, matched=%d entry=%+v", matched, e)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestFetchURLRetryPolicy(t *testing.T) {
+	var attempts atomic.Int32
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			n := attempts.Add(1)
+			if r.URL.Path == "/not-found" {
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Body:       io.NopCloser(strings.NewReader("missing")),
+					Header:     make(http.Header),
+				}, nil
+			}
+			if n == 1 {
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Body:       io.NopCloser(strings.NewReader("busy")),
+					Header:     make(http.Header),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader("ok")),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	}
+
+	// Transient 503 should retry and succeed on attempt 2.
+	body, err := fetchURL(context.Background(), client, "http://mock.local/flaky")
+	if err != nil || string(body) != "ok" || attempts.Load() != 2 {
+		t.Fatalf("expected retry success on 2nd attempt, body=%q err=%v attempts=%d", string(body), err, attempts.Load())
+	}
+
+	// 404 should NOT retry.
+	attempts.Store(0)
+	if _, err := fetchURL(context.Background(), client, "http://mock.local/not-found"); err == nil || attempts.Load() != 1 {
+		t.Fatalf("expected immediate fail on 404 without retry, err=%v attempts=%d", err, attempts.Load())
 	}
 }

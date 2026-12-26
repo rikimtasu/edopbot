@@ -59,6 +59,18 @@ func TestParseROTKReportHTMLFormats(t *testing.T) {
 	if len(tabRep.Breakdown) != 2 || tabRep.Breakdown[0].Name != "Elfnote Ars Magna" || tabRep.Breakdown[0].Tops != 18 {
 		t.Fatalf("unexpected table parse result: %+v", tabRep)
 	}
+
+	metaHTML := `<html><head><meta property="article:published_time" content="2026-12-18T09:00:00+00:00"></head>
+	<body><h1>OCG 2026.10 Metagame Report #11</h1>
+	<p>This report tabulated 80 top performing decks across 12 tournaments.</p>
+	<h2>Metagame Breakdown</h2><ul><li>5 @Ignister (6.3%)</li></ul></body></html>`
+	metaRep := parseROTKReportHTML("", "", "", metaHTML)
+	if metaRep.Date != "2026-12-18" || metaRep.TotalDecks != 80 || metaRep.Tournaments != 12 {
+		t.Fatalf("unexpected HTML date/header parse: %+v", metaRep)
+	}
+	if len(metaRep.Breakdown) != 1 || metaRep.Breakdown[0].Name != "@Ignister" || metaRep.Breakdown[0].Tops != 5 {
+		t.Fatalf("expected @Ignister parsed from ROTK HTML, got %+v", metaRep.Breakdown)
+	}
 }
 
 func TestUpdateMetaDataWithROTKWeeklyTagLatestOnly(t *testing.T) {

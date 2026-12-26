@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"edopbot/internal/carddb"
 	"edopbot/internal/ocgcore"
 	"edopbot/internal/protocol"
 	"edopbot/internal/state"
@@ -82,7 +81,6 @@ type Engine struct {
 	oppFallbackPool []uint32
 	oppMonsterPool  []uint32
 	oppSTPool       []uint32
-	oppHandTrapPool []uint32
 	lastTreeMu      sync.Mutex
 	lastRoot        *mctsNode
 	memoryMu        sync.Mutex
@@ -239,7 +237,7 @@ func NewEngine(pool *ocgcore.WorkerPool, lookup *CardLookup, cfg Config) *Engine
 	if cfg.Seed == 0 {
 		cfg.Seed = 0x517cc1b727220a95
 	}
-	allPool, monPool, stPool, htPool := buildOppFallbackPools(lookup)
+	allPool, monPool, stPool := buildOppFallbackPools(lookup)
 	return &Engine{
 		pool:            pool,
 		lookup:          lookup,
@@ -247,7 +245,6 @@ func NewEngine(pool *ocgcore.WorkerPool, lookup *CardLookup, cfg Config) *Engine
 		oppFallbackPool: allPool,
 		oppMonsterPool:  monPool,
 		oppSTPool:       stPool,
-		oppHandTrapPool: htPool,
 		planTurn:        -1,
 		prevTurn:        -1,
 		rheaShiftTurn:   -1,
@@ -3375,7 +3372,7 @@ func (e *Engine) buildShadowStateConfigWithInferred(
 	if !hasPreInferred {
 		_, inferredMain = InferOpponentArchetype(st, oppLive, liveCtx, e.lookup)
 	}
-	var inferredDeck, inferredMon, inferredST, inferredHT []uint32
+	var inferredDeck, inferredMon, inferredST []uint32
 	if len(inferredMain) > 0 {
 		inferredDeck = make([]uint32, len(inferredMain))
 		copy(inferredDeck, inferredMain)
@@ -3387,9 +3384,6 @@ func (e *Engine) buildShadowStateConfigWithInferred(
 						inferredMon = append(inferredMon, code)
 					} else if (cd.Type & (protocol.TypeSpell | protocol.TypeTrap)) != 0 {
 						inferredST = append(inferredST, code)
-					}
-					if cd.RoleMask.Has(carddb.RoleHandTrap) || cd.Scores[carddb.IdxHandTrap] >= 0.5 {
-						inferredHT = append(inferredHT, code)
 					}
 				}
 			}
@@ -3421,28 +3415,58 @@ func (e *Engine) buildShadowStateConfigWithInferred(
 			}
 		}
 	}
-	if len(pinnedHand) > 0 {
-		for _, code := range pinnedHand {
-			for i, c := range inferredDeck {
-				if c == code {
-					inferredDeck = append(inferredDeck[:i], inferredDeck[i+1:]...)
-					break
-				}
+	var visibleOppCodes []uint32
+	// InferOpponentArchetype already removes all current-game face-up/revealed copies from
+	// inferredDeck. Only subtract visible cards here when falling back to the generic pool.
+	if len(inferredDeck) == 0 {
+		for _, h := range st.Players[oppLive].Hand {
+			if h.Code != 0 {
+				visibleOppCodes = append(visibleOppCodes, h.Code)
+			}
+		}
+		for _, c := range st.Players[oppLive].MZone {
+			if c != nil && c.Code != 0 {
+				visibleOppCodes = append(visibleOppCodes, c.Code)
+			}
+		}
+		for _, c := range st.Players[oppLive].SZone {
+			if c != nil && c.Code != 0 {
+				visibleOppCodes = append(visibleOppCodes, c.Code)
+			}
+		}
+		for _, c := range st.Players[oppLive].Grave {
+			if c.Code != 0 {
+				visibleOppCodes = append(visibleOppCodes, c.Code)
+			}
+		}
+		for _, c := range st.Players[oppLive].Removed {
+			if c.Code != 0 {
+				visibleOppCodes = append(visibleOppCodes, c.Code)
 			}
 		}
 	}
-	oppFallback := oppPool
-	if len(pinnedHand) > 0 && len(oppPool) > 0 {
-		cp := append([]uint32(nil), oppPool...)
-		for _, code := range pinnedHand {
-			for i, c := range cp {
-				if c == code {
-					cp = append(cp[:i], cp[i+1:]...)
-					break
-				}
-			}
-		}
-		oppFallback = cp
+
+	var rp *ReplayPriors
+	if e.lookup != nil {
+		rp = e.lookup.ReplayPriors
+	}
+	handInventory := inferredDeck
+	if len(handInventory) == 0 {
+		handInventory = oppPool
+	}
+	handBelief := e.belief
+	if e.cfg.DisableBeliefTracking {
+		handBelief = nil
+	}
+	sampledOppHand, remainingHandInventory := sampleHiddenOpponentHand(
+		handInventory, hiddenOppSlots, visibleOppCodes, pinnedHand, handBelief, rp, rng,
+	)
+	if len(inferredDeck) > 0 {
+		inferredDeck = remainingHandInventory
+	}
+	oppFallback := remainingHandInventory
+	if len(oppFallback) == 0 {
+		oppFallback = oppPool
 	}
 
 	drawFromInferred := func(pool *[]uint32, fallback []uint32, def uint32) uint32 {
@@ -3454,39 +3478,6 @@ func (e *Engine) buildShadowStateConfigWithInferred(
 		return sampleFrom(fallback, def)
 	}
 
-	// Action-conditioned Bayesian hand-trap opponent modeling (SDMCTS weighted determinization):
-	// scale injection probability and sample hand traps using pass-window posterior weights + replay priors.
-	var sampledOppHT uint32
-	htProb := 0.45
-	if !e.cfg.DisableBeliefTracking && e.belief != nil {
-		htProb = e.belief.HandTrapInjectionProb(htProb)
-	}
-	posture := computeLivePosture(st, me)
-	htProb *= posture.HandTrapProbMult
-	if htProb < 0.05 {
-		htProb = 0.05
-	}
-	if htProb > 0.92 {
-		htProb = 0.92
-	}
-	if (st.TurnPlayer&0x1) == (me&0x1) && hiddenOppSlots >= 2 && len(pinnedHand) < hiddenOppSlots && rng != nil && rng.Float64() < htProb {
-		var rp *ReplayPriors
-		if e.lookup != nil {
-			rp = e.lookup.ReplayPriors
-		}
-		poolHT := inferredHT
-		if len(poolHT) == 0 {
-			poolHT = e.oppHandTrapPool
-		}
-		if len(poolHT) > 0 {
-			if !e.cfg.DisableBeliefTracking && e.belief != nil {
-				sampledOppHT = e.belief.SampleWeighted(poolHT, rp, rng)
-			} else {
-				sampledOppHT = poolHT[rng.Intn(len(poolHT))]
-			}
-		}
-	}
-
 	cards := make([]ocgcore.PlacedCard, 0, 110)
 
 	for liveP := uint8(0); liveP < 2; liveP++ {
@@ -3495,17 +3486,13 @@ func (e *Engine) buildShadowStateConfigWithInferred(
 		isOpp := liveP == oppLive
 
 		// 1. Hand
-		pinnedIdx := 0
-		htInjected := false
+		sampledHandIdx := 0
 		for _, h := range ps.Hand {
 			code := h.Code
 			if code == 0 {
-				if isOpp && pinnedIdx < len(pinnedHand) {
-					code = pinnedHand[pinnedIdx]
-					pinnedIdx++
-				} else if isOpp && !htInjected && sampledOppHT != 0 {
-					code = sampledOppHT
-					htInjected = true
+				if isOpp && sampledHandIdx < len(sampledOppHand) {
+					code = sampledOppHand[sampledHandIdx]
+					sampledHandIdx++
 				} else if isOpp {
 					code = drawFromInferred(&inferredDeck, oppFallback, 423705)
 				} else {
@@ -3745,7 +3732,7 @@ func determinizeRemainingExtra(ps *state.PlayerState, fullExtra []uint32) []uint
 	return rem
 }
 
-func buildOppFallbackPools(lookup *CardLookup) (all []uint32, monsters []uint32, st []uint32, handTraps []uint32) {
+func buildOppFallbackPools(lookup *CardLookup) (all []uint32, monsters []uint32, st []uint32) {
 	stapleMonsters := []uint32{
 		423705,   // Gearfried the Iron Knight
 		1362589,  // Photon Crusher
@@ -3768,24 +3755,15 @@ func buildOppFallbackPools(lookup *CardLookup) (all []uint32, monsters []uint32,
 		53582587, // Torrential Tribute
 		94192409, // Compulsory Evacuation Device
 	}
-	stapleHandTraps := []uint32{
-		14558127, // Ash Blossom & Joyous Spring
-		97268402, // Effect Veiler
-		10045474, // Infinite Impermanence
-		59438930, // Ghost Ogre & Snow Rabbit
-		27204311, // Nibiru, the Primal Being
-		94145021, // Droll & Lock Bird
-	}
-
 	if lookup == nil || len(lookup.Cards) == 0 {
 		all = append(all, stapleMonsters...)
 		all = append(all, stapleST...)
-		return all, stapleMonsters, stapleST, stapleHandTraps
+		return all, stapleMonsters, stapleST
 	}
 
 	// Prefer well-known generic OCG/TCG staples present in lookup so opponent determinizations
 	// stay realistic and never pull unscripted/Rush/Anime cards into rollouts.
-	var monIDs, stIDs, htIDs []uint32
+	var monIDs, stIDs []uint32
 	for _, id := range stapleMonsters {
 		if lookup.Get(id) != nil {
 			monIDs = append(monIDs, id)
@@ -3796,12 +3774,6 @@ func buildOppFallbackPools(lookup *CardLookup) (all []uint32, monsters []uint32,
 			stIDs = append(stIDs, id)
 		}
 	}
-	for _, id := range stapleHandTraps {
-		if lookup.Get(id) != nil {
-			htIDs = append(htIDs, id)
-		}
-	}
-
 	// Supplement from lookup.Cards if custom/synthetic lookup did not include the standard staples.
 	if len(monIDs) == 0 || len(stIDs) == 0 {
 		const extraOrSpecial = protocol.TypeFusion | protocol.TypeSynchro | protocol.TypeXyz | protocol.TypeLink |
@@ -3842,7 +3814,7 @@ func buildOppFallbackPools(lookup *CardLookup) (all []uint32, monsters []uint32,
 	all = make([]uint32, 0, len(monIDs)+len(stIDs))
 	all = append(all, monIDs...)
 	all = append(all, stIDs...)
-	return all, monIDs, stIDs, htIDs
+	return all, monIDs, stIDs
 }
 
 func softmaxPriors(cands []scoredAction) []float64 {

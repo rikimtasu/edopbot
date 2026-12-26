@@ -1615,13 +1615,13 @@ func TestOpponentArchetypeInferenceAndShadowSampling(t *testing.T) {
 	sCfg := eng.buildShadowStateConfig(stSS, 0, 0, true, liveCtx, eng.oppFallbackPool, rand.New(rand.NewSource(9)))
 	ssSet := map[uint32]bool{26077387: true, 98338152: true, 14558127: true}
 	oppHandSampled := 0
-	knownPinned := 0
+	rayeInHand := 0
 	rayeTotal := 0
 	for _, pc := range sCfg.Cards {
 		if pc.Owner == 1 && pc.Loc == protocol.LocationHand {
 			oppHandSampled++
 			if pc.Code == 26077387 {
-				knownPinned++
+				rayeInHand++
 			}
 			if !ssSet[pc.Code] {
 				t.Fatalf("expected hidden opponent hand card sampled from inferred Sky Striker profile, got %d", pc.Code)
@@ -1634,8 +1634,8 @@ func TestOpponentArchetypeInferenceAndShadowSampling(t *testing.T) {
 	if oppHandSampled != 2 {
 		t.Fatalf("expected 2 hidden opponent hand cards sampled, got %d", oppHandSampled)
 	}
-	if knownPinned != 1 {
-		t.Fatalf("expected the revealed Raye to be pinned in hand exactly once, got %d copies in %v", knownPinned, sCfg.Cards)
+	if rayeInHand < 1 {
+		t.Fatalf("expected the revealed Raye to remain in the sampled hand, got %d copies in %v", rayeInHand, sCfg.Cards)
 	}
 	if rayeTotal != 2 {
 		t.Fatalf("expected pinned Raye to be deducted from the unseen deck pool (one field + one remaining copy), found %d hand/deck copies", rayeTotal)

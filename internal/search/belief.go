@@ -169,6 +169,10 @@ func copyDepletionMultiplier(seen int) float64 {
 }
 
 func (b *BeliefTracker) weightLocked(code uint32) float64 {
+	return b.weightForSampleLocked(code, true)
+}
+
+func (b *BeliefTracker) weightForSampleLocked(code uint32, includeSeenCopies bool) float64 {
 	if code == 0 {
 		return 1.0
 	}
@@ -180,7 +184,10 @@ func (b *BeliefTracker) weightLocked(code uint32) float64 {
 	if w, ok := b.passDecayWeights[code]; ok && w > 0 {
 		decay = w
 	}
-	copyMult := copyDepletionMultiplier(b.seenCopies[code])
+	copyMult := 1.0
+	if includeSeenCopies {
+		copyMult = copyDepletionMultiplier(b.seenCopies[code])
+	}
 	w := prior * decay * copyMult
 	if w < 0.05 {
 		w = 0.05
@@ -465,7 +472,7 @@ func (b *BeliefTracker) ObserveStateDelta(st *state.BoardState, me uint8, lookup
 				hiddenOpp++
 			}
 		}
-		if hiddenOpp >= 2 && oppActivity == b.lastOppActivity {
+		if hiddenOpp >= 1 && oppActivity == b.lastOppActivity {
 			if st.SelfActionsThisTurn > b.lastSelfActions {
 				b.recordPassWindowLocked(PassWindowSearch)
 			}
@@ -488,9 +495,9 @@ func (b *BeliefTracker) ObserveStateDelta(st *state.BoardState, me uint8, lookup
 	_ = lookup
 }
 
-// HandTrapInjectionProb scales the baseline hand-trap injection probability by the average
-// remaining Bayesian posterior weight of common hand traps (supporting both downward decay
-// on pass windows/copy depletion and upward scaling when positive Bo3/live evidence exists).
+// HandTrapInjectionProb reports a legacy aggregate estimate from the common hand-trap posterior.
+// Search determinizations now sample from the remaining opponent deck inventory directly, so this
+// estimate is retained for diagnostics and compatibility rather than used to inject a hand trap.
 func (b *BeliefTracker) HandTrapInjectionProb(baseProb float64) float64 {
 	if b == nil || baseProb <= 0 {
 		return baseProb
@@ -523,6 +530,17 @@ func (b *BeliefTracker) HandTrapInjectionProb(baseProb float64) float64 {
 // SampleWeighted selects a card code from pool using Bayesian belief weights combined with
 // optional SDMCTS replay-mined behavioral priors P(a_o | u_i).
 func (b *BeliefTracker) SampleWeighted(pool []uint32, replayPriors *ReplayPriors, rng *rand.Rand) uint32 {
+	return b.sampleWeighted(pool, replayPriors, rng, true)
+}
+
+// sampleWeightedRemaining samples from an inventory that already excludes publicly seen copies.
+// In that case copy depletion has already been accounted for by the inventory itself and must not
+// be applied a second time to the posterior weight.
+func (b *BeliefTracker) sampleWeightedRemaining(pool []uint32, replayPriors *ReplayPriors, rng *rand.Rand) uint32 {
+	return b.sampleWeighted(pool, replayPriors, rng, false)
+}
+
+func (b *BeliefTracker) sampleWeighted(pool []uint32, replayPriors *ReplayPriors, rng *rand.Rand, includeSeenCopies bool) uint32 {
 	if len(pool) == 0 {
 		return 0
 	}
@@ -534,7 +552,9 @@ func (b *BeliefTracker) SampleWeighted(pool []uint32, replayPriors *ReplayPriors
 	for i, code := range pool {
 		w := 1.0
 		if b != nil {
-			w *= b.Weight(code)
+			b.mu.RLock()
+			w *= b.weightForSampleLocked(code, includeSeenCopies)
+			b.mu.RUnlock()
 		}
 		if replayPriors != nil && code != 0 {
 			// Boost cards observed frequently as high-impact openers/choke points in replays (SDMCTS prior).
@@ -560,6 +580,53 @@ func (b *BeliefTracker) SampleWeighted(pool []uint32, replayPriors *ReplayPriors
 		}
 	}
 	return pool[len(pool)-1]
+}
+
+// sampleHiddenOpponentHand samples a hand from the remaining deck inventory after removing
+// publicly known and pinned cards. Each sampled card is removed before the next draw, so a
+// determinization cannot invent extra copies or put a revealed card back into the hidden hand.
+// The returned remaining slice can be used for subsequent hidden-card samples in the same state.
+func sampleHiddenOpponentHand(
+	deck []uint32,
+	hiddenSlots int,
+	visible []uint32,
+	pinned []uint32,
+	belief *BeliefTracker,
+	replayPriors *ReplayPriors,
+	rng *rand.Rand,
+) (hand []uint32, remaining []uint32) {
+	remaining = append([]uint32(nil), deck...)
+	if hiddenSlots <= 0 {
+		return nil, remaining
+	}
+	removeOne := func(code uint32) bool {
+		for i, candidate := range remaining {
+			if candidate == code {
+				remaining = append(remaining[:i], remaining[i+1:]...)
+				return true
+			}
+		}
+		return false
+	}
+	for _, code := range visible {
+		if code != 0 {
+			removeOne(code)
+		}
+	}
+	hand = make([]uint32, 0, hiddenSlots)
+	for _, code := range pinned {
+		if code == 0 || len(hand) >= hiddenSlots {
+			continue
+		}
+		hand = append(hand, code)
+		removeOne(code)
+	}
+	for len(hand) < hiddenSlots && len(remaining) > 0 {
+		code := belief.sampleWeightedRemaining(remaining, replayPriors, rng)
+		hand = append(hand, code)
+		removeOne(code)
+	}
+	return hand, remaining
 }
 
 func opponentActivitySignature(st *state.BoardState, me uint8) int {

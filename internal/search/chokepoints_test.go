@@ -45,6 +45,12 @@ func TestLoadBundledChokePointsJSON(t *testing.T) {
 }
 
 func TestChokePointsHoldBaitAndFireOnMustInterrupt(t *testing.T) {
+	// Strategy scenarios derived from creator guidance:
+	// - Dkayed, “Optimal Salamangreat Combo Guide!” (2022-10-26): preserve resources through bait.
+	//   https://www.youtube.com/watch?v=aV2-W6i9pRQ
+	// - Kugane Gaming, “Mastering Handtraps” (2023-04-23): save Ash for Branded Fusion when Aluber is bait.
+	//   https://www.youtube.com/watch?v=ry9tV8wRJKo
+	// These are tactical hypotheses; the test checks EDOPBot's current scorer on explicit chains.
 	cp, err := LoadChokePoints(filepath.Join("..", "..", "data", "chokepoints.json"))
 	if err != nil {
 		t.Fatalf("LoadChokePoints: %v", err)
@@ -143,6 +149,53 @@ func TestChokePointsHoldBaitAndFireOnMustInterrupt(t *testing.T) {
 	ashOnBF := ScorePromptAction(makeChokeChainPrompt(ashAltArt, uint8(protocol.LocationHand)), chainResp, stBF, lookup)
 	if ashOnBF <= passScore+8.0 {
 		t.Fatalf("expected Ash Blossom to strongly FIRE on Branded Fusion (score %.2f, pass %.2f)", ashOnBF, passScore)
+	}
+}
+
+func TestVideoStrategyCase_VisibleLethalChangesHandTrapTiming(t *testing.T) {
+	// Hex Lex's July 2026 guide emphasizes timing an interruption from the visible board and
+	// available responses: https://www.youtube.com/watch?v=YZSlche-xl0
+	// Aluber is normally a hold target for Ash when Branded Fusion remains available. If the
+	// visible board already presents lethal damage, the same chain becomes urgent.
+	const (
+		ash      uint32 = 14558127
+		aluber   uint32 = 62962630
+		attacker uint32 = 990001
+	)
+	lookup := &CardLookup{
+		Cards: map[uint32]*carddb.CardRecord{
+			ash: {
+				ID: ash, Name: "Ash Blossom & Joyous Spring",
+				Type:     protocol.TypeMonster | protocol.TypeEffect,
+				RoleMask: carddb.RoleHandTrap | carddb.RoleNegate,
+				Scores:   [carddb.NumRoles]float64{carddb.IdxHandTrap: 1, carddb.IdxNegate: 0.9},
+			},
+			aluber: {
+				ID: aluber, Name: "Aluber the Jester of Despia",
+				Type:     protocol.TypeMonster | protocol.TypeEffect,
+				RoleMask: carddb.RoleStarter,
+				Scores:   [carddb.NumRoles]float64{carddb.IdxStarter: 0.9},
+			},
+		},
+		ChokePoints: &ChokePointTable{Cards: map[uint32]*ChokePointRule{
+			aluber: {AvoidHandTraps: []uint32{ash}},
+		}},
+	}
+	st := state.NewBoardState()
+	st.SelfPlayer = 0
+	st.Turn = 1
+	st.TurnPlayer = 1
+	st.Phase = protocol.PhaseMain1
+	st.Players[0].LP = 2000
+	st.Players[1].MZone[0] = &state.CardInstance{
+		Code: attacker, Attack: 2500, Position: protocol.PosFaceUpAttack,
+	}
+	st.CurrentChain = []state.ChainLink{{Code: aluber, Controller: 1, Location: uint8(protocol.LocationMZone)}}
+
+	fire := ScorePromptAction(makeChokeChainPrompt(ash, uint8(protocol.LocationHand)), protocol.EncodeI32Response(0), st, lookup)
+	hold := ScorePromptAction(makeChokeChainPrompt(ash, uint8(protocol.LocationHand)), protocol.EncodeI32Response(-1), st, lookup)
+	if fire <= hold {
+		t.Fatalf("visible lethal board should make Ash activation outrank holding on Aluber: fire %.2f, hold %.2f", fire, hold)
 	}
 }
 

@@ -171,17 +171,42 @@ func writeMatchupMatrix(path string, standings []arenaStats, idxByName map[strin
 }
 
 func cloneLookupWithWeights(base *search.CardLookup, weightsPath string) *search.CardLookup {
-	if base == nil || weightsPath == "" {
-		return base
+	if base == nil {
+		return nil
+	}
+	cp := *base
+	if weightsPath == "" {
+		return &cp
 	}
 	w := search.LoadEvalWeightsIfExists(weightsPath)
 	if w == nil {
 		fmt.Printf("  [warn] could not load eval weights snapshot %q; using default weights\n", weightsPath)
-		return base
+		return &cp
 	}
-	cp := *base
 	cp.EvalWeights = w
 	return &cp
+}
+
+func cloneLookupWithOverrides(base *search.CardLookup, weightsPath, configPath, gbdtPath string) *search.CardLookup {
+	cp := cloneLookupWithWeights(base, weightsPath)
+	if cp == nil {
+		return nil
+	}
+	if configPath != "" {
+		if tc := search.LoadSearchConfigIfExists(configPath); tc != nil {
+			cp.SearchConfig = tc
+		}
+	}
+	if gbdtPath != "" {
+		if strings.EqualFold(gbdtPath, "none") {
+			cp.GBDTModel = nil
+		} else if gm := search.LoadGBDTModelIfExists(gbdtPath); gm != nil {
+			cp.GBDTModel = gm
+		} else {
+			fmt.Printf("  [warn] could not load GBDT snapshot %q; keeping default model\n", gbdtPath)
+		}
+	}
+	return cp
 }
 
 func buildSearchConfigWithSnapshot(base search.Config, configPath string) search.Config {

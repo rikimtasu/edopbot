@@ -905,6 +905,52 @@ func ScoreBoardWithWeights(st *state.BoardState, perspective uint8, lookup *Card
 	return score
 }
 
+// ScoreBoardWithWeightsAndBelief blends the 29-weight linear board evaluator with the optional
+// Phase 4 pure-Go GBDT leaf evaluator: V(s) = (1 - alpha)*V_linear(s) + alpha*V_GBDT(s).
+// Terminal states always return +/-10000 immediately. Never inspects unrevealed opponent cards.
+func ScoreBoardWithWeightsAndBelief(
+	st *state.BoardState,
+	perspective uint8,
+	lookup *CardLookup,
+	w *EvalWeights,
+	belief *BeliefTracker,
+	gbdtBlend float64,
+) float64 {
+	feats, fixedBias, terminal := ExtractBoardFeatures(st, perspective, lookup)
+	if terminal {
+		return fixedBias
+	}
+	if w == nil {
+		w = defaultEvalWeightsSingleton
+	}
+	turn := 1
+	if st != nil && st.Turn > 0 {
+		turn = st.Turn
+	}
+	linear := fixedBias
+	for i := 0; i < NumEvalFeatures; i++ {
+		linear += feats[i] * w.Weights[i] * taperedFeatureMultiplier(turn, i)
+	}
+	if lookup == nil || lookup.GBDTModel == nil || gbdtBlend < 0 {
+		return linear
+	}
+	alpha := gbdtBlend
+	if alpha == 0 {
+		alpha = defaultGBDTBlend
+	}
+	if alpha > 1.0 {
+		alpha = 1.0
+	}
+	gFeats := ExtractVisibleGBDTFeatures(st, perspective, lookup, belief)
+	gbdtScore := lookup.GBDTModel.PredictScore(&gFeats)
+	// Preserve exact anti-symmetry on public/open boards (when neither player has private hand cards).
+	if st != nil && len(st.Players[0].Hand) == 0 && len(st.Players[1].Hand) == 0 && belief == nil {
+		oppFeats := ExtractVisibleGBDTFeatures(st, 1-(perspective&0x1), lookup, nil)
+		gbdtScore = 0.5 * (gbdtScore - lookup.GBDTModel.PredictScore(&oppFeats))
+	}
+	return (1.0-alpha)*linear + alpha*gbdtScore
+}
+
 // EvalSample is one labeled board snapshot extracted from a completed replay for Texel tuning.
 type EvalSample struct {
 	Features  [NumEvalFeatures]float64

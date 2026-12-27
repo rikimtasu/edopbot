@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -41,15 +42,16 @@ type arenaStats struct {
 }
 
 type matchConfig struct {
-	games       int
-	swapFirst   bool
-	pairedSeeds bool
-	maxSteps    int
-	gameTimeout time.Duration
-	baseSeed    uint64
-	replayDir   string
-	traceDir    string
-	verbose     bool
+	games         int
+	swapFirst     bool
+	pairedSeeds   bool
+	maxSteps      int
+	gameTimeout   time.Duration
+	baseSeed      uint64
+	replayDir     string
+	traceDir      string
+	datasetWriter *ptieDatasetWriter
+	verbose       bool
 }
 
 type stepOutcome struct {
@@ -193,6 +195,7 @@ type matchResult struct {
 	pairSweepsA  int
 	pairSweepsB  int
 	pairSplits   int
+	pairDeltas   []int
 }
 
 func loadOrBuildDeck(
@@ -458,6 +461,8 @@ func playMatch(
 		var lastSig uint64
 		repeatCount := 0
 		decisionSteps := 0
+		var duelSnaps []ptieSnapshot
+		lastSnapKey := [2]int{-1, -1} // last (turn*4 + phaseBucket) recorded per player
 		hardLimit := cfg.maxSteps * 6
 		if hardLimit < 1200 {
 			hardLimit = 1200
@@ -491,8 +496,10 @@ func playMatch(
 					for p, board := range boards {
 						if duel.ProtocolDialect() == protocol.DialectYGOPro {
 							board.ApplyMsgWithDialect(f, duel.ProtocolDialect())
+							seatBots[p].engine.BeliefTracker().ObserveProtocolMsg(f, duel.ProtocolDialect(), board, uint8(p), lookup)
 						} else if visible, ok := protocol.ViewerMessage(f, byte(p)); ok {
 							board.ApplyMsg(visible)
+							seatBots[p].engine.BeliefTracker().ObserveProtocolMsg(visible, duel.ProtocolDialect(), board, uint8(p), lookup)
 						}
 					}
 				} else {
@@ -555,6 +562,32 @@ func playMatch(
 			}
 			if !isTrivialChainPass {
 				decisionSteps++
+				// Record PTIE snapshot once per player per (turn, phase) on open Main/Battle states.
+				if cfg.datasetWriter != nil && len(boards[ap].CurrentChain) == 0 {
+					_, isIdleP := pendingPrompt.(*protocol.SelectIdleCmdPrompt)
+					_, isBattleP := pendingPrompt.(*protocol.SelectBattleCmdPrompt)
+					if isIdleP || isBattleP {
+						pb := 0
+						if isBattleP {
+							pb = 1
+						} else if boards[ap].Phase == protocol.PhaseMain2 {
+							pb = 2
+						}
+						sKey := boards[ap].Turn*4 + pb
+						if sKey != lastSnapKey[ap] && len(duelSnaps) < 40 {
+							lastSnapKey[ap] = sKey
+							omni := buildOmniscientBoard(boards[0], boards[1])
+							duelSnaps = append(duelSnaps, ptieSnapshot{
+								Player:      ap,
+								Turn:        boards[ap].Turn,
+								Archetype:   seatBots[ap].name,
+								Features:    search.ExtractVisibleGBDTFeatures(boards[ap], ap, lookup, seatBots[ap].engine.BeliefTracker()),
+								LinearScore: search.ScoreBoardLinear(boards[ap], ap, lookup),
+								OracleScore: search.ScoreBoardLinear(omni, ap, lookup),
+							})
+						}
+					}
+				}
 				if traceWriter != nil {
 					oppArch := ""
 					if liveCtxs[ap] != nil {
@@ -599,6 +632,9 @@ func playMatch(
 		if traceWriter != nil {
 			_ = traceWriter.Close()
 		}
+		if cfg.datasetWriter != nil && len(duelSnaps) > 0 {
+			cfg.datasetWriter.FlushDuel(fmt.Sprintf("%s_g%03d", replayPrefix, g), winner, duelSnaps)
+		}
 		turns := boards[0].Turn
 		lp0 := boards[0].Players[0].LP
 		lp1 := boards[0].Players[1].LP
@@ -633,6 +669,7 @@ func playMatch(
 				pairOutcomeFirst = gameResultA
 			} else {
 				sum := pairOutcomeFirst + gameResultA
+				out.pairDeltas = append(out.pairDeltas, sum)
 				switch {
 				case sum > 0:
 					out.pairSweepsA++
@@ -696,6 +733,9 @@ func main() {
 	configB := flag.String("config-b", "", "Optional search_config.json snapshot path for Bot B (1v1)")
 	weightsA := flag.String("weights-a", "", "Optional eval_weights.json snapshot path for Bot A (1v1 / gauntlet)")
 	weightsB := flag.String("weights-b", "", "Optional eval_weights.json snapshot path for Bot B (1v1)")
+	gbdtA := flag.String("gbdt-a", "", "Optional eval_gbdt.json path for Bot A ('none' disables auto-loaded GBDT)")
+	gbdtB := flag.String("gbdt-b", "", "Optional eval_gbdt.json path for Bot B ('none' disables auto-loaded GBDT)")
+	exportDataset := flag.String("export-dataset", "", "Optional JSONL output path to export PTIE-labeled training states")
 	gauntletDir := flag.String("gauntlet-dir", "", "Optional directory of historical search_config/eval_weights .json snapshots to run a league gauntlet against")
 	mineOut := flag.String("mine-out", "", "Optional output path (e.g. ./data/replay_priors.json) to auto-mine saved replays after the match")
 	mineMerge := flag.Bool("mine-merge", true, "Merge into existing -mine-out replay_priors.json when mining")
@@ -791,6 +831,20 @@ func main() {
 		oppProfiles = catalog.BuildOppDeckProfiles(lookup, *format)
 	}
 
+	var datasetWriter *ptieDatasetWriter
+	if strings.TrimSpace(*exportDataset) != "" {
+		dw, dwErr := newPTIEDatasetWriter(*exportDataset)
+		if dwErr != nil {
+			log.Fatalf("newPTIEDatasetWriter(%q): %v", *exportDataset, dwErr)
+		}
+		datasetWriter = dw
+		defer func() {
+			rows := datasetWriter.Rows()
+			_ = datasetWriter.Close()
+			fmt.Printf("  Exported PTIE dataset    : %d rows -> %s\n", rows, *exportDataset)
+		}()
+	}
+
 	isRoundRobin := strings.TrimSpace(*rosterCSV) != "" || *topMeta > 0
 	totalSaved := 0
 
@@ -868,15 +922,16 @@ func main() {
 						engine: search.NewEngine(pool, lookup, search.Config{ThinkBudget: *think, MaxWorkers: workersPerBot}),
 					}
 					mres := playMatch(ctx, env, lookup, oppProfiles, botA, botB, matchConfig{
-						games:       *games,
-						swapFirst:   *swapFirst,
-						pairedSeeds: *paired,
-						maxSteps:    *maxSteps,
-						gameTimeout: *gameTimeout,
-						baseSeed:    *seed + uint64(job.matchNum)*100003,
-						replayDir:   *replayDir,
-						traceDir:    *traceDir,
-						verbose:     *verbose,
+						games:         *games,
+						swapFirst:     *swapFirst,
+						pairedSeeds:   *paired,
+						maxSteps:      *maxSteps,
+						gameTimeout:   *gameTimeout,
+						baseSeed:      *seed + uint64(job.matchNum)*100003,
+						replayDir:     *replayDir,
+						traceDir:      *traceDir,
+						datasetWriter: datasetWriter,
+						verbose:       *verbose,
 					}, fmt.Sprintf("rr_m%02d", job.matchNum))
 
 					mu.Lock()
@@ -967,28 +1022,35 @@ func main() {
 		}
 
 		if *tuneSPSA || *tuneNTBEA {
-			baseCfg := search.Config{ThinkBudget: budgetA, PWConstant: *pwA, BeamWidth: *beamA}
-			baseW := lookup.Weights()
+			baseCfg := buildSearchConfigWithSnapshot(search.Config{ThinkBudget: budgetA, PWConstant: *pwA, BeamWidth: *beamA}, *configA)
+			tuneLookupA := cloneLookupWithWeights(lookup, *weightsA)
+			tuneLookupB := cloneLookupWithWeights(lookup, *weightsB)
+			cfgB := buildSearchConfigWithSnapshot(search.Config{ThinkBudget: budgetB, PWConstant: *pwB, BeamWidth: *beamB}, *configB)
+			tuneDeckA := deckA.Clone()
+			tuneDeckB := deckB.Clone()
+			baseW := tuneLookupA.Weights()
 			evalCounter := uint64(0)
 			evalCandidate := func(candCfg search.Config, candW *search.EvalWeights) float64 {
 				evalCounter++
-				origW := lookup.EvalWeights
+				origW := tuneLookupA.EvalWeights
 				if candW != nil {
-					lookup.EvalWeights = candW
+					tuneLookupA.EvalWeights = candW
 				}
-				defer func() { lookup.EvalWeights = origW }()
-				cBotA := arenaBot{name: nameA, deck: deckA, engine: search.NewEngine(poolForThink(pool, candCfg.ThinkBudget), lookup, candCfg)}
-				cBotB := arenaBot{name: nameB, deck: deckB, engine: search.NewEngine(poolForThink(pool, budgetB), lookup, search.Config{ThinkBudget: budgetB, PWConstant: *pwB, BeamWidth: *beamB})}
+				defer func() { tuneLookupA.EvalWeights = origW }()
+				cBotA := arenaBot{name: nameA, deck: tuneDeckA, engine: search.NewEngine(poolForThink(pool, candCfg.ThinkBudget), tuneLookupA, candCfg)}
+				cBotB := arenaBot{name: nameB, deck: tuneDeckB, engine: search.NewEngine(poolForThink(pool, budgetB), tuneLookupB, cfgB)}
 				res := playMatch(ctx, env, lookup, oppProfiles, cBotA, cBotB, matchConfig{
 					games:       *games,
 					swapFirst:   *swapFirst,
 					pairedSeeds: *paired,
 					maxSteps:    *maxSteps,
 					gameTimeout: *gameTimeout,
-					baseSeed:    *seed + evalCounter*7919,
-					replayDir:   "",
-					traceDir:    "",
-					verbose:     false,
+					// Common random numbers make candidate scores comparable. Keep held-out seeds
+					// separate when validating the selected configuration.
+					baseSeed:  *seed,
+					replayDir: "",
+					traceDir:  "",
+					verbose:   false,
 				}, fmt.Sprintf("tune_%03d", evalCounter))
 				tot := res.winsA + res.winsB + res.draws
 				if tot == 0 {
@@ -1042,8 +1104,8 @@ func main() {
 			}
 		}
 
-		lookupA := cloneLookupWithWeights(lookup, *weightsA)
-		lookupB := cloneLookupWithWeights(lookup, *weightsB)
+		lookupA := cloneLookupWithOverrides(lookup, *weightsA, *configA, *gbdtA)
+		lookupB := cloneLookupWithOverrides(lookup, *weightsB, *configB, *gbdtB)
 		cfgA := buildSearchConfigWithSnapshot(search.Config{ThinkBudget: budgetA, PWConstant: *pwA, BeamWidth: *beamA}, *configA)
 		cfgB := buildSearchConfigWithSnapshot(search.Config{ThinkBudget: budgetB, PWConstant: *pwB, BeamWidth: *beamB}, *configB)
 		botA := arenaBot{
@@ -1082,15 +1144,16 @@ func main() {
 			}
 
 			mres := playMatch(ctx, env, lookup, oppProfiles, botA, botB, matchConfig{
-				games:       *games,
-				swapFirst:   *swapFirst,
-				pairedSeeds: *paired,
-				maxSteps:    *maxSteps,
-				gameTimeout: *gameTimeout,
-				baseSeed:    *seed,
-				replayDir:   *replayDir,
-				traceDir:    *traceDir,
-				verbose:     *verbose,
+				games:         *games,
+				swapFirst:     *swapFirst,
+				pairedSeeds:   *paired,
+				maxSteps:      *maxSteps,
+				gameTimeout:   *gameTimeout,
+				baseSeed:      *seed,
+				replayDir:     *replayDir,
+				traceDir:      *traceDir,
+				datasetWriter: datasetWriter,
+				verbose:       *verbose,
 			}, "arena")
 			totalSaved = mres.savedReplays
 
@@ -1115,6 +1178,34 @@ func main() {
 			}
 			if totalSaved > 0 {
 				fmt.Printf("  Saved .yrpX replays      : %d in %s\n", totalSaved, *replayDir)
+			}
+			if *paired {
+				scoreA := 0.5
+				if *games > 0 {
+					scoreA = (float64(mres.winsA) + 0.5*float64(mres.draws)) / float64(*games)
+				}
+				payload := struct {
+					WinsA       int     `json:"wins_a"`
+					WinsB       int     `json:"wins_b"`
+					Draws       int     `json:"draws"`
+					ScoreA      float64 `json:"score_a"`
+					PairSweepsA int     `json:"pair_sweeps_a"`
+					PairSweepsB int     `json:"pair_sweeps_b"`
+					PairSplits  int     `json:"pair_splits"`
+					PairDeltas  []int   `json:"pair_deltas"`
+				}{
+					WinsA:       mres.winsA,
+					WinsB:       mres.winsB,
+					Draws:       mres.draws,
+					ScoreA:      scoreA,
+					PairSweepsA: mres.pairSweepsA,
+					PairSweepsB: mres.pairSweepsB,
+					PairSplits:  mres.pairSplits,
+					PairDeltas:  mres.pairDeltas,
+				}
+				if raw, jerr := json.Marshal(payload); jerr == nil {
+					fmt.Printf("PAIRED_RESULT %s\n", raw)
+				}
 			}
 		}
 	}

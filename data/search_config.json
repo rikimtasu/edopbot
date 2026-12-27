@@ -1,10 +1,20 @@
 {
   "version": 1,
-  "generated_at": "2026-12-19T12:35:55Z",
-  "optimizer": "spsa",
+  "generated_at": "2026-12-28T01:46:00Z",
+  "optimizer": "phases1-4-400ms-v3",
   "best_win_rate": 0.5,
   "exploration_c": 1.6139999999999999,
   "pw_constant": 2.82,
   "pw_exponent": 0.548,
-  "smooth_uct_gamma": 0.182
+  "smooth_uct_gamma": 0.182,
+  "use_gumbel_root": false,
+  "gumbel_top_k": 6,
+  "gumbel_c_visit": 50.0,
+  "gumbel_c_scale": 0.12,
+  "gumbel_noise_scale": -1.0,
+  "shared_world_particles": 16,
+  "use_negative_belief_v2": true,
+  "use_subtree_cache": true,
+  "use_rollout_macro": true,
+  "gbdt_blend": 0.15
 }

@@ -455,6 +455,7 @@ type CardLookup struct {
 	Declarable       []protocol.DeclarableCard
 	ReplayPriors     *ReplayPriors
 	EvalWeights      *EvalWeights
+	GBDTModel        *GBDTModel
 	SearchConfig     *TunedSearchConfig
 	CardOverrides    *CardOverrides
 	ComboBook        *ComboBook
@@ -622,6 +623,7 @@ func LoadCardLookupWithCDB(indexDBPath, fallbackCDBPath string) (*CardLookup, er
 	}
 	priorsPath := ResolveDataAssetPath(indexDir, "replay_priors.json")
 	weightsPath := ResolveDataAssetPath(indexDir, "eval_weights.json")
+	gbdtPath := ResolveDataAssetPath(indexDir, "eval_gbdt.json")
 	searchCfgPath := ResolveDataAssetPath(indexDir, "search_config.json")
 	overridesPath := ResolveDataAssetPath(indexDir, "card_overrides.json")
 	comboBookPath := ResolveDataAssetPath(indexDir, "combo_book.json")
@@ -635,6 +637,7 @@ func LoadCardLookupWithCDB(indexDBPath, fallbackCDBPath string) (*CardLookup, er
 		Declarable:       decl,
 		ReplayPriors:     LoadReplayPriorsIfExists(priorsPath),
 		EvalWeights:      LoadEvalWeightsIfExists(weightsPath),
+		GBDTModel:        LoadGBDTModelIfExists(gbdtPath),
 		SearchConfig:     LoadSearchConfigIfExists(searchCfgPath),
 		CardOverrides:    LoadCardOverridesIfExists(overridesPath),
 		ComboBook:        LoadComboBookIfExists(comboBookPath),
@@ -729,6 +732,15 @@ func (l *CardLookup) SummonLockKind(code uint32) string {
 // ScoreBoard evaluates a visible board state from perspective (0 or 1).
 // Higher is better for perspective; terminal wins/losses return +/- 10000.
 func ScoreBoard(st *state.BoardState, perspective uint8, lookup *CardLookup) float64 {
+	blend := 0.0
+	if lookup != nil && lookup.SearchConfig != nil && lookup.SearchConfig.GBDTBlend != nil {
+		blend = *lookup.SearchConfig.GBDTBlend
+	}
+	return ScoreBoardWithWeightsAndBelief(st, perspective, lookup, lookup.Weights(), nil, blend)
+}
+
+// ScoreBoardLinear evaluates a board state using strictly the 29-weight linear evaluator (no GBDT).
+func ScoreBoardLinear(st *state.BoardState, perspective uint8, lookup *CardLookup) float64 {
 	return ScoreBoardWithWeights(st, perspective, lookup, lookup.Weights())
 }
 

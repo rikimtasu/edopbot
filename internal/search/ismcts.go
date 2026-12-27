@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"edopbot/internal/ocgcore"
@@ -19,29 +20,40 @@ import (
 
 // Config controls the time-budgeted parallel ISMCTS / heuristic search engine.
 type Config struct {
-	ThinkBudget           time.Duration
-	MaxRolloutDepth       int
-	MaxTreeDepth          int
-	MaxBranching          int
-	ExplorationC          float64
-	MaxCandidates         int
-	MaxWorkers            int
-	PWConstant            float64 // Progressive widening constant W in floor(W * (N+1)^B); 0 uses default (2.5), <0 disables.
-	PWExponent            float64 // Progressive widening exponent B in floor(W * (N+1)^B); 0 uses default (0.5), <0 disables.
-	BeamWidth             int     // Main Phase combo beam search width; 0 uses default (3), <0 disables.
-	SmoothUCTGamma        float64 // Smooth-UCT average-strategy mixing floor gamma; 0 uses default (0.15), <0 disables.
-	SmoothUCTD            float64 // Smooth-UCT decay rate d; 0 uses default (0.35).
-	GRAVERefThreshold     int     // GRAVE ancestor visit threshold; 0 uses default (16).
-	RHEAGenerations       int     // Main Phase RHEA generations; 0 uses default (6), <0 disables.
-	RHEAPopulation        int     // Main Phase RHEA population size; 0 uses default (8).
-	RHEAMaxDepth          int     // Main Phase RHEA turn-horizon depth; 0 uses default (10).
-	DisableMOISMCTS       bool    // Disable Multi-Observer ISMCTS opponent information-set table.
-	DisableLGRF           bool    // Disable Last-Good-Reply with Forgetting.
-	DisableGRAVE          bool    // Disable Generalized RAVE (GRAVE) blending.
-	DisableRHEA           bool    // Disable Rolling Horizon Evolutionary Algorithm Main Phase search.
-	DisableBeliefTracking bool    // Disable Bayesian pass-window belief tracking & weighted determinizations.
-	Seed                  uint64
-	RetainLastTree        bool
+	ThinkBudget             time.Duration
+	MaxRolloutDepth         int
+	MaxTreeDepth            int
+	MaxBranching            int
+	ExplorationC            float64
+	MaxCandidates           int
+	MaxWorkers              int
+	PWConstant              float64 // Progressive widening constant W in floor(W * (N+1)^B); 0 uses default (2.5), <0 disables.
+	PWExponent              float64 // Progressive widening exponent B in floor(W * (N+1)^B); 0 uses default (0.5), <0 disables.
+	BeamWidth               int     // Main Phase combo beam search width; 0 uses default (3), <0 disables.
+	SmoothUCTGamma          float64 // Smooth-UCT average-strategy mixing floor gamma; 0 uses default (0.15), <0 disables.
+	SmoothUCTD              float64 // Smooth-UCT decay rate d; 0 uses default (0.35).
+	GRAVERefThreshold       int     // GRAVE ancestor visit threshold; 0 uses default (16).
+	RHEAGenerations         int     // Main Phase RHEA generations; 0 uses default (6), <0 disables.
+	RHEAPopulation          int     // Main Phase RHEA population size; 0 uses default (8).
+	RHEAMaxDepth            int     // Main Phase RHEA turn-horizon depth; 0 uses default (10).
+	DisableMOISMCTS         bool    // Disable Multi-Observer ISMCTS opponent information-set table.
+	DisableLGRF             bool    // Disable Last-Good-Reply with Forgetting.
+	DisableGRAVE            bool    // Disable Generalized RAVE (GRAVE) blending.
+	DisableRHEA             bool    // Disable Rolling Horizon Evolutionary Algorithm Main Phase search.
+	DisableBeliefTracking   bool    // Disable Bayesian pass-window belief tracking & weighted determinizations.
+	UseGumbelRoot           bool    // Enable Paired-World Gumbel-Top-k Sequential Halving at root.
+	DisableGumbelRoot       bool    // Explicitly disable Gumbel root even if search_config.json enables it.
+	GumbelTopK              int     // Root Gumbel top-k candidate count (0 uses default 8).
+	GumbelCVisit            float64 // Gumbel sigma(q) visit offset (0 uses default 50.0).
+	GumbelCScale            float64 // Gumbel sigma(q) scale factor (0 uses default 1.0).
+	GumbelNoiseScale        float64 // Gumbel noise multiplier tau (0 uses default 0.25; <0 disables noise deterministically).
+	SharedWorldParticles    int     // Shared opponent-hand determinizations K for common-random-numbers pairing (0 uses default 8).
+	DisableNegativeBeliefV2 bool    // Disable Phase 2 v2 negative-evidence likelihoods, draw recovery, and particle pool.
+	DisableSubtreeCache     bool    // Disable Phase 3 intra-turn TurnTreeCache subtree reuse.
+	DisableRolloutMacro     bool    // Disable Phase 3 rollout micro-prompt macro-collapse.
+	GBDTBlend               float64 // Phase 4 GBDT leaf evaluator blend alpha in (0,1]; 0 uses default, <0 disables GBDT.
+	Seed                    uint64
+	RetainLastTree          bool
 }
 
 // CandidateEval summarizes a root move evaluated by ISMCTS, including its EV delta vs. the chosen move.
@@ -101,6 +113,7 @@ type Engine struct {
 	moTable         *moObserverTable
 	lgr             *lgrTable
 	belief          *BeliefTracker
+	treeCache       *TurnTreeCache
 }
 
 type pvStep struct {
@@ -258,6 +271,8 @@ func NewEngine(pool *ocgcore.WorkerPool, lookup *CardLookup, cfg Config) *Engine
 		cfg.Seed = 0x517cc1b727220a95
 	}
 	allPool, monPool, stPool := buildOppFallbackPools(lookup)
+	bt := NewBeliefTracker()
+	bt.SetNegativeBeliefV2(!cfg.DisableNegativeBeliefV2)
 	return &Engine{
 		pool:            pool,
 		lookup:          lookup,
@@ -273,7 +288,8 @@ func NewEngine(pool *ocgcore.WorkerPool, lookup *CardLookup, cfg Config) *Engine
 		ngramStats:      make(map[string]histEntry),
 		moTable:         newMOObserverTable(),
 		lgr:             newLGRTable(),
-		belief:          NewBeliefTracker(),
+		belief:          bt,
+		treeCache:       NewTurnTreeCache(),
 	}
 }
 
@@ -302,6 +318,7 @@ func (e *Engine) ResetSearchMemory() {
 	e.moTable.Reset()
 	e.lgr.Reset()
 	e.belief.Reset()
+	e.treeCache.Reset()
 
 	e.lastTreeMu.Lock()
 	e.lastRoot = nil
@@ -981,7 +998,13 @@ func (e *Engine) ChooseAction(
 		children: make(map[string]*mctsNode, len(rootEdges)),
 		player:   rootPerspective,
 	}
-	e.warmStartRoot(root, rootEdges, previous)
+	if !e.cfg.DisableSubtreeCache && e.treeCache != nil {
+		if !e.treeCache.LookupAndPromote(root, st, prompt, rootEdges, perspective) {
+			e.warmStartRoot(root, rootEdges, previous)
+		}
+	} else {
+		e.warmStartRoot(root, rootEdges, previous)
+	}
 
 	workers := chooseWorkerCount(e.pool.Size(), thinkBudget)
 	if e.cfg.MaxWorkers > 0 && workers > e.cfg.MaxWorkers {
@@ -1011,6 +1034,94 @@ func (e *Engine) ChooseAction(
 	}
 	runConcurrentBeam := useShadow && isIdlePrompt && e.cfg.BeamWidth > 0 && workers >= 2 && thinkBudget >= 130*time.Millisecond && len(rootEdges) >= 3
 	runConcurrentRHEA := useShadow && isIdlePrompt && !e.cfg.DisableRHEA && e.cfg.RHEAGenerations >= 0 && workers >= 3 && thinkBudget >= 220*time.Millisecond && len(rootEdges) >= 3 && (st == nil || st.Turn <= 2 || st.Phase == protocol.PhaseMain1)
+
+	if e.useGumbelRootEnabled() && len(rootEdges) >= 2 && !isClearLethalPrompt(prompt, st, e.lookup) {
+		bestResp, bestKey, bestScore, gSims, gCands := e.runGumbelRootSearch(
+			searchCtx,
+			waitCtx,
+			thinkBudget,
+			start,
+			root,
+			rootEdges,
+			rootPerspective,
+			useReplay,
+			replayCfg,
+			actionLog,
+			st,
+			idlePrompt,
+			battlePrompt,
+			swap,
+			liveCtx,
+			oppPool,
+			preInferredMain,
+			hasPreInferred,
+			decl,
+			workers,
+			tt,
+			moTable,
+			runConcurrentBeam,
+			runConcurrentRHEA,
+			turn,
+		)
+		treeMu.Lock()
+		e.lastTreeMu.Lock()
+		if e.cfg.RetainLastTree {
+			e.lastRoot = root
+		} else {
+			e.lastRoot = nil
+		}
+		e.lastTreeMu.Unlock()
+		maxDepth, _, _ := treeStats(root)
+		futurePlan := extractPrincipalVariation(root, rootPerspective, 10)
+		treeMu.Unlock()
+
+		if gSims == 0 {
+			e.rememberChosen(root, rootEdges[0].key, turn)
+			return SearchResult{
+				Response: rootEdges[0].rootResp,
+				Score:    rootEdges[0].rawPrior,
+				Elapsed:  time.Since(start),
+			}, nil
+		}
+		if isIdlePrompt && st != nil && len(st.CurrentChain) == 0 && len(futurePlan) > 0 && futurePlan[0].actionKey == bestKey {
+			e.setActivePlan(futurePlan[1:], turn, opponentActivity)
+		} else {
+			e.setActivePlan(nil, turn, opponentActivity)
+		}
+		if !e.cfg.DisableSubtreeCache && e.treeCache != nil {
+			e.treeCache.Store(root, bestKey, st, prompt, perspective)
+		}
+		e.rememberChosen(root, bestKey, turn)
+		return SearchResult{
+			Response:    bestResp,
+			Score:       bestScore,
+			Simulations: gSims,
+			MaxDepth:    maxDepth,
+			Elapsed:     time.Since(start),
+			Candidates:  gCands,
+		}, nil
+	}
+
+	// Phase 1+2 Stratified Opponent-Hand Particle Bank:
+	// Pre-sample K opponent hidden hands via Phase 2's systematic resampling over the P=32
+	// Bayesian particle pool, while keeping each episode's deck shuffle and ocgcore RNG fresh
+	// so heavy draw/search combo decks never overfit to a handful of frozen deck orders.
+	var sharedOppHands [][]uint32
+	var sharedHandIdx int64 = -1
+	if useShadow && !e.cfg.DisableBeliefTracking && e.belief != nil && e.cfg.SharedWorldParticles > 0 {
+		me := uint8(0)
+		if idlePrompt != nil {
+			me = idlePrompt.Player() & 0x1
+		} else if battlePrompt != nil {
+			me = battlePrompt.Player() & 0x1
+		}
+		stateHash := uint64(0)
+		if st != nil {
+			stateHash = st.StateHash()
+		}
+		worldRNG := rand.New(rand.NewSource(int64(e.cfg.Seed ^ stateHash ^ uint64(turn+1)*0x9e3779b97f4a7c15)))
+		sharedOppHands = e.sampleSharedOpponentHandsForState(st, me, oppPool, preInferredMain, e.cfg.SharedWorldParticles, worldRNG)
+	}
 
 	// Pass waitCtx (ThinkBudget + bounded grace) to RunParallel so active workers can finish
 	// their in-flight episode cleanly after searchCtx expires, without ever blocking indefinitely
@@ -1086,7 +1197,12 @@ func (e *Engine) ChooseAction(
 				break
 			}
 
-			didSetup := e.runTreeEpisodeWithTables(
+			var epOpts *treeEpisodeOptions
+			if len(sharedOppHands) > 0 {
+				wi := int(atomic.AddInt64(&sharedHandIdx, 1) % int64(len(sharedOppHands)))
+				epOpts = &treeEpisodeOptions{forcedOppHiddenHand: sharedOppHands[wi]}
+			}
+			didSetup := e.runTreeEpisodeWithOpts(
 				searchCtx,
 				env,
 				&treeMu,
@@ -1109,6 +1225,7 @@ func (e *Engine) ChooseAction(
 				hasPreInferred,
 				decl,
 				rng,
+				epOpts,
 			)
 			if !didSetup && searchCtx.Err() == nil {
 				treeMu.Lock()
@@ -1281,6 +1398,9 @@ func (e *Engine) ChooseAction(
 		e.setActivePlan(futurePlan[1:], turn, opponentActivity)
 	} else {
 		e.setActivePlan(nil, turn, opponentActivity)
+	}
+	if !e.cfg.DisableSubtreeCache && e.treeCache != nil {
+		e.treeCache.Store(root, bestKey, st, prompt, perspective)
 	}
 	e.rememberChosen(root, bestKey, turn)
 	return SearchResult{
@@ -1569,6 +1689,76 @@ func (e *Engine) runTreeEpisodeWithInferred(
 	)
 }
 
+type treeEpisodeOptions struct {
+	preBuiltShadow      *ocgcore.StateConfig
+	forcedOppHiddenHand []uint32
+	forcedRootKey       string
+	onRootReturn        func(rootKey string, rawVal, normQ float64)
+}
+
+func selectForcedRootChild(
+	treeMu *sync.Mutex,
+	root *mctsNode,
+	curPlayer uint8,
+	edges []legalEdge,
+	forcedKey string,
+	promptType uint8,
+	stateHash uint64,
+) (*mctsNode, legalEdge, bool, bool) {
+	var target legalEdge
+	found := false
+	for _, ed := range edges {
+		if ed.key == forcedKey {
+			target = ed
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, legalEdge{}, false, false
+	}
+	treeMu.Lock()
+	defer treeMu.Unlock()
+	root.player = curPlayer
+	root.promptType = promptType
+	if root.children == nil {
+		root.children = make(map[string]*mctsNode, len(edges))
+	}
+	for _, ed := range edges {
+		if ch, exists := root.children[ed.key]; exists {
+			ch.availVisits++
+		}
+	}
+	if ch, exists := root.children[target.key]; exists {
+		ch.inFlight++
+		if ch.expectedStateHash == 0 {
+			ch.expectedStateHash = stateHash
+		}
+		return ch, target, false, true
+	}
+	sample := target.rootResp
+	if len(sample) == 0 {
+		sample = target.execResp
+	}
+	ch := &mctsNode{
+		parent:            root,
+		key:               target.key,
+		player:            curPlayer,
+		inFlight:          1,
+		availVisits:       1,
+		prior:             target.prob,
+		rawPrior:          target.rawPrior,
+		sampleResp:        sample,
+		expectedStateHash: stateHash,
+		promptType:        promptType,
+		actionPlayer:      curPlayer,
+		hasActionPlayer:   true,
+		actionPromptType:  promptType,
+	}
+	root.children[target.key] = ch
+	return ch, target, true, true
+}
+
 func (e *Engine) runTreeEpisodeWithTables(
 	ctx context.Context,
 	env *ocgcore.Env,
@@ -1592,6 +1782,50 @@ func (e *Engine) runTreeEpisodeWithTables(
 	hasPreInferred bool,
 	decl []protocol.DeclarableCard,
 	rng *rand.Rand,
+) bool {
+	return e.runTreeEpisodeWithOpts(
+		ctx, env, treeMu, tt, moTable, root, totalSim, rootEdges, rootPerspective,
+		useReplay, replayCfg, actionLog, st, idlePrompt, battlePrompt,
+		swap, liveCtx, oppPool, preInferredMain, hasPreInferred, decl, rng, nil,
+	)
+}
+
+func (e *Engine) evalLeaf(st *state.BoardState, perspective uint8) float64 {
+	var bt *BeliefTracker
+	if e != nil && !e.cfg.DisableBeliefTracking {
+		bt = e.belief
+	}
+	blend := 0.0
+	if e != nil {
+		blend = e.cfg.GBDTBlend
+	}
+	return ScoreBoardWithWeightsAndBelief(st, perspective, e.lookup, e.lookup.Weights(), bt, blend)
+}
+
+func (e *Engine) runTreeEpisodeWithOpts(
+	ctx context.Context,
+	env *ocgcore.Env,
+	treeMu *sync.Mutex,
+	tt *searchTT,
+	moTable *moObserverTable,
+	root *mctsNode,
+	totalSim *int,
+	rootEdges []legalEdge,
+	rootPerspective uint8,
+	useReplay bool,
+	replayCfg *ocgcore.DuelConfig,
+	actionLog [][]byte,
+	st *state.BoardState,
+	idlePrompt *protocol.SelectIdleCmdPrompt,
+	battlePrompt *protocol.SelectBattleCmdPrompt,
+	swap uint8,
+	liveCtx *LiveContext,
+	oppPool []uint32,
+	preInferredMain []uint32,
+	hasPreInferred bool,
+	decl []protocol.DeclarableCard,
+	rng *rand.Rand,
+	opts *treeEpisodeOptions,
 ) bool {
 	var (
 		duel             *ocgcore.Duel
@@ -1637,7 +1871,14 @@ func (e *Engine) runTreeEpisodeWithTables(
 			return false
 		}
 
-		sCfg := e.buildShadowStateConfigWithInferred(st, me, swap, canBP, liveCtx, oppPool, preInferredMain, hasPreInferred, rng)
+		var sCfg ocgcore.StateConfig
+		if opts != nil && opts.preBuiltShadow != nil {
+			sCfg = *opts.preBuiltShadow
+		} else if opts != nil && len(opts.forcedOppHiddenHand) > 0 {
+			sCfg = e.buildShadowStateConfigWithHandOverride(st, me, swap, canBP, liveCtx, oppPool, preInferredMain, hasPreInferred, opts.forcedOppHiddenHand, rng)
+		} else {
+			sCfg = e.buildShadowStateConfigWithInferred(st, me, swap, canBP, liveCtx, oppPool, preInferredMain, hasPreInferred, rng)
+		}
 		duel, err = env.NewDuelFromState(sCfg)
 		if err != nil {
 			return false
@@ -1798,6 +2039,9 @@ func (e *Engine) runTreeEpisodeWithTables(
 			if !e.cfg.DisableLGRF && e.lgr != nil {
 				e.lgr.RecordSequence(actionTrace, rootPerspective, episodeVal)
 			}
+			if opts != nil && opts.onRootReturn != nil && len(visited) > 0 {
+				opts.onRootReturn(visited[0].key, episodeVal, normalizeQ(episodeVal))
+			}
 		}
 	}()
 
@@ -1805,6 +2049,8 @@ func (e *Engine) runTreeEpisodeWithTables(
 	rootSimTurn := simState.Turn
 	rootSimTurnPlayer := simState.TurnPlayer & 0x1
 	var prev2, prev1, prevAny string
+	macroCollapsedTree := 0
+	const maxMacroCollapseTree = 12
 	for depth := 0; depth < e.cfg.MaxTreeDepth; depth++ {
 		var (
 			curPlayer  uint8
@@ -1828,7 +2074,7 @@ func (e *Engine) runTreeEpisodeWithTables(
 			if res.Status == ocgcore.StatusEnd {
 				simState.Winner = int8(res.Winner)
 				simState.WinReason = res.WinReason
-				episodeVal = ScoreBoard(simState, rootPerspective, e.lookup)
+				episodeVal = e.evalLeaf(simState, rootPerspective)
 				completed = true
 				return true
 			}
@@ -1845,6 +2091,28 @@ func (e *Engine) runTreeEpisodeWithTables(
 				recordFailure = true
 				return true
 			}
+			// Phase 3 micro-prompt macro-collapse inside tree (depth >= 1): short-circuit forced
+			// or unambiguous micro-prompts without consuming a tree-depth ply or allocating nodes.
+			if !e.cfg.DisableRolloutMacro && macroCollapsedTree < maxMacroCollapseTree {
+				if fastResp, collapsed := tryMacroCollapsePrompt(pr, simState, e.lookup); collapsed {
+					macroCollapsedTree++
+					if err := duel.Respond(fastResp); err != nil {
+						recordFailure = true
+						return true
+					}
+					res, err = duel.Step()
+					if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
+						recordFailure = true
+						return true
+					}
+					if err := simState.ApplyBatchWithDialect(res.Messages, duel.ProtocolDialect()); err != nil {
+						recordFailure = true
+						return true
+					}
+					depth--
+					continue
+				}
+			}
 			curPlayer = pr.Player() & 0x1
 			promptType = pr.MsgType()
 			stateHash = simState.StateHash()
@@ -1856,6 +2124,25 @@ func (e *Engine) runTreeEpisodeWithTables(
 			resps = filterBlockedBattleResponses(pr, resps, simState, blockedAttackers)
 			if replayCfg == nil {
 				resps = filterShadowSummonLockResponses(pr, resps, simState, e.lookup)
+			}
+			// Also macro-collapse any single-legal-response prompt inside the tree.
+			if !e.cfg.DisableRolloutMacro && len(resps) == 1 && macroCollapsedTree < maxMacroCollapseTree {
+				macroCollapsedTree++
+				if err := duel.Respond(resps[0]); err != nil {
+					recordFailure = true
+					return true
+				}
+				res, err = duel.Step()
+				if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
+					recordFailure = true
+					return true
+				}
+				if err := simState.ApplyBatchWithDialect(res.Messages, duel.ProtocolDialect()); err != nil {
+					recordFailure = true
+					return true
+				}
+				depth--
+				continue
 			}
 			edges = e.buildPromptEdgesFromResps(pr, resps, simState, e.cfg.MaxBranching)
 			if len(edges) == 0 {
@@ -1885,26 +2172,36 @@ func (e *Engine) runTreeEpisodeWithTables(
 				effSmoothGamma = 0.45
 			}
 		}
-		child, chosen, expanded, ok := selectOrExpandChild(treeMu, curNode, curPlayer, edges, rootPerspective, effC,
-			childSelectionContext{
-				promptType:     promptType,
-				stateHash:      stateHash,
-				historyMean:    e.historyMean,
-				prev2:          prev2,
-				prev1:          prev1,
-				prevAny:        prevAny,
-				nstMean:        e.nstMean,
-				lgrLookup:      lgrLookupFn,
-				moLookup:       moLookupFn,
-				pwConst:        e.cfg.PWConstant,
-				pwExp:          e.cfg.PWExponent,
-				smoothGamma:    effSmoothGamma,
-				smoothD:        e.cfg.SmoothUCTD,
-				graveRefThresh: e.cfg.GRAVERefThreshold,
-				enableGRAVE:    !e.cfg.DisableGRAVE,
-				rng:            rng,
-				ttLookup:       ttLookupFn,
-			})
+		var (
+			child    *mctsNode
+			chosen   legalEdge
+			expanded bool
+			ok       bool
+		)
+		if depth == 0 && opts != nil && opts.forcedRootKey != "" {
+			child, chosen, expanded, ok = selectForcedRootChild(treeMu, curNode, curPlayer, edges, opts.forcedRootKey, promptType, stateHash)
+		} else {
+			child, chosen, expanded, ok = selectOrExpandChild(treeMu, curNode, curPlayer, edges, rootPerspective, effC,
+				childSelectionContext{
+					promptType:     promptType,
+					stateHash:      stateHash,
+					historyMean:    e.historyMean,
+					prev2:          prev2,
+					prev1:          prev1,
+					prevAny:        prevAny,
+					nstMean:        e.nstMean,
+					lgrLookup:      lgrLookupFn,
+					moLookup:       moLookupFn,
+					pwConst:        e.cfg.PWConstant,
+					pwExp:          e.cfg.PWExponent,
+					smoothGamma:    effSmoothGamma,
+					smoothD:        e.cfg.SmoothUCTD,
+					graveRefThresh: e.cfg.GRAVERefThreshold,
+					enableGRAVE:    !e.cfg.DisableGRAVE,
+					rng:            rng,
+					ttLookup:       ttLookupFn,
+				})
+		}
 		if !ok {
 			recordFailure = true
 			return true
@@ -2350,14 +2647,22 @@ func (e *Engine) runRolloutWithDepthAndNST(
 ) (float64, bool, bool, []string) {
 	var selfMoves []string
 
-	stepPrompt := func(pr protocol.Prompt) ([]byte, bool) {
+	stepPrompt := func(pr protocol.Prompt) ([]byte, bool, bool) {
+		if !e.cfg.DisableRolloutMacro {
+			if fastResp, collapsed := tryMacroCollapsePrompt(pr, simState, e.lookup); collapsed {
+				return fastResp, true, true
+			}
+		}
 		resps, err := LegalResponsesForSearch(pr, simState, e.lookup)
 		if err != nil || len(resps) == 0 {
-			return nil, false
+			return nil, false, false
 		}
 		resps = filterBlockedBattleResponses(pr, resps, simState, blockedAttackers)
 		if isShadow {
 			resps = filterShadowSummonLockResponses(pr, resps, simState, e.lookup)
+		}
+		if !e.cfg.DisableRolloutMacro && len(resps) == 1 {
+			return resps[0], true, true
 		}
 
 		var nstBonusFn func(actionKey string) float64
@@ -2374,7 +2679,7 @@ func (e *Engine) runRolloutWithDepthAndNST(
 			selfMoves = append(selfMoves, key)
 			prev2, prev1 = prev1, key
 		}
-		return choice, true
+		return choice, true, false
 	}
 
 	// Zero-horizon-bias Turn-End rollout: run our current turn to completion (up to selfTurnCap plies,
@@ -2388,6 +2693,8 @@ func (e *Engine) runRolloutWithDepthAndNST(
 		selfTurnCap = 18
 	}
 
+	macroCollapsedRollout := 0
+	const maxMacroCollapseRollout = 24
 	for depth := 0; depth < selfTurnCap; depth++ {
 		if res.Status == ocgcore.StatusEnd {
 			simState.Winner = int8(res.Winner)
@@ -2411,7 +2718,7 @@ func (e *Engine) runRolloutWithDepthAndNST(
 		if !ok {
 			return 0, false, true, selfMoves
 		}
-		choice, ok := stepPrompt(pr)
+		choice, ok, collapsed := stepPrompt(pr)
 		if !ok {
 			return 0, false, true, selfMoves
 		}
@@ -2427,6 +2734,10 @@ func (e *Engine) runRolloutWithDepthAndNST(
 		if err := simState.ApplyBatchWithDialect(res.Messages, dialect); err != nil {
 			return 0, false, true, selfMoves
 		}
+		if collapsed && macroCollapsedRollout < maxMacroCollapseRollout {
+			macroCollapsedRollout++
+			depth--
+		}
 	}
 
 	const maxChainGracePlies = 8
@@ -2439,7 +2750,7 @@ func (e *Engine) runRolloutWithDepthAndNST(
 		if !ok {
 			return 0, false, true, selfMoves
 		}
-		choice, ok := stepPrompt(pr)
+		choice, ok, _ := stepPrompt(pr)
 		if !ok {
 			return 0, false, true, selfMoves
 		}
@@ -2476,7 +2787,7 @@ func (e *Engine) runRolloutWithDepthAndNST(
 			return 0, false, true, selfMoves
 		}
 	}
-	return ScoreBoard(simState, perspective, e.lookup), true, false, selfMoves
+	return e.evalLeaf(simState, perspective), true, false, selfMoves
 }
 
 func sampleTopKRolloutResponse(prompt protocol.Prompt, responses [][]byte, st *state.BoardState, lookup *CardLookup, rng *rand.Rand) []byte {
@@ -3395,6 +3706,21 @@ func (e *Engine) buildShadowStateConfigWithInferred(
 	hasPreInferred bool,
 	rng *rand.Rand,
 ) ocgcore.StateConfig {
+	return e.buildShadowStateConfigWithHandOverride(st, me, swap, canBP, liveCtx, oppPool, preInferredMain, hasPreInferred, nil, rng)
+}
+
+func (e *Engine) buildShadowStateConfigWithHandOverride(
+	st *state.BoardState,
+	me uint8,
+	swap uint8,
+	canBP bool,
+	liveCtx *LiveContext,
+	oppPool []uint32,
+	preInferredMain []uint32,
+	hasPreInferred bool,
+	forcedOppHiddenHand []uint32,
+	rng *rand.Rand,
+) ocgcore.StateConfig {
 	flags := protocol.DuelModeMR5
 	if canBP {
 		flags |= protocol.DuelAttackFirstTurn
@@ -3526,9 +3852,32 @@ func (e *Engine) buildShadowStateConfigWithInferred(
 	if e.cfg.DisableBeliefTracking {
 		handBelief = nil
 	}
-	sampledOppHand, remainingHandInventory := sampleHiddenOpponentHand(
-		handInventory, hiddenOppSlots, visibleOppCodes, pinnedHand, handBelief, rp, rng,
-	)
+	var sampledOppHand, remainingHandInventory []uint32
+	if len(forcedOppHiddenHand) > 0 && hiddenOppSlots > 0 {
+		sampledOppHand = append([]uint32(nil), forcedOppHiddenHand...)
+		if len(sampledOppHand) > hiddenOppSlots {
+			sampledOppHand = sampledOppHand[:hiddenOppSlots]
+		}
+		remainingHandInventory = append([]uint32(nil), handInventory...)
+		removeCard := func(code uint32) {
+			for i, cand := range remainingHandInventory {
+				if cand == code {
+					remainingHandInventory = append(remainingHandInventory[:i], remainingHandInventory[i+1:]...)
+					return
+				}
+			}
+		}
+		for _, c := range visibleOppCodes {
+			removeCard(c)
+		}
+		for _, c := range sampledOppHand {
+			removeCard(c)
+		}
+	} else {
+		sampledOppHand, remainingHandInventory = sampleHiddenOpponentHand(
+			handInventory, hiddenOppSlots, visibleOppCodes, pinnedHand, handBelief, rp, rng,
+		)
+	}
 	if len(inferredDeck) > 0 {
 		inferredDeck = remainingHandInventory
 	}

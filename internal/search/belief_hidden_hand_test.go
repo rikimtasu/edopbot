@@ -114,6 +114,26 @@ func TestBeliefTrackerPassWindowWithSingleUnknownCard(t *testing.T) {
 	}
 }
 
+func TestProtocolObserverDisablesCoarsePassInference(t *testing.T) {
+	const ash uint32 = 14558127
+	tracker := NewBeliefTracker()
+	st := state.NewBoardState()
+	st.SelfPlayer = 0
+	st.Turn = 1
+	st.TurnPlayer = 0
+	st.Players[1].Hand = []state.CardInstance{{Code: 0}}
+	tracker.ObserveProtocolMsg(protocol.RawMsg{Type: protocol.MsgDraw}, protocol.DialectEDOPro, st, 0, nil)
+	tracker.ObserveStateDelta(st, 0, nil)
+
+	// The protocol stream did not contain a tracked search/summon window. A generic action delta
+	// must not invent one after exact protocol observation is active.
+	st.SelfActionsThisTurn++
+	tracker.ObserveStateDelta(st, 0, nil)
+	if got := tracker.Weight(ash); got != 1 {
+		t.Fatalf("unrelated state delta changed Ash likelihood despite protocol observation: %.3f", got)
+	}
+}
+
 func TestSelectChainHintTimingDoesNotEnterActionFeatures(t *testing.T) {
 	base := &protocol.SelectChainPrompt{
 		PlayerID: 0,

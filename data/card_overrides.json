@@ -124,7 +124,11 @@
     },
     "35261759": {
       "name": "Pot of Desires",
-      "prefer_after": [73628505, 32807846, 81439173],
+      "prefer_after": [
+        73628505,
+        32807846,
+        81439173
+      ],
       "note": "Resolve deck searches and Foolish Burial before banishing 10"
     },
     "42141493": {
@@ -176,6 +180,309 @@
       "threat_bonus": 4.5,
       "sacrifice_cost_bonus": 5.0,
       "note": "Non-OPT quick full-field send wipe; highest threat and retention priority"
+    },
+    "42302563": {
+      "name": "Elfnote Seraphim Strelitzia",
+      "threat_bonus": 3.5,
+      "sacrifice_cost_bonus": 3.5,
+      "note": "3000 ATK center-zone Elfnote Synchro payoff boss; retain and prioritize removal"
+    },
+    "5559570": {
+      "name": "Elfnote June Pride",
+      "must_negate_before_effect": true,
+      "threat_bonus": 3.8,
+      "sacrifice_cost_bonus": 3.5,
+      "note": "Center-zone Elfnote Synchro floodgate/protection boss"
+    },
+    "67680512": {
+      "name": "Unchained Soul of Rage",
+      "must_negate_before_effect": true,
+      "threat_bonus": 3.8,
+      "sacrifice_cost_bonus": 3.5,
+      "note": "Opponent-turn Quick Link-off removal; neutralize before Battle/Main combo"
+    },
+    "29479265": {
+      "name": "Unchained Abomination",
+      "threat_bonus": 3.5,
+      "sacrifice_cost_bonus": 3.5,
+      "note": "Multi-destruction Link-4 boss; remove or negate early"
+    },
+    "33760966": {
+      "name": "Dracotail Arthalion",
+      "must_negate_before_effect": true,
+      "threat_bonus": 3.8,
+      "sacrifice_cost_bonus": 3.5,
+      "note": "Multi-bounce + GY recursion Fusion boss; negate on summon"
+    },
+    "24508238": {
+      "name": "D.D. Crow",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.1,
+      "note": "Hold for opponent GY trigger, revival, or key banish target"
+    },
+    "52038441": {
+      "name": "Ghost Mourner & Moonlit Chill",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.0,
+      "note": "Hold to negate opponent Special Summoned choke-point monster"
+    },
+    "67750322": {
+      "name": "Skull Meister",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.0,
+      "note": "Hold for opponent GY activated effect"
+    },
+    "38814750": {
+      "name": "PSY-Framegear Gamma",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.6,
+      "note": "Hold to negate and destroy opponent monster effect while controlling no monsters"
+    },
+    "42091632": {
+      "name": "Dominus Spiral",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.1,
+      "note": "Hold Dominus Spiral to bounce opponent key monster on chain"
+    },
+    "41420027": {
+      "name": "Solemn Judgment",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.5,
+      "note": "Hold Solemn Judgment for high-impact opponent summon or Spell/Trap"
+    },
+    "40605147": {
+      "name": "Solemn Strike",
+      "hold_for_opp_chain": true,
+      "chain_priority_bonus": 1.3,
+      "note": "Hold Solemn Strike for opponent monster effect or Special Summon"
+    },
+    "33854624": {
+      "name": "Bystial Magnamhut",
+      "chain_priority_bonus": 1.2,
+      "note": "Prioritize chaining to opponent LIGHT/DARK GY target while keeping own-turn extension live"
+    },
+    "6637331": {
+      "name": "Bystial Druiswurm",
+      "chain_priority_bonus": 1.2,
+      "note": "Prioritize chaining to opponent LIGHT/DARK GY target for banish + send-to-GY removal"
+    },
+    "72656408": {
+      "name": "Bystial Baldrake",
+      "chain_priority_bonus": 1.0,
+      "note": "Prioritize chaining to opponent LIGHT/DARK GY target and Extra Deck summon banish"
+    },
+    "60242223": {
+      "name": "Bystial Saronir",
+      "chain_priority_bonus": 0.9,
+      "note": "Prioritize chaining to opponent LIGHT/DARK GY target while keeping own-turn Branded setup live"
+    },
+    "83326048": {
+      "name": "Dimensional Barrier",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.5,
+      "note": "Turn-ending Extra Deck/Ritual lock; negate immediately before resolution"
+    },
+    "53334471": {
+      "name": "Gozen Match",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.2,
+      "note": "Attribute floodgate; negate or remove immediately"
+    },
+    "90846359": {
+      "name": "Rivalry of Warlords",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.2,
+      "note": "Type floodgate; negate or remove immediately"
+    },
+    "24207889": {
+      "name": "There Can Be Only One",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.5,
+      "note": "Same-Type floodgate locking most modern archetypes; negate immediately"
+    },
+    "23516703": {
+      "name": "Summon Limit",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.5,
+      "note": "Two-summon cap floodgate; negate or remove immediately"
+    },
+    "81674782": {
+      "name": "Dimensional Fissure",
+      "must_negate_before_effect": true,
+      "threat_bonus": 3.8,
+      "note": "Monster banish floodgate shutting down GY engines"
+    },
+    "15397015": {
+      "name": "Inspector Boarder",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.8,
+      "note": "Monster effect stun floodgate; highest removal/negate priority"
+    },
+    "42009836": {
+      "name": "Fossil Dyna Pachycephalo",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.8,
+      "note": "Complete Special Summon lock; highest removal/negate priority"
+    },
+    "41855169": {
+      "name": "Jowgen the Spiritualist",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.5,
+      "note": "Complete Special Summon lock; highest removal/negate priority"
+    },
+    "90590303": {
+      "name": "Number 41: Bagooska the Terribly Tired Tapir",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.5,
+      "note": "Defense-position monster effect floodgate; remove or negate immediately"
+    },
+    "48626373": {
+      "name": "Kashtira Arise-Heart",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.8,
+      "note": "Macro Cosmos on legs plus Quick-Effect face-down banish; top removal/negate priority"
+    },
+    "58481572": {
+      "name": "Masked HERO Dark Law",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.5,
+      "note": "One-sided Macro Cosmos plus hand banish; highest removal/negate priority"
+    },
+    "33198837": {
+      "name": "Naturia Beast",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.5,
+      "note": "Infinite Spell negate; highest priority to disable or remove"
+    },
+    "79606837": {
+      "name": "Herald of the Arc Light",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.2,
+      "note": "Omni-negate plus hand/Deck-to-GY banish floodgate"
+    },
+    "68462976": {
+      "name": "Secret Village of the Spellcasters",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.5,
+      "note": "Complete Spell lock; highest priority to negate or remove"
+    },
+    "73356503": {
+      "name": "Barrier Statue of the Stormwinds",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.2,
+      "note": "Non-WIND Special Summon lock; clear immediately"
+    },
+    "19740112": {
+      "name": "Barrier Statue of the Drought",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.2,
+      "note": "Non-EARTH Special Summon lock; clear immediately"
+    },
+    "10963799": {
+      "name": "Barrier Statue of the Torrent",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.2,
+      "note": "Non-WATER Special Summon lock; clear immediately"
+    },
+    "4280258": {
+      "name": "Apollousa, Bow of the Goddess",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.2,
+      "note": "Multi-monster negate Link-4; negate or force out before committing combo"
+    },
+    "84815190": {
+      "name": "Baronne de Fleur",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.0,
+      "note": "Omni-negate and pop boss; high priority to bait or disable"
+    },
+    "27548199": {
+      "name": "Borreload Savage Dragon",
+      "must_negate_before_effect": true,
+      "threat_bonus": 3.8,
+      "note": "Equipped omni-negate Synchro boss"
+    },
+    "29301450": {
+      "name": "S:P Little Knight",
+      "must_negate_before_effect": true,
+      "threat_bonus": 3.8,
+      "note": "Dual-banish Quick-Effect disruptor; high negate/removal priority"
+    },
+    "34909328": {
+      "name": "Ryzeal Detonator",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.2,
+      "note": "Multi-pop non-OPT Xyz boss; disable or clear immediately"
+    },
+    "21848500": {
+      "name": "Maliss <Q> Hearts Crypter",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.0,
+      "note": "Quick-Effect non-targeting banish Maliss Link-3 boss"
+    },
+    "63436931": {
+      "name": "Crimson Dragon",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.5,
+      "note": "Tags into turn-ending Synchro bosses (Blazar/Quasar/Supernova); must negate"
+    },
+    "93039339": {
+      "name": "Super Starslayer TY-PHON - Sky Crisis",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.0,
+      "note": "Locks 3000+ ATK monster effects and bounces non-targeting; clear immediately"
+    },
+    "27420823": {
+      "name": "K9-17 \"Ripper\"",
+      "must_negate_before_effect": true,
+      "threat_bonus": 3.8,
+      "note": "K9 Rank 5 boss that searches, sets Quick-Play, and negates hand/GY monster effects"
+    },
+    "27184601": {
+      "name": "Artmage Diactorus",
+      "must_negate_before_effect": true,
+      "threat_bonus": 3.8,
+      "note": "Artmage Fusion omni-negate boss with Medius floating trigger"
+    },
+    "53589300": {
+      "name": "Nerva the Power Patron of Creation",
+      "must_negate_before_effect": true,
+      "threat_bonus": 4.2,
+      "note": "Artmage board-wipe Fusion boss; negate before its replacement effect resolves"
+    },
+    "53927851": {
+      "name": "Radiant Typhoon Varuroon, the Vibrant Vortex",
+      "must_negate_before_effect": true,
+      "threat_bonus": 3.6,
+      "note": "Radiant Typhoon recursive monster negate boss"
+    },
+    "37818794": {
+      "name": "Red-Eyes Dark Dragoon",
+      "avoid_targeting": true,
+      "threat_bonus": 4.5,
+      "note": "Untargetable/indestructible omni-negate boss; use non-targeting removal"
+    },
+    "83827392": {
+      "name": "Expurrely Noir",
+      "avoid_targeting": true,
+      "threat_bonus": 4.5,
+      "note": "Unaffected tower with 5+ materials plus Quick-Effect spin; avoid wasting targeting removal"
+    },
+    "21887175": {
+      "name": "Mekk-Knight Crusadia Avramax",
+      "avoid_targeting": true,
+      "threat_bonus": 3.2,
+      "note": "Untargetable Link-4 that forces attacks onto itself and wins combat vs Special Summoned monsters"
+    },
+    "1475311": {
+      "name": "Allure of Darkness",
+      "prefer_after": [
+        73628505,
+        32807846,
+        57103969,
+        47325505
+      ],
+      "note": "Run deck-thinning search spells before drawing/banishing with Allure of Darkness"
     }
   }
 }

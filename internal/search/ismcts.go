@@ -104,9 +104,29 @@ type Engine struct {
 }
 
 type pvStep struct {
+	promptType        uint8
 	actionKey         string
 	expectedStateHash uint64
 	node              *mctsNode
+}
+
+// isPlannableSubPrompt reports whether msgType is a self-owned resolution sub-prompt
+// whose winning ISMCTS choice (e.g. search target, material pick, effect option, battle position)
+// should be carried from the principal variation into the live duel instead of falling back to 0-ply priors.
+func isPlannableSubPrompt(msgType uint8) bool {
+	switch msgType {
+	case protocol.MsgSelectCard,
+		protocol.MsgSelectTribute,
+		protocol.MsgSelectOption,
+		protocol.MsgSelectPosition,
+		protocol.MsgSelectEffectYN,
+		protocol.MsgSelectYesNo,
+		protocol.MsgSelectUnselectCard,
+		protocol.MsgSelectSum:
+		return true
+	default:
+		return false
+	}
 }
 
 type histEntry struct {
@@ -658,7 +678,55 @@ func (e *Engine) plannedAction(st *state.BoardState, prompt protocol.Prompt, edg
 			return zeroEdge, zeroStep, false
 		}
 	}
+	promptType := uint8(0)
+	if prompt != nil {
+		promptType = prompt.MsgType()
+	}
 	_, isIdle := prompt.(*protocol.SelectIdleCmdPrompt)
+
+	// If we are back at an open-gamestate IdleCmd, skip any unconsumed sub-prompt PV steps
+	// left over from an earlier resolution so subsequent planned IdleCmd steps still align.
+	if isIdle && len(st.CurrentChain) == 0 {
+		for len(e.activePlan) > 0 && isPlannableSubPrompt(e.activePlan[0].promptType) {
+			e.activePlan = e.activePlan[1:]
+		}
+		if len(e.activePlan) == 0 {
+			clearPlan()
+			return zeroEdge, zeroStep, false
+		}
+	}
+
+	step := e.activePlan[0]
+	stepPrompt := step.promptType
+	if stepPrompt == 0 {
+		stepPrompt = protocol.MsgSelectIdleCmd
+	}
+
+	if isPlannableSubPrompt(stepPrompt) {
+		// Preserve the plan across unrelated prompts (e.g. SelectPlace / SelectChain) only if
+		// the opponent hasn't intervened; execute when the exact sub-prompt type & canonical action match.
+		if promptType != stepPrompt {
+			return zeroEdge, zeroStep, false
+		}
+		for _, edge := range edges {
+			if edge.key != step.actionKey {
+				continue
+			}
+			e.activePlan = e.activePlan[1:]
+			if len(e.activePlan) == 0 {
+				e.planTurn = -1
+				e.planOppActivity = 0
+			}
+			return edge, step, true
+		}
+		// Sub-prompt options diverged from the determinized shadow state; drop this step safely.
+		e.activePlan = e.activePlan[1:]
+		if len(e.activePlan) == 0 {
+			clearPlan()
+		}
+		return zeroEdge, zeroStep, false
+	}
+
 	if !isIdle {
 		return zeroEdge, zeroStep, false
 	}
@@ -666,7 +734,6 @@ func (e *Engine) plannedAction(st *state.BoardState, prompt protocol.Prompt, edg
 		clearPlan()
 		return zeroEdge, zeroStep, false
 	}
-	step := e.activePlan[0]
 	if st.StateHash() != step.expectedStateHash {
 		clearPlan()
 		return zeroEdge, zeroStep, false
@@ -1208,7 +1275,7 @@ func (e *Engine) ChooseAction(
 
 	maxDepth, _, _ := treeStats(root)
 	sims := totalSim
-	futurePlan := extractPrincipalVariation(root, rootPerspective, 6)
+	futurePlan := extractPrincipalVariation(root, rootPerspective, 10)
 	treeMu.Unlock()
 	if isIdlePrompt && st != nil && len(st.CurrentChain) == 0 && len(futurePlan) > 0 && futurePlan[0].actionKey == bestKey {
 		e.setActivePlan(futurePlan[1:], turn, opponentActivity)
@@ -2721,8 +2788,9 @@ func extractPrincipalVariation(root *mctsNode, rootPerspective uint8, maxSteps i
 		if bestPromptType == 0 {
 			bestPromptType = best.promptType
 		}
-		if bestPromptType == protocol.MsgSelectIdleCmd {
+		if bestPromptType == protocol.MsgSelectIdleCmd || (isPlannableSubPrompt(bestPromptType) && best.visits >= 2) {
 			steps = append(steps, pvStep{
+				promptType:        bestPromptType,
 				actionKey:         best.key,
 				expectedStateHash: best.expectedStateHash,
 				node:              best,

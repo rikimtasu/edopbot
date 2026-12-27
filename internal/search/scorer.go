@@ -4995,36 +4995,139 @@ func activeTurnSummonLocks(st *state.BoardState, lookup *CardLookup) turnSummonL
 	return lock
 }
 
+func hasExtraNormalSummonEnabler(st *state.BoardState, me uint8, lookup *CardLookup) bool {
+	if st == nil {
+		return false
+	}
+	// Common extra Normal Summon enablers (Time-Tearing Morganite, Double Summon,
+	// Gem-Knight Seraphinite, Traptrip Garden, Floowandereeze & the Magnificent Map, etc.).
+	for _, code := range []uint32{99890852, 43422537, 25862681, 12801833, 6218704, 1528054} {
+		if st.ActivatedThisTurn[code] > 0 {
+			return true
+		}
+	}
+	ps := &st.Players[me&0x1]
+	checkCard := func(c *state.CardInstance) bool {
+		if c == nil || c.Code == 0 || !isFaceUpFieldCard(c) || lookup == nil {
+			return false
+		}
+		if cd := lookup.Get(c.Code); cd != nil {
+			low := cd.LowerDesc()
+			if strings.Contains(low, "additional normal summon") ||
+				strings.Contains(low, "conduct up to 2 normal summons") ||
+				strings.Contains(low, "immediately after this effect resolves, normal summon") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, m := range ps.MZone {
+		if checkCard(m) {
+			return true
+		}
+	}
+	for _, s := range ps.SZone {
+		if checkCard(s) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSpentHOPTActivation(code uint32, desc uint64, st *state.BoardState, lookup *CardLookup) bool {
+	if st == nil || lookup == nil || len(st.ActivatedEffectsThisTurn) == 0 || code == 0 {
+		return false
+	}
+	effKey := (uint64(code) << 32) | (desc & 0xffffffff)
+	if st.ActivatedEffectsThisTurn[effKey] == 0 {
+		return false
+	}
+	if lookup.IsHardOncePerTurn(code) {
+		return true
+	}
+	if cd := lookup.Get(code); cd != nil {
+		low := cd.LowerDesc()
+		return strings.Contains(low, "you can only use") || strings.Contains(low, "you can only activate 1")
+	}
+	return false
+}
+
 // filterShadowSummonLockResponses removes actions that violate active turn-scoped summon locks,
-// already-used HOPT effect activations, or once-per-turn Special Summon limits inside shadow
-// simulations (where NewDuelFromState does not carry earlier-turn OCGCore turn state).
+// spent Normal Summon allowance, already-used HOPT effect activations, or once-per-turn Special Summon
+// limits inside shadow simulations (where NewDuelFromState does not carry earlier-turn OCGCore turn state).
 func filterShadowSummonLockResponses(p protocol.Prompt, resps [][]byte, st *state.BoardState, lookup *CardLookup) [][]byte {
+	if p == nil || st == nil || lookup == nil || len(resps) <= 1 {
+		return resps
+	}
+
+	// Filter spent HOPT activations on shadow SelectChainPrompt / SelectEffectYNPrompt.
+	switch pr := p.(type) {
+	case *protocol.SelectChainPrompt:
+		if (pr.Player()&0x1) != (st.SelfPlayer&0x1) || len(st.ActivatedEffectsThisTurn) == 0 {
+			return resps
+		}
+		filtered := make([][]byte, 0, len(resps))
+		for _, r := range resps {
+			if len(r) == 4 {
+				idx := int(int32(binary.LittleEndian.Uint32(r)))
+				if idx >= 0 && idx < len(pr.Chains) {
+					ch := pr.Chains[idx]
+					if isSpentHOPTActivation(ch.Code, ch.Desc, st, lookup) {
+						continue
+					}
+				}
+			}
+			filtered = append(filtered, r)
+		}
+		if len(filtered) > 0 {
+			return filtered
+		}
+		return resps
+
+	case *protocol.SelectEffectYNPrompt:
+		if (pr.Player()&0x1) != (st.SelfPlayer&0x1) || !isSpentHOPTActivation(pr.Code, pr.Desc, st, lookup) {
+			return resps
+		}
+		for _, r := range resps {
+			if len(r) == 4 && binary.LittleEndian.Uint32(r) == 0 {
+				return [][]byte{r}
+			}
+		}
+		return resps
+	}
+
 	idle, ok := p.(*protocol.SelectIdleCmdPrompt)
-	if !ok || st == nil || lookup == nil || len(resps) <= 1 {
+	if !ok {
 		return resps
 	}
 	if (idle.Player() & 0x1) != (st.SelfPlayer & 0x1) {
 		return resps
 	}
+	me := idle.Player() & 0x1
 	lock := activeTurnSummonLocks(st, lookup)
 	hasLocks := !lock.isEmpty()
 	hasActEff := len(st.ActivatedEffectsThisTurn) > 0
 	hasSS := len(st.SpecialSummonedThisTurn) > 0
+	blockDuplicateNormalSummon := st.NormalSummonedThisTurn[me] && !hasExtraNormalSummonEnabler(st, me, lookup)
 	liveTurn := st.LiveTurn
 	if liveTurn == 0 {
 		liveTurn = st.Turn
 	}
 	blockTurn1SetST := liveTurn == 1 && !idle.CanBP && st.ActivatedThisTurn[2511] == 0 && st.ActivatedThisTurn[29762407] == 0
-	if !hasLocks && !hasActEff && !hasSS && !blockTurn1SetST {
+	if !hasLocks && !hasActEff && !hasSS && !blockTurn1SetST && !blockDuplicateNormalSummon {
 		return resps
 	}
-	me := idle.Player() & 0x1
 	filtered := make([][]byte, 0, len(resps))
 	for _, r := range resps {
 		if len(r) >= 4 {
 			v := binary.LittleEndian.Uint32(r[:4])
 			cmdType := v & 0xffff
 			idx := int(v >> 16)
+			if (cmdType == 0 || cmdType == 3) && blockDuplicateNormalSummon {
+				// Prevent shadow simulations from hallucinating a second Normal Summon / Monster Set
+				// after the live duel already spent this turn's Normal Summon.
+				continue
+			}
 			if cmdType == 1 && idx >= 0 && idx < len(idle.SpSummonable) {
 				code := idle.SpSummonable[idx].Code
 				cd := lookup.Get(code)
@@ -5050,19 +5153,8 @@ func filterShadowSummonLockResponses(p protocol.Prompt, resps [][]byte, st *stat
 						}
 					}
 				}
-				if hasActEff {
-					effKey := (uint64(act.Code) << 32) | (act.Desc & 0xffffffff)
-					if st.ActivatedEffectsThisTurn[effKey] > 0 {
-						cd := lookup.Get(act.Code)
-						isHOPT := lookup.IsHardOncePerTurn(act.Code)
-						if !isHOPT && cd != nil {
-							low := cd.LowerDesc()
-							isHOPT = strings.Contains(low, "you can only use") || strings.Contains(low, "you can only activate 1")
-						}
-						if isHOPT {
-							continue
-						}
-					}
+				if hasActEff && isSpentHOPTActivation(act.Code, act.Desc, st, lookup) {
+					continue
 				}
 			}
 		}

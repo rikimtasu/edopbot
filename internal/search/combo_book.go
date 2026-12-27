@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -182,9 +183,9 @@ func (cb *ComboBook) LookupActionBonus(
 			continue
 		}
 		// On step 0, require every starter passcode to be present in our hand/field.
-		// On later steps, cards may have moved to GY/field, so prefix match + any remaining
-		// unplayed starter check is sufficient.
-		if stepIdx == 0 && !hasAllCodes(avail, line.RequiredCards) {
+		// Legacy 5-card-hand entries automatically narrow down to the hand cards actually
+		// played in line.Actions so real hands match minimal 1-3 card starter subsets.
+		if stepIdx == 0 && !hasAllCodes(avail, effectiveStarterCodes(line)) {
 			continue
 		}
 		// Scale bonus smoothly from EndboardScore and verification hits into [1.5, 4.5].
@@ -241,6 +242,84 @@ func hasAllCodes(avail map[uint32]int, req []uint32) bool {
 		}
 	}
 	return true
+}
+
+// extractIdlePlayedHandCodes parses canonical "idle:<cmd>:<code>:<loc>:<seq>:<desc>" action keys
+// and returns the distinct passcodes played/activated/summoned/set directly from Hand (loc == 2).
+func extractIdlePlayedHandCodes(actions []string) map[uint32]int {
+	if len(actions) == 0 {
+		return nil
+	}
+	out := make(map[uint32]int, 4)
+	for _, act := range actions {
+		if !strings.HasPrefix(act, "idle:") {
+			continue
+		}
+		parts := strings.Split(act, ":")
+		if len(parts) < 4 {
+			continue
+		}
+		code64, err1 := strconv.ParseUint(parts[2], 10, 32)
+		loc64, err2 := strconv.ParseUint(parts[3], 10, 32)
+		if err1 != nil || err2 != nil || code64 == 0 {
+			continue
+		}
+		if uint32(loc64) == protocol.LocationHand {
+			if out[uint32(code64)] == 0 {
+				out[uint32(code64)] = 1
+			}
+		}
+	}
+	return out
+}
+
+// minimalRequiredCardsForLine narrows an opening hand down to only the starter/extender cards
+// actually played from hand during actions, avoiding over-specifying unrelated bricks/handtraps.
+func minimalRequiredCardsForLine(openingHand []uint32, actions []string) []uint32 {
+	if len(openingHand) == 0 {
+		return nil
+	}
+	played := extractIdlePlayedHandCodes(actions)
+	if len(played) == 0 {
+		out := append([]uint32(nil), openingHand...)
+		sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+		return out
+	}
+	handCounts := make(map[uint32]int, len(openingHand))
+	for _, c := range openingHand {
+		handCounts[c]++
+	}
+	var out []uint32
+	for code, need := range played {
+		have := handCounts[code]
+		if have == 0 {
+			continue
+		}
+		take := need
+		if have < take {
+			take = have
+		}
+		for i := 0; i < take; i++ {
+			out = append(out, code)
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, openingHand...)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// effectiveStarterCodes returns the starter passcodes required to match line on step 0.
+// For legacy 4-5 card full-hand entries, narrows to the played hand cards inside RequiredCards.
+func effectiveStarterCodes(line *ComboLine) []uint32 {
+	if line == nil || len(line.RequiredCards) == 0 {
+		return nil
+	}
+	if len(line.RequiredCards) <= 3 {
+		return line.RequiredCards
+	}
+	return minimalRequiredCardsForLine(line.RequiredCards, line.Actions)
 }
 
 func prefixMatches(actions, prefix []string) bool {
@@ -318,8 +397,9 @@ func CompileComboBook(
 		sig := strings.Join(bestSeq, ">")
 		agg, exists := merged[sig]
 		if !exists {
-			reqMap := make(map[uint32]int, 5)
-			for _, c := range openingHand {
+			minimal := minimalRequiredCardsForLine(openingHand, bestSeq)
+			reqMap := make(map[uint32]int, len(minimal))
+			for _, c := range minimal {
 				reqMap[c]++
 			}
 			merged[sig] = &lineAgg{
@@ -329,10 +409,10 @@ func CompileComboBook(
 				hits:     1,
 			}
 		} else {
-			// Intersect required opening-hand cards across hands that achieved the same line,
-			// isolating the true minimal starter combination!
+			// Intersect required starter cards across hands that achieved the same line,
+			// isolating the true minimal starter combination.
 			handCounts := make(map[uint32]int, 5)
-			for _, c := range openingHand {
+			for _, c := range minimalRequiredCardsForLine(openingHand, bestSeq) {
 				handCounts[c]++
 			}
 			for code, cnt := range agg.required {

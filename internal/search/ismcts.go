@@ -581,9 +581,10 @@ func effectiveThinkBudgetWithLookup(base time.Duration, st *state.BoardState, pr
 		(st.Turn == 1 || st.Turn == 2) && st.TurnPlayer == (idle.PlayerID&0x1) {
 		if st.SelfActionsThisTurn == 0 && len(rootEdges) >= 4 {
 			deep := base * 5 / 2
-			capBudget := base * 3
-			if capBudget > 1800*time.Millisecond {
-				capBudget = 1800 * time.Millisecond
+			capBudget := 1800 * time.Millisecond
+			if base > capBudget {
+				// Never throttle high budgets (e.g. Master 2400ms) below base on opening turns.
+				capBudget = base
 			}
 			if deep > capBudget {
 				deep = capBudget
@@ -593,8 +594,12 @@ func effectiveThinkBudgetWithLookup(base time.Duration, st *state.BoardState, pr
 		// Focus extra search budget on mid-combo Extra Deck branching points (Link/Synchro/Xyz climb).
 		if st.SelfActionsThisTurn <= 3 && len(idle.SpSummonable) >= 2 && len(rootEdges) >= 5 {
 			comboBudget := base * 3 / 2
-			if comboBudget > 1200*time.Millisecond {
-				comboBudget = 1200 * time.Millisecond
+			capBudget := 1200 * time.Millisecond
+			if base > capBudget {
+				capBudget = base
+			}
+			if comboBudget > capBudget {
+				comboBudget = capBudget
 			}
 			return comboBudget
 		}
@@ -1006,7 +1011,13 @@ func (e *Engine) ChooseAction(
 		e.warmStartRoot(root, rootEdges, previous)
 	}
 
+	serializedYGOPro := e.pool != nil && e.pool.Core() == ocgcore.CoreYGOPro
 	workers := chooseWorkerCount(e.pool.Size(), thinkBudget)
+	if serializedYGOPro {
+		// Fluorohydride ygopro-core serializes all DLL calls behind a global mutex;
+		// running 1 worker avoids OS mutex thrashing and multi-worker virtual-loss distortion.
+		workers = 1
+	}
 	if e.cfg.MaxWorkers > 0 && workers > e.cfg.MaxWorkers {
 		workers = e.cfg.MaxWorkers
 	}
@@ -1032,8 +1043,8 @@ func (e *Engine) ChooseAction(
 		}
 		moTable = e.moTable
 	}
-	runConcurrentBeam := useShadow && isIdlePrompt && e.cfg.BeamWidth > 0 && workers >= 2 && thinkBudget >= 130*time.Millisecond && len(rootEdges) >= 3
-	runConcurrentRHEA := useShadow && isIdlePrompt && !e.cfg.DisableRHEA && e.cfg.RHEAGenerations >= 0 && workers >= 3 && thinkBudget >= 220*time.Millisecond && len(rootEdges) >= 3 && (st == nil || st.Turn <= 2 || st.Phase == protocol.PhaseMain1)
+	runConcurrentBeam := useShadow && isIdlePrompt && e.cfg.BeamWidth > 0 && (workers >= 2 || (serializedYGOPro && thinkBudget >= 200*time.Millisecond)) && thinkBudget >= 130*time.Millisecond && len(rootEdges) >= 3
+	runConcurrentRHEA := useShadow && isIdlePrompt && !e.cfg.DisableRHEA && e.cfg.RHEAGenerations >= 0 && (workers >= 3 || (serializedYGOPro && thinkBudget >= 400*time.Millisecond)) && thinkBudget >= 220*time.Millisecond && len(rootEdges) >= 3 && (st == nil || st.Turn <= 2 || st.Phase == protocol.PhaseMain1)
 
 	if e.useGumbelRootEnabled() && len(rootEdges) >= 2 && !isClearLethalPrompt(prompt, st, e.lookup) {
 		bestResp, bestKey, bestScore, gSims, gCands := e.runGumbelRootSearch(
@@ -4167,9 +4178,9 @@ func buildOppFallbackPools(lookup *CardLookup) (all []uint32, monsters []uint32,
 		53129443, // Dark Hole
 		8267140,  // Cosmic Cyclone
 		10045474, // Infinite Impermanence
+		24224830, // Called by the Grave
+		24299458, // Forbidden Droplet
 		82732705, // Skill Drain
-		44095762, // Mirror Force
-		53582587, // Torrential Tribute
 		94192409, // Compulsory Evacuation Device
 	}
 	if lookup == nil || len(lookup.Cards) == 0 {

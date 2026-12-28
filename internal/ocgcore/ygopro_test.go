@@ -218,3 +218,125 @@ func TestFindYGOProCoreDLLExplicitAndEnv(t *testing.T) {
 		t.Fatalf("FindYGOProCoreDLL(env) = %q, want %q", got, fakeDLL)
 	}
 }
+
+func TestYGOProShadowExtraDeck(t *testing.T) {
+	ygoDir := `d:\Video_Game\Stand Alone Games\EDOProMod\profiles\ygopro`
+	dllPath := filepath.Join(ygoDir, "ocgcore_ygopro64.dll")
+	cdbPath := filepath.Join(ygoDir, "cards.cdb")
+	scriptsDir := filepath.Join(ygoDir, "script")
+	if _, err := os.Stat(dllPath); err != nil {
+		t.Skip("local ygopro profile not available")
+	}
+
+	env, err := NewEnvWithOptions(cdbPath, scriptsDir, EnvOptions{
+		Core:        CoreYGOPro,
+		CoreDLLPath: dllPath,
+	})
+	if err != nil {
+		t.Fatalf("NewEnvWithOptions: %v", err)
+	}
+	defer env.Close()
+
+	// Case 1: Maliss board (White Rabbit + Dormouse on MZone, Link Decoder + Linguriboh + S:P in Extra)
+	cfg := StateConfig{
+		Seed:  [4]uint64{1, 2, 3, 4},
+		Flags: protocol.DuelModeMR5 | protocol.DuelAttackFirstTurn,
+		LP:    [2]uint32{8000, 8000},
+		Cards: []PlacedCard{
+			{Code: 69272449, Owner: 0, Con: 0, Loc: protocol.LocationMZone, Seq: 0, Pos: protocol.PosFaceUpAttack},
+			{Code: 32061192, Owner: 0, Con: 0, Loc: protocol.LocationMZone, Seq: 2, Pos: protocol.PosFaceUpAttack},
+			{Code: 30342076, Owner: 0, Con: 0, Loc: protocol.LocationExtra, Seq: 0, Pos: protocol.PosFaceDownDefense},
+			{Code: 24842059, Owner: 0, Con: 0, Loc: protocol.LocationExtra, Seq: 0, Pos: protocol.PosFaceDownDefense},
+			{Code: 29301450, Owner: 0, Con: 0, Loc: protocol.LocationExtra, Seq: 0, Pos: protocol.PosFaceDownDefense},
+			// Add some deck cards so deck-out doesn't trigger
+			{Code: 69272449, Owner: 0, Con: 0, Loc: protocol.LocationDeck, Seq: 0, Pos: protocol.PosFaceDownDefense},
+			{Code: 32061192, Owner: 0, Con: 0, Loc: protocol.LocationDeck, Seq: 0, Pos: protocol.PosFaceDownDefense},
+			{Code: 69272449, Owner: 1, Con: 1, Loc: protocol.LocationDeck, Seq: 0, Pos: protocol.PosFaceDownDefense},
+			{Code: 32061192, Owner: 1, Con: 1, Loc: protocol.LocationDeck, Seq: 0, Pos: protocol.PosFaceDownDefense},
+		},
+	}
+	duel, err := env.NewDuelFromState(cfg)
+	if err != nil {
+		t.Fatalf("NewDuelFromState: %v", err)
+	}
+	defer duel.Close()
+
+	res, err := duel.Step()
+	if err != nil {
+		t.Fatalf("Step: %v", err)
+	}
+	frames, err := protocol.SplitCoreBatch(res.Messages)
+	if err != nil {
+		t.Fatalf("SplitCoreBatch: %v", err)
+	}
+	var idle *protocol.SelectIdleCmdPrompt
+	for i := len(frames) - 1; i >= 0; i-- {
+		if frames[i].Type == protocol.MsgSelectIdleCmd {
+			pr, err := protocol.DecodePromptWithDialect(frames[i], duel.ProtocolDialect())
+			if err != nil {
+				t.Fatalf("DecodePromptWithDialect: %v", err)
+			}
+			idle = pr.(*protocol.SelectIdleCmdPrompt)
+			break
+		}
+	}
+	if idle == nil {
+		t.Fatalf("did not reach SelectIdleCmdPrompt, status=%v lastMsg=%d", res.Status, res.LastMsgType)
+	}
+	t.Logf("Maliss Idle SpSummonable (%d): %+v", len(idle.SpSummonable), idle.SpSummonable)
+	if len(idle.SpSummonable) < 3 {
+		t.Fatalf("expected all 3 Link summons (S:P, Linguriboh, Link Decoder) in Maliss shadow SelectIdleCmdPrompt, got %d: %+v", len(idle.SpSummonable), idle.SpSummonable)
+	}
+
+	// Case 2: Yummy board (Cupsy☆Yummy + Yummy★Snatchy on MZone -> Cupsy★Yummy Way Synchro-2 + another Snatchy Link-1)
+	yummyCfg := StateConfig{
+		Seed:  [4]uint64{5, 6, 7, 8},
+		Flags: protocol.DuelModeMR5 | protocol.DuelAttackFirstTurn,
+		LP:    [2]uint32{8000, 8000},
+		Cards: []PlacedCard{
+			{Code: 31425736, Owner: 0, Con: 0, Loc: protocol.LocationMZone, Seq: 0, Pos: protocol.PosFaceUpAttack}, // Cupsy☆Yummy
+			{Code: 30581601, Owner: 0, Con: 0, Loc: protocol.LocationMZone, Seq: 5, Pos: protocol.PosFaceUpAttack}, // Yummy★Snatchy in EMZ
+			{Code: 31603289, Owner: 0, Con: 0, Loc: protocol.LocationExtra, Seq: 0, Pos: protocol.PosFaceDownDefense}, // Cupsy★Yummy Way (Synchro)
+			{Code: 30581601, Owner: 0, Con: 0, Loc: protocol.LocationExtra, Seq: 0, Pos: protocol.PosFaceDownDefense}, // Yummy★Snatchy (Link-1)
+			{Code: 31425736, Owner: 0, Con: 0, Loc: protocol.LocationDeck, Seq: 0, Pos: protocol.PosFaceDownDefense},
+			{Code: 31425736, Owner: 1, Con: 1, Loc: protocol.LocationDeck, Seq: 0, Pos: protocol.PosFaceDownDefense},
+		},
+	}
+	yDuel, err := env.NewDuelFromState(yummyCfg)
+	if err != nil {
+		t.Fatalf("NewDuelFromState (Yummy): %v", err)
+	}
+	defer yDuel.Close()
+	yRes, err := yDuel.Step()
+	if err != nil {
+		t.Fatalf("Step (Yummy): %v", err)
+	}
+	yFrames, err := protocol.SplitCoreBatch(yRes.Messages)
+	if err != nil {
+		t.Fatalf("SplitCoreBatch (Yummy): %v", err)
+	}
+	var yIdle *protocol.SelectIdleCmdPrompt
+	for i := len(yFrames) - 1; i >= 0; i-- {
+		if yFrames[i].Type == protocol.MsgSelectIdleCmd {
+			pr, err := protocol.DecodePromptWithDialect(yFrames[i], yDuel.ProtocolDialect())
+			if err != nil {
+				t.Fatalf("DecodePromptWithDialect (Yummy): %v", err)
+			}
+			yIdle = pr.(*protocol.SelectIdleCmdPrompt)
+			break
+		}
+	}
+	if yIdle == nil {
+		t.Fatalf("Yummy shadow did not reach SelectIdleCmdPrompt")
+	}
+	foundSynchro := false
+	for _, sp := range yIdle.SpSummonable {
+		if sp.Code == 31603289 {
+			foundSynchro = true
+		}
+	}
+	t.Logf("Yummy Idle SpSummonable (%d): %+v", len(yIdle.SpSummonable), yIdle.SpSummonable)
+	if !foundSynchro {
+		t.Fatalf("expected Cupsy★Yummy Way (31603289) Synchro Summon in Yummy shadow SelectIdleCmdPrompt, got %+v", yIdle.SpSummonable)
+	}
+}

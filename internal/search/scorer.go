@@ -754,6 +754,72 @@ func isFaceUpFieldCard(c *state.CardInstance) bool {
 	return (c.Position&protocol.PosFaceUp) != 0 || c.Public
 }
 
+func isOnFieldCardDisabled(st *state.BoardState, con, loc uint8, seq uint32) bool {
+	if st == nil {
+		return false
+	}
+	p := con & 0x1
+	switch uint32(loc) {
+	case protocol.LocationMZone:
+		if int(seq) < len(st.Players[p].MZone) {
+			c := st.Players[p].MZone[seq]
+			return c != nil && (c.Status&protocol.StatusDisabled) != 0
+		}
+	case protocol.LocationSZone:
+		if int(seq) < len(st.Players[p].SZone) {
+			c := st.Players[p].SZone[seq]
+			return c != nil && (c.Status&protocol.StatusDisabled) != 0
+		}
+	}
+	return false
+}
+
+func idleHasSummonableCode(summonable []protocol.IdleCard, code uint32) bool {
+	if code == 0 {
+		return false
+	}
+	for _, c := range summonable {
+		if c.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+func isLiveNegateBoss(m *state.CardInstance, st *state.BoardState, lookup *CardLookup) bool {
+	if m == nil || !isFaceUpFieldCard(m) || (m.Status&protocol.StatusDisabled) != 0 || lookup == nil {
+		return false
+	}
+	cd := lookup.Get(m.Code)
+	if cd == nil {
+		return false
+	}
+	if (cd.Type&protocol.TypeXyz) != 0 && m.OverlayCount == 0 {
+		return false
+	}
+	if st != nil && st.ActivatedThisTurn[m.Code] > 0 {
+		return false
+	}
+	if cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.Scores[carddb.IdxNegate] >= 0.5 ||
+		cd.RoleMask.Has(carddb.RoleOmniNegate|carddb.RoleNegate) {
+		return true
+	}
+	return lookup.MonsterEffects(m.Code).Has(EffNegateMonster | EffNegateSpellTrap)
+}
+
+func countLiveNegateBosses(st *state.BoardState, me uint8, lookup *CardLookup) int {
+	if st == nil || lookup == nil {
+		return 0
+	}
+	cnt := 0
+	for _, m := range st.Players[me&0x1].MZone {
+		if isLiveNegateBoss(m, st, lookup) {
+			cnt++
+		}
+	}
+	return cnt
+}
+
 func hasActiveBoard(ps *state.PlayerState) bool {
 	if ps == nil {
 		return false
@@ -920,17 +986,25 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 	me := p.Player() & 0x1
 	opp := 1 - me
 
-	var myMonsters, oppMonsters int
-	var maxMyATK, minOppATK, maxOppATK int32
+	var myMonsters, myAttackMonsters, oppMonsters int
+	var maxMyATK, totalDirectATK, minOppATK, maxOppATK int32
 	if st != nil {
 		minOppATK = 1 << 30
-		for _, m := range st.Players[me].MZone {
+		for seq, m := range st.Players[me].MZone {
 			if m == nil {
 				continue
 			}
 			myMonsters++
 			atk := effectiveAttackStat(m, lookup)
-			if atk > maxMyATK {
+			if (m.Position&protocol.PosFaceUpAttack) != 0 && !wasAttackedThisTurn(st, me, uint32(seq)) {
+				myAttackMonsters++
+				if atk > maxMyATK {
+					maxMyATK = atk
+				}
+				if atk > 0 && !lookup.Protection(m.Code).Has(ProtOpponentNoBattleDamage) {
+					totalDirectATK += atk
+				}
+			} else if myAttackMonsters == 0 && atk > maxMyATK {
 				maxMyATK = atk
 			}
 		}
@@ -1002,7 +1076,7 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 						}
 					} else if isPureHT && (cd.Level&0xff) >= 5 && myMonsters > 0 {
 						// Never Tribute Summon a high-Level hand trap (e.g. Nibiru) over an established board.
-						sc -= 8.0
+						sc -= 12.5
 					} else if lv := cd.Level & 0xff; lv >= 5 && myMonsters > 0 {
 						// In modern Yu-Gi-Oh!, Tribute Summoning a Level 5+ monster over our own board
 						// is usually a severe -1/-2 blunder unless it's a Tribute-Summon payoff or clears lethal.
@@ -1012,7 +1086,8 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 								strings.Contains(lowDesc, "when this card is tribute summoned") ||
 								strings.Contains(lowDesc, "while this tribute summoned"))
 						unlocksLethal := !alreadyLethal && pr.CanBP && st != nil && st.Turn >= 2 && st.Phase == protocol.PhaseMain1 && wouldUnlockLethalBySummon(st, me, cd.ATK, lookup)
-						if !isTributePayoff && !unlocksLethal && !(oppMonsters > 0 && cd.ATK >= maxMyATK+1000 && cd.ATK >= minOppATK) {
+						clearsOppInBP := pr.CanBP && st != nil && st.Turn >= 2 && st.Phase == protocol.PhaseMain1 && len(pr.SpSummonable) == 0 && oppMonsters > 0 && cd.ATK >= maxMyATK+1000 && cd.ATK >= minOppATK
+						if !isTributePayoff && !unlocksLethal && !clearsOppInBP {
 							if lv >= 7 {
 								sc -= 10.5
 							} else {
@@ -1214,6 +1289,23 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 							}
 						}
 					}
+					// Preserve live negate / omni-negate bosses (e.g. Number 90: Photon Lord, Baronne):
+					// avoid linking them away into a non-negate Link-1/Link-2 (e.g. S:P Little Knight)
+					// unless it unlocks lethal or clears a protected opponent threat.
+					if st != nil && (cd.Type&protocol.TypeLink) != 0 {
+						linkRating := int(cd.Level & 0xff)
+						if linkRating >= 1 && linkRating <= 3 {
+							liveNegates := countLiveNegateBosses(st, me, lookup)
+							candIsNegate := cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.Scores[carddb.IdxNegate] >= 0.5 ||
+								cd.RoleMask.Has(carddb.RoleOmniNegate|carddb.RoleNegate) ||
+								eff.Has(EffNegateMonster|EffNegateSpellTrap)
+							unlocksLethal := !alreadyLethal && pr.CanBP && st.Turn >= 2 && st.Phase == protocol.PhaseMain1 &&
+								wouldUnlockLethalBySummon(st, me, cd.ATK, lookup)
+							if liveNegates > 0 && myMonsters-liveNegates < linkRating && !candIsNegate && !unlocksLethal && !isOTKCloser(cd) {
+								sc -= 6.0
+							}
+						}
+					}
 					hasHoldableQuickBoss := cd.RoleMask.Has(carddb.RoleQuickDisruption|carddb.RoleOmniNegate|carddb.RoleNegate|carddb.RoleFloodgate) ||
 						cd.Scores[carddb.IdxQuickDisruption] >= 0.5 || cd.Scores[carddb.IdxOmniNegate] >= 0.5 ||
 						cd.Scores[carddb.IdxNegate] >= 0.5 || cd.Scores[carddb.IdxFloodgate] >= 0.5
@@ -1290,6 +1382,12 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					}
 					if lookup.MonsterEffects(cd.ID).Has(EffFlipEffect) {
 						sc = 6.2 + cd.Scores[carddb.IdxStarter]*1.5 // Intentionally Set Flip-effect monsters face-down
+					} else if cd.DEF < 1500 &&
+						(cd.RoleMask.Has(carddb.RoleStarter|carddb.RoleExtender) || cd.Scores[carddb.IdxStarter] >= 0.45 || cd.Scores[carddb.IdxExtender] >= 0.45) &&
+						idleHasSummonableCode(pr.Summonable, cd.ID) {
+						// Never Set a fragile non-Flip Starter/Extender (e.g. White Rabbit 1200/300) face-down
+						// when Normal Summoning it face-up is legal.
+						return -4.0
 					} else if cd.DEF > cd.ATK && cd.DEF >= 1500 {
 						sc = 3.5
 					}
@@ -1400,6 +1498,11 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				if sc, ok := controlActivation(pr.Activatables[idx], pr, st, me, lookup); ok {
 					return capIfLethal(sc)
 				}
+				if isOnFieldCardDisabled(st, me, pr.Activatables[idx].Location, pr.Activatables[idx].Sequence) {
+					// Never repeatedly activate a negated on-field card's ignition effect (e.g. Impermed
+					// Accesscode Talker banishing its own GY + itself 5 times while negated).
+					return -12.0
+				}
 				cd := lookup.Get(pr.Activatables[idx].Code)
 				sc := 6.5
 				if lookup != nil && lookup.ReplayPriors != nil {
@@ -1417,6 +1520,21 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 						cd.Scores[carddb.IdxStarter] < 0.5 && cd.Scores[carddb.IdxExtender] < 0.5
 					if isPureOwnTurnHT && (st == nil || st.TurnPlayer == me) {
 						return -4.0
+					}
+					// Guard against self-destructive Field Spell overwrites from hand (e.g. activating a 2nd copy
+					// of Yummyusment☆Mignon over an already face-up Mignon, or overwriting a freshly placed
+					// Field Spell with another Field Spell that has no on-activation effect).
+					if st != nil && uint32(pr.Activatables[idx].Location) == protocol.LocationHand && (cd.Type&protocol.TypeField) != 0 {
+						if existing := st.Players[me].SZone[5]; existing != nil && isFaceUpFieldCard(existing) {
+							hasOnAct := strings.Contains(cd.LowerDesc(), "when this card is activated")
+							if existing.Code == cd.ID {
+								if !hasOnAct || st.ActivatedThisTurn[cd.ID] > 0 || lookup.IsHardOncePerTurn(cd.ID) {
+									return -8.0
+								}
+							} else if !hasOnAct && st.ActivatedThisTurn[existing.Code] > 0 {
+								sc -= 8.0
+							}
+						}
 					}
 					sc += cd.Scores[carddb.IdxDrawPower]*5.0 +
 						cd.Scores[carddb.IdxStarter]*4.8 +
@@ -1677,7 +1795,13 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					}
 				}
 			}
-			if myMonsters > 0 && (oppMonsters == 0 || maxMyATK >= minOppATK || hasLiveReflectAttacker(st, me, opp, lookup)) {
+			if myAttackMonsters > 0 && oppMonsters == 0 && totalDirectATK > 0 {
+				return 6.0 + math.Min(float64(totalDirectATK)/1500.0, 4.5)
+			}
+			if myAttackMonsters > 0 && (oppMonsters == 0 || maxMyATK >= minOppATK || hasLiveReflectAttacker(st, me, opp, lookup)) {
+				return 5.5
+			}
+			if st == nil && myMonsters > 0 && (oppMonsters == 0 || maxMyATK >= minOppATK) {
 				return 5.0
 			}
 			return 0.3
@@ -1721,13 +1845,28 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 		switch cmdType {
 		case 0: // Activate in BP
 			if idx < len(pr.Activatables) {
+				if isOnFieldCardDisabled(st, me, pr.Activatables[idx].Location, pr.Activatables[idx].Sequence) {
+					// Never repeatedly activate a negated on-field card's ignition effect (e.g. Impermed
+					// Accesscode Talker banishing its own GY + itself 5 times while negated).
+					return -12.0
+				}
 				cd := lookup.Get(pr.Activatables[idx].Code)
 				sc := 5.0
 				if cd != nil {
+					eff := lookup.MonsterEffects(cd.ID)
+					// Never waste opponent-turn lingering draw handtraps (Maxx "C", Mulcharmys)
+					// or non-combat handtraps during our own Battle Phase.
+					isPureOwnBPHT := isLingerDrawHandTrap(cd) || isLingeringDrawHandtrap(cd.ID) ||
+						((cd.RoleMask.Has(carddb.RoleHandTrap) || cd.Scores[carddb.IdxHandTrap] >= 0.5) &&
+							!cd.RoleMask.Has(carddb.RoleStarter|carddb.RoleExtender) &&
+							cd.Scores[carddb.IdxStarter] < 0.5 && cd.Scores[carddb.IdxExtender] < 0.5 &&
+							!eff.Has(EffBattleTrickOrLock|EffBattleST))
+					if isPureOwnBPHT && (st == nil || st.TurnPlayer == me) {
+						return -6.0
+					}
 					if isBoardBreaker(cd) && hasOpponentDisruption(st, me, lookup) && (st == nil || st.SelfBoardBreakersUsed == 0) {
 						sc += 6.0
 					}
-					eff := lookup.MonsterEffects(cd.ID)
 					if eff.Has(EffBattleTrickOrLock) {
 						sc += 3.2
 					}
@@ -1926,9 +2065,22 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					return -6.0
 				}
 				if topIsOpponent {
+					if st != nil && (st.Phase == protocol.PhaseEnd || st.Phase == protocol.PhaseBattleStart || st.Phase == protocol.PhaseBattleStep || st.Phase == protocol.PhaseBattle) {
+						if topLink == nil {
+							return 0.4
+						}
+						if topCard := lookup.Get(topLink.Code); topCard == nil || !strings.Contains(topCard.LowerDesc(), "special summon") {
+							return 0.5
+						}
+					}
 					return 14.5
 				}
 				if st != nil && st.TurnPlayer == opp {
+					if st.Phase == protocol.PhaseBattleStart || st.Phase == protocol.PhaseBattleStep ||
+						st.Phase == protocol.PhaseDamage || st.Phase == protocol.PhaseDamageCal ||
+						st.Phase == protocol.PhaseBattle || st.Phase == protocol.PhaseMain2 || st.Phase == protocol.PhaseEnd {
+						return 0.4
+					}
 					return 7.5
 				}
 				return 0.5
@@ -2114,11 +2266,6 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 						}
 						if st.Phase == protocol.PhaseMain1 {
 							return 7.8
-						}
-						if st.Phase == protocol.PhaseBattleStart || st.Phase == protocol.PhaseBattleStep || st.Phase == protocol.PhaseBattle {
-							if oppMonsters > 0 {
-								return 5.5
-							}
 						}
 					}
 					return 0.4
@@ -3089,6 +3236,9 @@ func ownSacrificeCost(code uint32, con, loc uint8, seq uint32, hint uint64, st *
 			cost += 5.0
 		}
 	}
+	if fieldCard != nil && isLiveNegateBoss(fieldCard, st, lookup) {
+		cost += 4.5
+	}
 	if protection := activeMonsterSacrificePenalty(code, con, loc, seq, st, lookup); protection > 0 {
 		cost += protection
 	}
@@ -3663,6 +3813,11 @@ func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint
 				val -= 6.5
 			}
 		}
+		if cd != nil && (cd.Type&protocol.TypeField) != 0 && st != nil {
+			if existing := st.Players[me].SZone[5]; existing != nil && isFaceUpFieldCard(existing) && existing.Code == cd.ID {
+				val -= 8.0 // Prefer placing/searching a different Field Spell (e.g. Mignon over already-active Acroquey)
+			}
+		}
 		return val
 	}
 	// When resolving our own removal link (even under generic HINTMSG_TARGET or hint==0),
@@ -3687,6 +3842,11 @@ func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint
 			(resolvingOwnEff.Has(EffSearchTutor) || strings.Contains(strings.ToLower(lookup.LookupOptionText(hint)), "hand")) {
 			acq += searchDuplicateHOPTPenalty(item.Code, me, st, lookup)
 			acq += searchHandPlayabilityDelta(cd, me, st, lookup)
+		}
+		if cd != nil && (cd.Type&protocol.TypeField) != 0 && st != nil {
+			if existing := st.Players[me].SZone[5]; existing != nil && isFaceUpFieldCard(existing) && existing.Code == cd.ID {
+				acq -= 8.0 // Prefer placing a distinct Field Spell (e.g. Yummy★Snatchy placing Mignon when Acroquey is already active)
+			}
 		}
 		return acq
 	default:
@@ -4565,14 +4725,36 @@ func scoreSelectYesNo(yes bool, pr *protocol.SelectYesNoPrompt, me, opp uint8, m
 	// Guard 2: Empty opponent board field removal/negate/banish — decline to avoid self-destruction.
 	if st != nil && oppMonsters == 0 && oppBackrow == 0 && pr != nil {
 		isEmptyDestruct := isEmptyBoardFieldDestructOrNegate(cd, pr.Desc, lookup)
+		isNonFieldResource := false
 		if !isEmptyDestruct && txt != "" && !strings.Contains(txt, "opponent") && !strings.Contains(txt, "you control") {
-			isEmptyDestruct = strings.Contains(txt, "destroy") || strings.Contains(txt, "banish") || strings.Contains(txt, "negate")
+			isNonFieldResource = strings.Contains(txt, "deck") || strings.Contains(txt, "hand") ||
+				strings.Contains(txt, "gy") || strings.Contains(txt, "graveyard") || strings.Contains(txt, "extra")
+			if !isNonFieldResource && cd != nil {
+				low := cd.LowerDesc()
+				// Proactive Deck/Hand/GY banish or send effects (e.g. Maliss in Underground, Gold Sarcophagus)
+				// are never empty-board field self-destruction when the card text does not reference the field.
+				if (strings.Contains(low, "from your deck") || strings.Contains(low, "from your hand") ||
+					strings.Contains(low, "from your gy") || strings.Contains(low, "from deck") ||
+					strings.Contains(low, "hand, deck, or gy") || strings.Contains(low, "deck or gy")) &&
+					!strings.Contains(low, "on the field") {
+					isNonFieldResource = true
+				}
+			}
+			if !isNonFieldResource {
+				isEmptyDestruct = strings.Contains(txt, "destroy") || strings.Contains(txt, "banish") || strings.Contains(txt, "negate")
+			}
 		}
 		if isEmptyDestruct {
 			if yes {
 				return 1.0
 			}
 			return 4.5
+		}
+		if isNonFieldResource && cd != nil && (cd.RoleMask.Has(carddb.RoleStarter|carddb.RoleExtender) || cd.Scores[carddb.IdxStarter] >= 0.5) {
+			if yes {
+				return 5.5
+			}
+			return 2.0
 		}
 	}
 	if txt != "" {

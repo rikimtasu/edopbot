@@ -62,6 +62,14 @@ func (p *WorkerPool) Size() int {
 	return p.size
 }
 
+// Core reports which simulation core backs this worker pool.
+func (p *WorkerPool) Core() CoreKind {
+	if p == nil || p.env == nil {
+		return ""
+	}
+	return p.env.core
+}
+
 func (p *WorkerPool) worker() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()

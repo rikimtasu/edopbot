@@ -251,7 +251,7 @@ func ygoCopyToScriptHeap(raw []byte) uintptr {
 
 func initYGOProCallbacks() {
 	ygoCBOnce.Do(func() {
-		ygoCBCard = syscall.NewCallback(func(code uint32, outPtr uintptr) uintptr {
+		ygoCBCard = syscall.NewCallback(func(code uintptr, outPtr uintptr) uintptr {
 			if outPtr == 0 {
 				return 0
 			}
@@ -261,7 +261,7 @@ func initYGOProCallbacks() {
 				*out = ygoCardData{}
 				return 0
 			}
-			if cd, ok := env.cards[code]; ok {
+			if cd, ok := env.cards[uint32(code)]; ok {
 				*out = cd
 			} else {
 				*out = ygoCardData{}
@@ -292,7 +292,7 @@ func initYGOProCallbacks() {
 			return ptr
 		})
 
-		ygoCBMessage = syscall.NewCallback(func(pduel uintptr, msgType uint32) uintptr {
+		ygoCBMessage = syscall.NewCallback(func(pduel uintptr, msgType uintptr) uintptr {
 			return 0
 		})
 	})
@@ -581,15 +581,11 @@ func (e *ygoEnv) createHandleLocked(seed [4]uint64) (uintptr, error) {
 		return 0, errors.New("ocgcore: Fluorohydride create_duel failed")
 	}
 
-	// Preload standard YGOPro utility scripts if present in scriptsDir.
-	if err := e.dll.pPreloadScript.Find(); err == nil {
-		for _, base := range []string{"constant.lua", "utility.lua"} {
-			if e.readScript(base) != nil {
-				nb := append([]byte(base), 0)
-				e.dll.pPreloadScript.Call(handle, uintptr(unsafe.Pointer(&nb[0])))
-			}
-		}
-	}
+	// Note: Fluorohydride's create_duel / create_duel_v2 already loads constant.lua,
+	// utility.lua, and procedure.lua in order inside script_system::load_script.
+	// Re-preloading utility.lua here resets `Auxiliary = {}` and wipes out every
+	// summoning procedure from procedure.lua (AddLinkProcedure, AddSynchroProcedure,
+	// AddXyzProcedure, AddFusionProc*, etc.)!
 	return handle, nil
 }
 

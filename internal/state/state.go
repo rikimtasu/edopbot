@@ -23,6 +23,7 @@ type CardInstance struct {
 	BaseAttack   int32
 	BaseDefense  int32
 	Position     uint32
+	Status       uint32
 	EquipTarget  protocol.LocInfo
 	OverlayCount int
 	Overlays     []uint32
@@ -1192,6 +1193,20 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			idx := int(b[0]) - 1
 			if idx >= 0 && idx < len(bs.CurrentChain) {
 				bs.CurrentChain[idx].Negated = true
+				if msg.Type == protocol.MsgChainDisabled {
+					cl := bs.CurrentChain[idx]
+					p := cl.Controller & 0x1
+					switch uint32(cl.Location) {
+					case protocol.LocationMZone:
+						if int(cl.Sequence) < len(bs.Players[p].MZone) && bs.Players[p].MZone[cl.Sequence] != nil {
+							bs.Players[p].MZone[cl.Sequence].Status |= protocol.StatusDisabled
+						}
+					case protocol.LocationSZone:
+						if int(cl.Sequence) < len(bs.Players[p].SZone) && bs.Players[p].SZone[cl.Sequence] != nil {
+							bs.Players[p].SZone[cl.Sequence].Status |= protocol.StatusDisabled
+						}
+					}
+				}
 			}
 		}
 	case protocol.MsgChainEnd:
@@ -1732,6 +1747,9 @@ func mergeQueriedCard(dst *CardInstance, q protocol.QueriedCard) {
 		} else {
 			dst.Overlays = nil
 		}
+	}
+	if (q.Flags & protocol.QueryStatus) != 0 {
+		dst.Status = q.Status
 	}
 	if (q.Flags & protocol.QueryLink) != 0 {
 		dst.Link = q.Link

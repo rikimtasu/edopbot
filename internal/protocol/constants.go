@@ -129,6 +129,11 @@ const (
 	QueryEnd         uint32 = 0x80000000
 )
 
+// Card status bitmask constants (matching YGOPro / EDOPro STATUS_*).
+const (
+	StatusDisabled uint32 = 0x0001
+)
+
 // OCGAPI MSG_* opcodes.
 const (
 	MsgRetry              uint8 = 1

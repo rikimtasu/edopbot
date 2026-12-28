@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"edopbot/internal/carddb"
 	"edopbot/internal/protocol"
 	"edopbot/internal/state"
 )
@@ -34,13 +35,19 @@ func LegalResponsesForSearch(p protocol.Prompt, st *state.BoardState, lookup *Ca
 		myMonsters := 0
 		oppMonsters := 0
 		maxMyATK := int32(0)
+		totalDirectATK := int32(0)
 		minOppATK := int32(1 << 20)
 		if st != nil {
-			for _, m := range st.Players[me].MZone {
+			for seq, m := range st.Players[me].MZone {
 				if m != nil {
 					myMonsters++
-					if atk := effectiveATK(m, lookup); atk > maxMyATK {
+					atk := effectiveATK(m, lookup)
+					if atk > maxMyATK {
 						maxMyATK = atk
+					}
+					if (m.Position&protocol.PosFaceUpAttack) != 0 && !wasAttackedThisTurn(st, me, uint32(seq)) &&
+						atk > 0 && (lookup == nil || !lookup.Protection(m.Code).Has(ProtOpponentNoBattleDamage)) {
+						totalDirectATK += atk
 					}
 				}
 			}
@@ -70,6 +77,13 @@ func LegalResponsesForSearch(p protocol.Prompt, st *state.BoardState, lookup *Ca
 				idx := int(v >> 16)
 				if cmdType == 8 {
 					continue // Never search or sample no-op Shuffle Hand (idle:8)
+				}
+				// Never skip an open-board Battle Phase directly to End Phase when we have 1500+
+				// free direct damage on board (entering BP still gives full access to MP2 afterwards).
+				if cmdType == 7 && pr.CanBP && st != nil && st.Turn >= 2 && st.Phase == protocol.PhaseMain1 &&
+					oppMonsters == 0 && totalDirectATK >= 1500 && st.LingeringDrawActive[opp] == 0 &&
+					countSZone(st.Players[opp]) <= 1 && DetectOpponentPlaystyle(st, me, lookup) != PlaystyleBurn {
+					continue
 				}
 				// Never Normal Summon or Set a pure low-ATK hand trap (e.g. Ash Blossom, Veiler, Fuwalos)
 				// onto an empty Monster Zone when no Extra Deck climb exists or on Turn 1 / Main Phase 2.
@@ -110,6 +124,31 @@ func LegalResponsesForSearch(p protocol.Prompt, st *state.BoardState, lookup *Ca
 						}
 					}
 				}
+				if cmdType == 5 && st != nil && idx >= 0 && idx < len(pr.Activatables) {
+					act := pr.Activatables[idx]
+					if isOnFieldCardDisabled(st, me, act.Location, act.Sequence) {
+						continue // Never pay costs to activate a negated on-field card (e.g. Impermed Accesscode Talker)
+					}
+					if lookup != nil && uint32(act.Location) == protocol.LocationHand {
+						if cd := lookup.Get(act.Code); cd != nil && (cd.Type&protocol.TypeField) != 0 {
+							if existing := st.Players[me].SZone[5]; existing != nil && isFaceUpFieldCard(existing) && existing.Code == cd.ID {
+								hasOnAct := strings.Contains(cd.LowerDesc(), "when this card is activated")
+								if !hasOnAct || st.ActivatedThisTurn[cd.ID] > 0 || lookup.IsHardOncePerTurn(cd.ID) {
+									continue // Never overwrite an identical face-up Field Spell for pure -1
+								}
+							}
+						}
+					}
+				}
+				if cmdType == 3 && lookup != nil && idx >= 0 && idx < len(pr.MSetable) {
+					code := pr.MSetable[idx].Code
+					if cd := lookup.Get(code); cd != nil && cd.DEF < 1500 &&
+						!lookup.MonsterEffects(code).Has(EffFlipEffect) &&
+						(cd.RoleMask.Has(carddb.RoleStarter|carddb.RoleExtender) || cd.Scores[carddb.IdxStarter] >= 0.45 || cd.Scores[carddb.IdxExtender] >= 0.45) &&
+						idleHasSummonableCode(pr.Summonable, code) {
+						continue // Never Set a fragile non-Flip Starter/Extender face-down when Normal Summoning it is legal
+					}
+				}
 				if hasBoard && lookup != nil && (cmdType == 0 || cmdType == 3) {
 					var code uint32
 					if cmdType == 0 && idx >= 0 && idx < len(pr.Summonable) {
@@ -119,13 +158,15 @@ func LegalResponsesForSearch(p protocol.Prompt, st *state.BoardState, lookup *Ca
 					}
 					if cd := lookup.Get(code); cd != nil && (cd.Level&0xff) >= 5 {
 						lowDesc := strings.ToLower(cd.Desc)
+						isPureHT := (cd.RoleMask.Has(carddb.RoleHandTrap) || cd.Scores[carddb.IdxHandTrap] >= 0.5) && !cd.RoleMask.Has(carddb.RoleStarter)
 						isTributePayoff := strings.Contains(lowDesc, "tribute summon") &&
 							(strings.Contains(lowDesc, "if this card is tribute summoned") ||
 								strings.Contains(lowDesc, "when this card is tribute summoned") ||
 								strings.Contains(lowDesc, "while this tribute summoned"))
 						unlocksLethal := cmdType == 0 && pr.CanBP && st.Turn >= 2 && st.Phase == protocol.PhaseMain1 &&
 							wouldUnlockLethalBySummon(st, me, cd.ATK, lookup)
-						clearsOpp := cmdType == 0 && oppMonsters > 0 && cd.ATK >= maxMyATK+1000 && cd.ATK >= minOppATK
+						clearsOpp := !isPureHT && cmdType == 0 && pr.CanBP && st.Turn >= 2 && st.Phase == protocol.PhaseMain1 &&
+							len(pr.SpSummonable) == 0 && oppMonsters > 0 && cd.ATK >= maxMyATK+1000 && cd.ATK >= minOppATK
 						if !isTributePayoff && !unlocksLethal && !clearsOpp {
 							continue // Never waste MCTS or Tribute away an established board for a non-payoff Level 5+ monster
 						}
@@ -139,22 +180,37 @@ func LegalResponsesForSearch(p protocol.Prompt, st *state.BoardState, lookup *Ca
 		}
 		return out, nil
 	case *protocol.SelectBattleCmdPrompt:
-		if pr.CanM2 && pr.CanEP {
-			out, err := protocol.LegalResponses(p, decl)
-			if err == nil && len(out) > 1 {
-				filtered := make([][]byte, 0, len(out)-1)
-				for _, r := range out {
-					if len(r) >= 4 && (uint32(r[0])|(uint32(r[1])<<8)) == 3 {
-						continue // Never skip Main Phase 2 (battle:3) when Main Phase 2 (battle:2) is legal
-					}
-					filtered = append(filtered, r)
-				}
-				if len(filtered) > 0 {
-					return filtered, nil
-				}
-			}
+		out, err := protocol.LegalResponses(p, decl)
+		if err != nil || len(out) <= 1 {
 			return out, err
 		}
+		me := pr.Player() & 0x1
+		filtered := make([][]byte, 0, len(out))
+		for _, r := range out {
+			if len(r) >= 4 {
+				v := binary.LittleEndian.Uint32(r[:4])
+				cmdType := v & 0xffff
+				idx := int(v >> 16)
+				if cmdType == 3 && pr.CanM2 && pr.CanEP {
+					continue // Never skip Main Phase 2 (battle:3) when Main Phase 2 (battle:2) is legal
+				}
+				if cmdType == 0 && st != nil && st.TurnPlayer == me && idx >= 0 && idx < len(pr.Activatables) {
+					code := pr.Activatables[idx].Code
+					var cd *carddb.CardRecord
+					if lookup != nil {
+						cd = lookup.Get(code)
+					}
+					if isLingeringDrawHandtrap(code) || isLingerDrawHandTrap(cd) {
+						continue // Never waste Maxx "C" / Mulcharmys during our own Battle Phase
+					}
+				}
+			}
+			filtered = append(filtered, r)
+		}
+		if len(filtered) > 0 {
+			return filtered, nil
+		}
+		return out, nil
 	case *protocol.SelectCardPrompt:
 		n := len(pr.Cards)
 		maxSel := int(pr.Max)

@@ -369,18 +369,13 @@ func playOneGame(
 					recorded = append(recorded, replay.Packet{Message: f.Type, Body: bodyCopy})
 					obsBoard.ApplyMsgWithDialect(f, dialect)
 					for p := 0; p < 2; p++ {
-						var visible protocol.RawMsg
-						var ok bool
-						if dialect == protocol.DialectYGOPro {
-							visible, ok = viewerMessageYGOPro(f, byte(p))
-						} else {
-							visible, ok = protocol.ViewerMessage(f, byte(p))
-						}
+						visible, ok := protocol.ViewerMessageWithDialect(f, byte(p), dialect)
 						if !ok {
 							continue
 						}
 						if boards[p] != nil {
 							boards[p].ApplyMsgWithDialect(visible, dialect)
+							engines[p].BeliefTracker().ObserveProtocolMsg(visible, dialect, boards[p], byte(p), lookup)
 						}
 						if wb[p] != nil {
 							if dialect == protocol.DialectYGOPro {
@@ -474,7 +469,7 @@ func playOneGame(
 					if liveCtxs[ap] != nil {
 						oppArch, _ = search.InferOpponentArchetype(boards[ap], 1-ap, liveCtxs[ap], lookup)
 					}
-					if err := traceWriter.Record(search.BuildDecisionTraceEntry(decisionSteps+1, boards[ap], pendingPrompt, sres, resp, lookup, oppArch, cycleBroke)); err != nil {
+					if err := traceWriter.Record(search.BuildDecisionTraceEntry(decisionSteps+1, boards[ap], pendingPrompt, sres, resp, lookup, oppArch, cycleBroke, engines[ap].BeliefTracker())); err != nil {
 						result.reason = fmt.Sprintf("write trace: %v", err)
 						break
 					}
@@ -579,52 +574,6 @@ func syncVisibleBoard(bs *state.BoardState, duel *ocgcore.Duel, self uint8) erro
 		}
 	}
 	return nil
-}
-
-func viewerMessageYGOPro(f protocol.RawMsg, viewer byte) (protocol.RawMsg, bool) {
-	b := f.Body
-	hide := func(at int) {
-		if at+4 <= len(b) {
-			if &f.Body[0] == &b[0] {
-				f.Body = append([]byte(nil), b...)
-			}
-			clear(f.Body[at : at+4])
-		}
-	}
-	switch f.Type {
-	case protocol.MsgHint:
-		if len(b) < 2 {
-			return f, false
-		}
-		switch b[0] {
-		case protocol.HintSkill, protocol.HintEvent, protocol.HintMessage, protocol.HintSelectMsg, protocol.HintEffect:
-			return f, b[1] == viewer
-		case protocol.HintOpSelected, protocol.HintRace, protocol.HintAttrib, protocol.HintCode, protocol.HintNumber, protocol.HintZone:
-			return f, b[1] != viewer
-		}
-	case protocol.MsgDraw:
-		if len(b) >= 2 && b[0] != viewer {
-			for off := 2; off+4 <= len(b); off += 4 {
-				hide(off)
-			}
-		}
-	case protocol.MsgShuffleHand, protocol.MsgShuffleExtra:
-		if len(b) >= 2 && b[0] != viewer {
-			for off := 2; off+4 <= len(b); off += 4 {
-				hide(off)
-			}
-		}
-	case protocol.MsgSet:
-		hide(0)
-	case protocol.MsgMove:
-		if len(b) >= 12 && b[8] != viewer {
-			loc, pos := uint32(b[9]), uint32(b[11])
-			if (loc&protocol.LocationOverlay) == 0 && (loc == protocol.LocationDeck || loc == protocol.LocationHand || ((loc == protocol.LocationMZone || loc == protocol.LocationSZone || loc == protocol.LocationRemoved || loc == protocol.LocationExtra) && (pos&protocol.PosFaceDown) != 0)) {
-				hide(0)
-			}
-		}
-	}
-	return f, true
 }
 
 func startWindBotServer(ctx context.Context, exePath, cdbPath string, port int) (*exec.Cmd, string, error) {

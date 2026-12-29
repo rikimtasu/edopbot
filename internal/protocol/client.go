@@ -684,22 +684,12 @@ func (c *Client) runOnce(ctx context.Context, proVer uint16, ver ClientVersion) 
 						off += 8
 					}
 				}
-			case MsgConfirmCards:
-				if c.cfg.Protocol == DialectYGOPro {
-					hdrOff, cnt := 0, 0
-					if len(raw.Body) >= 3 && len(raw.Body) == 3+int(raw.Body[2])*7 {
-						hdrOff, cnt = 3, int(raw.Body[2])
-					} else if len(raw.Body) >= 2 && len(raw.Body) == 2+int(raw.Body[1])*7 {
-						hdrOff, cnt = 2, int(raw.Body[1])
+			case MsgConfirmCards, MsgConfirmDeckTop, MsgConfirmExtraTop:
+				VisitConfirmedCards(raw, c.cfg.Protocol, selfPlayer, func(code uint32, controller, _ uint8) {
+					if controller != selfPlayer {
+						recordOppCard(code)
 					}
-					for i := 0; i < cnt && hdrOff+i*7+7 <= len(raw.Body); i++ {
-						off := hdrOff + i*7
-						code := binary.LittleEndian.Uint32(raw.Body[off : off+4])
-						if (raw.Body[off+4] & 0x1) != selfPlayer {
-							recordOppCard(code)
-						}
-					}
-				}
+				})
 			}
 			if c.handlers.OnGameMsg != nil {
 				c.handlers.OnGameMsg(raw)

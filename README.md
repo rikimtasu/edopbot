@@ -2,7 +2,7 @@
 
 100% offline, non-LLM, non-neural-net, deck-agnostic standalone EDOPro bot, native desktop GUI deck builder, off-meta brewer, headless self-play arena, and GA ratio optimizer in Go.
 
-## Highlights (v1.10.0)
+## Highlights (v1.18.0)
 
 - **Dual OCGCore Support (Project Ignis & Fluorohydride)**: Supports both the static Project Ignis `ygopro-core` build and dynamic Fluorohydride (`ygopro-core`) DLL loading with dual-core CLI selection (`-core`).
 - **Deck-Agnostic Search Engine & Tactical AI**: Shadow-state MO-ISMCTS (Smooth-UCT, LGRF, GRAVE, RHEA, belief tracking), shadow turn-state locks, Turn-End calibration, battle reflection & DEF-position attacker handling, card string decoding, tapered board evaluation (`data/eval_weights.json`), mined `.yrpX` replay priors (`data/replay_priors.json`), optional card-specific tactical overrides (`data/card_overrides.json`), Bo3 carryover, and live posture adaptation.
@@ -36,6 +36,17 @@
 # Create a Bo3 room with chat greeting, live .yrpX recording, and JSONL decision traces
 .\bin\edopbot.exe -mode create -host 127.0.0.1 -port 7911 -room "EDOPBot" -match -chat -greeting "GLHF!" -lobby-timeout 10m -deck .\decks\starter_warrior.ydk -replay-dir .\replay\live -trace-dir .\replay\traces
 ```
+
+## Card effects and opponent estimates
+
+The Go indexer reads both `s.initial_effect` and classic `c12345.initial_effect` Lua scripts. It saves each effect's costs, triggers, operations, target restrictions and summon limits in `card_index.db`. The bot matches prompts by card string and activation location so a banished monster's revival cost stays separate from its on-summon search. Older indexes still load. Rebuild with the indexer in [Rebuilding from Source](#rebuilding-from-source) to include details from Lua callbacks. Dynamic script behavior can escape static analysis, so the bot also uses card text and role scores.
+
+When EDOProMod supplies `repositories/delta-bagooska/script`, both the indexer and duel simulator use the updated scripts there first and look up missing cards in the full `script` folder. The classic YGOPro profile uses its own scripts.
+
+During play the bot tracks public reveals, draws and unanswered actions. It estimates seven hand-trap groups: Ash Blossom, Maxx “C”/Mulcharmy, Impermanence/Veiler, Nibiru, Ghost Ogre, Ghost Belle and Droll. For example, it can prioritize a monster negate on the fifth summon when Nibiru is likely. Players can intentionally pass, so each estimate retains some uncertainty.
+
+- `edopbot -opponent-prior path/to/open-list.ydk` optionally uses a published Main Deck list to set the initial probabilities. Without it the bot starts from generic estimates. Arena seats never receive each other's private deck lists for this calculation.
+- `-trace-dir` adds a `belief` object to each JSONL decision. It includes revealed copy counts, unknown hand size, face-down count, remaining deck size, the seven estimates and six overlapping indicators for damage reflection, one-turn kills, burn, traps, combos and hand traps.
 
 ## Offline Desktop GUI, Batch Builder & Off-Meta Brewer
 
@@ -145,13 +156,14 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o ./bin/edopgui.exe ./cmd/edo
 
 # 4. Run full test suite (or package a full Windows release zip + SHA256 checksum)
 go test -count=1 ./...
-.\scripts\package_release.ps1 -Version v1.10.0
+.\scripts\package_release.ps1 -Version v1.18.0
 ```
 
 ## Credits & Acknowledgments
 
 EDOPBot is built on top of and inspired by the work of the open-source Yu-Gi-Oh and Go communities:
 
+- **[YZJEDG/ygo-duel-ai](https://github.com/YZJEDG/ygo-duel-ai)** and **[EDOProMod](https://github.com/rikimtasu/edopromod)** — Card-IR and Belief-Engine concepts, implemented here with EDOPBot's Lua indexer, public game messages and search engine.
 - **[MyGo](https://github.com/egoist/mygo)** by [@egoist](https://github.com/egoist) — Pure-Go cross-platform native desktop GUI framework powering `edopgui.exe` and `deckopt -gui`.
 - **[ProjectIgnis / EDOPro](https://github.com/ProjectIgnis)** (`ygopro-core`, `CardScripts`, `LFLists`, `BabelCDB`) & **[Fluorohydride (`ygopro-core`)](https://github.com/Fluorohydride/ygopro-core)** — Core Yu-Gi-Oh! duel simulation engines, Lua card scripts, English card database, `.yrpX` replay format, and official TCG/OCG banlist files.
 - **[WindBot (`IceYGO/windbot`)](https://github.com/IceYGO/windbot)** & **[ProjectIgnis / WindBot-Ignite](https://github.com/ProjectIgnis/WindBot-Ignite)** — Inspiration for per-card tactical overrides (`data/card_overrides.json`), lobby chat etiquette, and online real-player testing workflows.

@@ -264,7 +264,7 @@ static void shim_log_handler(void* payload, const char* msg, int type) {
 
 extern "C" {
 
-ShimEnv* shim_env_create(const char* cards_cdb_path, const char* scripts_dir) {
+ShimEnv* shim_env_create(const char* cards_cdb_path, const char* scripts_dir, const char* fallback_dir) {
     auto* env = new (std::nothrow) ShimEnv();
     if (!env) {
         return nullptr;
@@ -351,7 +351,9 @@ ShimEnv* shim_env_create(const char* cards_cdb_path, const char* scripts_dir) {
                 continue;
             }
             std::string fname = p.filename().string();
-            env->script_paths.try_emplace(fname, p);
+            if (!env->script_paths.try_emplace(fname, p).second) {
+                continue;
+            }
             if (preload_all) {
                 std::vector<char> bytes;
                 if (read_file_strip_bom(p, bytes)) {
@@ -362,12 +364,18 @@ ShimEnv* shim_env_create(const char* cards_cdb_path, const char* scripts_dir) {
         }
     };
 
-    // Preload all root utility/proc/constant Lua files eagerly.
-    register_dir(base, true);
-    register_dir(base / "official", false);
-    register_dir(base / "unofficial", false);
-    register_dir(base / "skill", false);
-    register_dir(base / "rush", false);
+    // Match the indexer's overlay order when simulating a live EDOProMod board.
+    auto register_tree = [&](const fs::path& root) {
+        register_dir(root, true);
+        register_dir(root / "official", false);
+        register_dir(root / "unofficial", false);
+        register_dir(root / "skill", false);
+        register_dir(root / "rush", false);
+    };
+    register_tree(base);
+    if (fallback_dir && *fallback_dir) {
+        register_tree(fs::path(fallback_dir));
+    }
 
     return env;
 }

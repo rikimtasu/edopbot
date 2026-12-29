@@ -56,7 +56,7 @@ typedef struct ShimStepResult {
     uint8_t        win_reason;
 } ShimStepResult;
 
-ShimEnv*  shim_env_create(const char* cards_cdb_path, const char* scripts_dir);
+ShimEnv*  shim_env_create(const char* cards_cdb_path, const char* scripts_dir, const char* fallback_dir);
 void      shim_env_destroy(ShimEnv* env);
 uint32_t  shim_env_card_count(const ShimEnv* env);
 const char* shim_env_last_error(const ShimEnv* env);

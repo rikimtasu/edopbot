@@ -94,37 +94,32 @@ func MatchesSetcode(cardSC, querySC uint16) bool {
 
 // ParsedEffect captures one Lua Effect (e1, e2, ...) and its resolved callback bodies.
 type ParsedEffect struct {
-	VarName               string   `json:"var_name"`
-	ClonedFrom            string   `json:"cloned_from,omitempty"`
-	TypeExpr              string   `json:"type_expr,omitempty"`
-	CodeExpr              string   `json:"code_expr,omitempty"`
-	CategoryExpr          string   `json:"category_expr,omitempty"`
-	PropertyExpr          string   `json:"property_expr,omitempty"`
-	RangeExpr             string   `json:"range_expr,omitempty"`
-	TargetRange           string   `json:"target_range,omitempty"`
-	CountLimit            string   `json:"count_limit,omitempty"`
-	TypeMask              uint64   `json:"type_mask"`
-	CodeVal               uint64   `json:"code_val"`
-	CategoryMask          uint64   `json:"category_mask"`
-	PropertyMask          uint64   `json:"property_mask"`
-	RangeMask             uint64   `json:"range_mask"`
-	ConditionRefs         []string `json:"condition_refs,omitempty"`
-	CostRefs              []string `json:"cost_refs,omitempty"`
-	TargetRefs            []string `json:"target_refs,omitempty"`
-	OperationRefs         []string `json:"operation_refs,omitempty"`
-	ValueRefs             []string `json:"value_refs,omitempty"`
-	ConditionBody         string   `json:"condition_body,omitempty"`
-	CostBody              string   `json:"cost_body,omitempty"`
-	TargetBody            string   `json:"target_body,omitempty"`
-	OperationBody         string   `json:"operation_body,omitempty"`
-	ValueBody             string   `json:"value_body,omitempty"`
-	IsPlayerLock          bool     `json:"is_player_lock,omitempty"`
-	LocksExtraDeck        bool     `json:"locks_extra_deck,omitempty"`
-	TargetsCard           bool     `json:"targets_card,omitempty"`
-	HasCost               bool     `json:"has_cost,omitempty"`
-	IsHOPT                bool     `json:"is_hopt,omitempty"`
-	NonDestructionRemoval bool     `json:"non_destruction_removal,omitempty"`
-	SummonLockType        string   `json:"summon_lock_type,omitempty"`
+	VarName        string   `json:"var_name"`
+	ClonedFrom     string   `json:"cloned_from,omitempty"`
+	TypeExpr       string   `json:"type_expr,omitempty"`
+	CodeExpr       string   `json:"code_expr,omitempty"`
+	CategoryExpr   string   `json:"category_expr,omitempty"`
+	PropertyExpr   string   `json:"property_expr,omitempty"`
+	RangeExpr      string   `json:"range_expr,omitempty"`
+	TargetRange    string   `json:"target_range,omitempty"`
+	CountLimit     string   `json:"count_limit,omitempty"`
+	TypeMask       uint64   `json:"type_mask"`
+	CodeVal        uint64   `json:"code_val"`
+	CategoryMask   uint64   `json:"category_mask"`
+	PropertyMask   uint64   `json:"property_mask"`
+	RangeMask      uint64   `json:"range_mask"`
+	ConditionRefs  []string `json:"condition_refs,omitempty"`
+	CostRefs       []string `json:"cost_refs,omitempty"`
+	TargetRefs     []string `json:"target_refs,omitempty"`
+	OperationRefs  []string `json:"operation_refs,omitempty"`
+	ValueRefs      []string `json:"value_refs,omitempty"`
+	ConditionBody  string   `json:"condition_body,omitempty"`
+	CostBody       string   `json:"cost_body,omitempty"`
+	TargetBody     string   `json:"target_body,omitempty"`
+	OperationBody  string   `json:"operation_body,omitempty"`
+	ValueBody      string   `json:"value_body,omitempty"`
+	LocksExtraDeck bool     `json:"locks_extra_deck,omitempty"`
+	EffectIR
 }
 
 // ScriptAnalysis holds all extracted Lua signals for a card.
@@ -135,6 +130,7 @@ type ScriptAnalysis struct {
 	ListedNames   []uint32       `json:"listed_names"`
 	ListedSeries  []uint16       `json:"listed_series"`
 	Effects       []ParsedEffect `json:"effects"`
+	Flags         EffectFlags    `json:"flags,omitempty"` // union for card-level queries; use EffectFor for a specific activation
 	SummonProcs   []string       `json:"summon_procs,omitempty"`
 	CustomActLock bool           `json:"custom_act_lock,omitempty"`
 }

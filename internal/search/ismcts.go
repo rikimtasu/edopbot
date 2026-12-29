@@ -327,7 +327,7 @@ func (e *Engine) ResetSearchMemory() {
 
 // BeliefTracker returns the engine's action-conditioned Bayesian belief tracker.
 func (e *Engine) BeliefTracker() *BeliefTracker {
-	if e == nil {
+	if e == nil || e.cfg.DisableBeliefTracking {
 		return nil
 	}
 	return e.belief
@@ -897,7 +897,8 @@ func (e *Engine) ChooseAction(
 	}
 	e.ensureTurnMemory(turn)
 	if !e.cfg.DisableBeliefTracking && e.belief != nil && st != nil && prompt != nil {
-		e.belief.ObserveStateDelta(st, prompt.Player()&0x1, e.lookup)
+		openPlay := prompt.MsgType() == protocol.MsgSelectIdleCmd || prompt.MsgType() == protocol.MsgSelectBattleCmd
+		e.belief.observeStateDelta(st, prompt.Player()&0x1, e.lookup, openPlay)
 	}
 
 	var decl []protocol.DeclarableCard
@@ -2284,7 +2285,7 @@ func (e *Engine) buildPromptEdgesFromResps(
 		scored = append(scored, rawCand{
 			key:   canonicalActionKey(pr, r),
 			resp:  r,
-			prior: ScorePromptAction(pr, r, st, e.lookup),
+			prior: scorePromptAction(pr, r, st, e.lookup, e.BeliefTracker()),
 		})
 	}
 	sort.SliceStable(scored, func(i, j int) bool {
@@ -2608,6 +2609,7 @@ func copyActivatedThisTurn(src, dst *state.BoardState) {
 		dst.LiveTurn = src.Turn
 	}
 	dst.NormalSummonedThisTurn = src.NormalSummonedThisTurn
+	dst.SelfSummonsThisTurn = src.SelfSummonsThisTurn
 	dst.LingeringDrawActive = src.LingeringDrawActive
 	if len(src.ActivatedThisTurn) > 0 {
 		if dst.ActivatedThisTurn == nil {
@@ -3408,33 +3410,7 @@ func InferOpponentArchetype(
 	ps := &st.Players[oppP]
 
 	currentRevealed := make(map[uint32]int)
-	addRevealed := func(code uint32) {
-		if code != 0 {
-			currentRevealed[code]++
-		}
-	}
-	for _, c := range ps.Hand {
-		addRevealed(c.Code)
-	}
-	for _, c := range ps.MZone {
-		if c != nil {
-			addRevealed(c.Code)
-		}
-	}
-	for _, c := range ps.SZone {
-		if c != nil {
-			addRevealed(c.Code)
-		}
-	}
-	for _, c := range ps.Grave {
-		addRevealed(c.Code)
-	}
-	for _, c := range ps.Removed {
-		addRevealed(c.Code)
-	}
-	for _, c := range ps.Extra {
-		addRevealed(c.Code)
-	}
+	visitPublicCards(ps, func(code uint32) { currentRevealed[code]++ })
 
 	// Use Bo3 match carryover cards while the current game has < 2 non-staple reveals.
 	// Once >= 2 non-staple cards are revealed in the current game, prioritize current-game
@@ -3794,61 +3770,10 @@ func (e *Engine) buildShadowStateConfigWithHandOverride(
 			}
 		}
 	}
-	// Pin any known opponent hand codes into hidden slots without duplicating already-visible hand cards.
-	visibleOppHand := make(map[uint32]int)
-	hiddenOppSlots := 0
-	for _, h := range st.Players[oppLive].Hand {
-		if h.Code != 0 {
-			visibleOppHand[h.Code]++
-		} else {
-			hiddenOppSlots++
-		}
-	}
-	pinnedHand := make([]uint32, 0, hiddenOppSlots)
-	if hiddenOppSlots > 0 {
-		for _, code := range st.OppKnownHand[oppLive] {
-			if code == 0 {
-				continue
-			}
-			if visibleOppHand[code] > 0 {
-				visibleOppHand[code]--
-				continue
-			}
-			pinnedHand = append(pinnedHand, code)
-			if len(pinnedHand) >= hiddenOppSlots {
-				break
-			}
-		}
-	}
+	hiddenOppSlots, pinnedHand := opponentHandSlots(st, oppLive)
 	var visibleOppCodes []uint32
-	// InferOpponentArchetype already removes all current-game face-up/revealed copies from
-	// inferredDeck. Only subtract visible cards here when falling back to the generic pool.
 	if len(inferredDeck) == 0 {
-		for _, h := range st.Players[oppLive].Hand {
-			if h.Code != 0 {
-				visibleOppCodes = append(visibleOppCodes, h.Code)
-			}
-		}
-		for _, c := range st.Players[oppLive].MZone {
-			if c != nil && c.Code != 0 {
-				visibleOppCodes = append(visibleOppCodes, c.Code)
-			}
-		}
-		for _, c := range st.Players[oppLive].SZone {
-			if c != nil && c.Code != 0 {
-				visibleOppCodes = append(visibleOppCodes, c.Code)
-			}
-		}
-		for _, c := range st.Players[oppLive].Grave {
-			if c.Code != 0 {
-				visibleOppCodes = append(visibleOppCodes, c.Code)
-			}
-		}
-		for _, c := range st.Players[oppLive].Removed {
-			if c.Code != 0 {
-				visibleOppCodes = append(visibleOppCodes, c.Code)
-			}
-		}
+		visibleOppCodes = visibleInventory(&st.Players[oppLive])
 	}
 
 	var rp *ReplayPriors
@@ -3917,7 +3842,7 @@ func (e *Engine) buildShadowStateConfigWithHandOverride(
 		sampledHandIdx := 0
 		for _, h := range ps.Hand {
 			code := h.Code
-			if code == 0 {
+			if code == 0 || isOpp && !h.Public {
 				if isOpp && sampledHandIdx < len(sampledOppHand) {
 					code = sampledOppHand[sampledHandIdx]
 					sampledHandIdx++
@@ -3944,7 +3869,7 @@ func (e *Engine) buildShadowStateConfigWithHandOverride(
 			}
 			code := m.Code
 			pos := m.Position
-			if code == 0 {
+			if code == 0 || isOpp && !publicCard(m) {
 				if isOpp && len(inferredMon) > 0 {
 					code = drawFromInferred(&inferredMon, monPool, 423705)
 				} else {
@@ -3973,7 +3898,7 @@ func (e *Engine) buildShadowStateConfigWithHandOverride(
 			}
 			code := s.Code
 			pos := s.Position
-			if code == 0 {
+			if code == 0 || isOpp && !publicCard(s) {
 				if isOpp && len(inferredST) > 0 {
 					code = drawFromInferred(&inferredST, stPool, 82732705)
 				} else {
@@ -4014,7 +3939,7 @@ func (e *Engine) buildShadowStateConfigWithHandOverride(
 		for _, r := range ps.Removed {
 			code := r.Code
 			pos := r.Position
-			if code == 0 {
+			if code == 0 || isOpp && !publicCard(&r) {
 				code = sampleFrom(oppPool, 423705)
 				if pos == 0 {
 					pos = protocol.PosFaceDown
@@ -4080,13 +4005,13 @@ func (e *Engine) buildShadowStateConfigWithHandOverride(
 		// 7. Extra Deck
 		knownExtra := 0
 		for _, ex := range ps.Extra {
-			if ex.Code != 0 {
+			if ex.Code != 0 && (!isOpp || publicCard(&ex)) {
 				knownExtra++
 			}
 		}
 		if knownExtra > 0 {
 			for _, ex := range ps.Extra {
-				if ex.Code == 0 {
+				if ex.Code == 0 || isOpp && !publicCard(&ex) {
 					continue
 				}
 				pos := ex.Position

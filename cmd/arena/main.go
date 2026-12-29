@@ -493,13 +493,11 @@ func playMatch(
 				if !protocol.IsPromptMsgType(f.Type) {
 					bodyCopy := append([]byte(nil), f.Body...)
 					recorded = append(recorded, replay.Packet{Message: f.Type, Body: bodyCopy})
+					dialect := duel.ProtocolDialect()
 					for p, board := range boards {
-						if duel.ProtocolDialect() == protocol.DialectYGOPro {
-							board.ApplyMsgWithDialect(f, duel.ProtocolDialect())
-							seatBots[p].engine.BeliefTracker().ObserveProtocolMsg(f, duel.ProtocolDialect(), board, uint8(p), lookup)
-						} else if visible, ok := protocol.ViewerMessage(f, byte(p)); ok {
-							board.ApplyMsg(visible)
-							seatBots[p].engine.BeliefTracker().ObserveProtocolMsg(visible, duel.ProtocolDialect(), board, uint8(p), lookup)
+						if visible, ok := protocol.ViewerMessageWithDialect(f, byte(p), dialect); ok {
+							board.ApplyMsgWithDialect(visible, dialect)
+							seatBots[p].engine.BeliefTracker().ObserveProtocolMsg(visible, dialect, board, uint8(p), lookup)
 						}
 					}
 				} else {
@@ -593,7 +591,7 @@ func playMatch(
 					if liveCtxs[ap] != nil {
 						oppArch, _ = search.InferOpponentArchetype(boards[ap], 1-ap, liveCtxs[ap], lookup)
 					}
-					_ = traceWriter.Record(search.BuildDecisionTraceEntry(decisionSteps, boards[ap], pendingPrompt, sres, resp, lookup, oppArch, cycleBroke))
+					_ = traceWriter.Record(search.BuildDecisionTraceEntry(decisionSteps, boards[ap], pendingPrompt, sres, resp, lookup, oppArch, cycleBroke, seatBots[ap].engine.BeliefTracker()))
 				}
 			}
 			if cfg.verbose {

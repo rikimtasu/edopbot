@@ -348,12 +348,8 @@ func ExtractVisibleGBDTFeatures(
 
 	// Count opponent hidden hand slots WITHOUT reading unrevealed card codes.
 	oppHandSize := float32(len(oppPS.Hand))
-	oppHiddenCount := 0
-	for _, h := range oppPS.Hand {
-		if !h.Public {
-			oppHiddenCount++
-		}
-	}
+	hidden, pinned := opponentHandSlots(st, opp)
+	oppHiddenCount := hidden - len(pinned)
 	ashT, impT, nibT, maxxT := 0.0, 0.0, 0.0, 0.0
 	if belief != nil {
 		ashT, impT, nibT, maxxT = belief.HandTrapThreatSummary(oppHiddenCount)

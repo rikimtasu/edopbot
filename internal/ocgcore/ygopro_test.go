@@ -15,6 +15,17 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+func TestYGOProRevealsDoNotRequireInput(t *testing.T) {
+	for _, msg := range []uint8{protocol.MsgConfirmCards, protocol.MsgConfirmDeckTop, protocol.MsgConfirmExtraTop} {
+		if translateYGOProProcessStatus(ygoProcessorWaiting, msg) != StatusContinue {
+			t.Fatalf("classic reveal %d interrupted play", msg)
+		}
+	}
+	if translateYGOProProcessStatus(ygoProcessorWaiting, protocol.MsgSelectCard) != StatusAwaiting {
+		t.Fatal("ignored an actual prompt")
+	}
+}
+
 func TestYGOCardDataABILayout(t *testing.T) {
 	if got := unsafe.Sizeof(ygoCardData{}); got != 80 {
 		t.Fatalf("sizeof(ygoCardData) = %d, want 80 (Fluorohydride card_data.h 64-bit ABI)", got)
@@ -294,8 +305,8 @@ func TestYGOProShadowExtraDeck(t *testing.T) {
 		Flags: protocol.DuelModeMR5 | protocol.DuelAttackFirstTurn,
 		LP:    [2]uint32{8000, 8000},
 		Cards: []PlacedCard{
-			{Code: 31425736, Owner: 0, Con: 0, Loc: protocol.LocationMZone, Seq: 0, Pos: protocol.PosFaceUpAttack}, // Cupsy☆Yummy
-			{Code: 30581601, Owner: 0, Con: 0, Loc: protocol.LocationMZone, Seq: 5, Pos: protocol.PosFaceUpAttack}, // Yummy★Snatchy in EMZ
+			{Code: 31425736, Owner: 0, Con: 0, Loc: protocol.LocationMZone, Seq: 0, Pos: protocol.PosFaceUpAttack},    // Cupsy☆Yummy
+			{Code: 30581601, Owner: 0, Con: 0, Loc: protocol.LocationMZone, Seq: 5, Pos: protocol.PosFaceUpAttack},    // Yummy★Snatchy in EMZ
 			{Code: 31603289, Owner: 0, Con: 0, Loc: protocol.LocationExtra, Seq: 0, Pos: protocol.PosFaceDownDefense}, // Cupsy★Yummy Way (Synchro)
 			{Code: 30581601, Owner: 0, Con: 0, Loc: protocol.LocationExtra, Seq: 0, Pos: protocol.PosFaceDownDefense}, // Yummy★Snatchy (Link-1)
 			{Code: 31425736, Owner: 0, Con: 0, Loc: protocol.LocationDeck, Seq: 0, Pos: protocol.PosFaceDownDefense},

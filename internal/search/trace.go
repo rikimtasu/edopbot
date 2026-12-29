@@ -34,6 +34,7 @@ type DecisionTraceEntry struct {
 	ElapsedMS       float64         `json:"elapsed_ms"`
 	TopCandidates   []CandidateEval `json:"top_candidates,omitempty"`
 	InferredOppArch string          `json:"inferred_opp_arch,omitempty"`
+	Belief          *BeliefSnapshot `json:"belief,omitempty"`
 	CycleGuardBroke bool            `json:"cycle_guard_broke,omitempty"`
 }
 
@@ -139,7 +140,11 @@ func PromptTypeName(msgType uint8) string {
 // BuildDecisionTraceEntry constructs a DecisionTraceEntry from a completed ChooseAction call.
 // If SearchResult.Candidates is empty (non-MCTS heuristic prompt), it ranks up to the top 5
 // legal actions with ScorePromptAction so every decision explains its alternatives.
-func BuildDecisionTraceEntry(step int, board *state.BoardState, prompt protocol.Prompt, res SearchResult, chosenResp []byte, lookup *CardLookup, oppArch string, cycleBroke bool) DecisionTraceEntry {
+func BuildDecisionTraceEntry(step int, board *state.BoardState, prompt protocol.Prompt, res SearchResult, chosenResp []byte, lookup *CardLookup, oppArch string, cycleBroke bool, trackers ...*BeliefTracker) DecisionTraceEntry {
+	var belief *BeliefTracker
+	if len(trackers) != 0 {
+		belief = trackers[0]
+	}
 	entry := DecisionTraceEntry{
 		Step:            step,
 		TimestampMS:     time.Now().UnixMilli(),
@@ -148,6 +153,7 @@ func BuildDecisionTraceEntry(step int, board *state.BoardState, prompt protocol.
 		MaxDepth:        res.MaxDepth,
 		ElapsedMS:       float64(res.Elapsed.Microseconds()) / 1000.0,
 		InferredOppArch: oppArch,
+		Belief:          belief.Snapshot(lookup),
 		CycleGuardBroke: cycleBroke,
 	}
 	if prompt != nil {
@@ -184,7 +190,7 @@ func BuildDecisionTraceEntry(step int, board *state.BoardState, prompt protocol.
 			cands := make([]scored, 0, len(legal))
 			chosenScore := 0.0
 			for _, lr := range legal {
-				sc := ScorePromptAction(prompt, lr, board, lookup)
+				sc := scorePromptAction(prompt, lr, board, lookup, belief)
 				isChosen := bytes.Equal(lr, chosenResp)
 				if isChosen {
 					chosenScore = sc

@@ -136,18 +136,19 @@ func (d *IdleCycleDetector) Check(board *state.BoardState, idle *protocol.Select
 
 // RunConfig configures one live EDOPro bot session.
 type RunConfig struct {
-	Client      protocol.ClientConfig
-	Engine      *search.Engine // Optional prebuilt search engine; created from Pool+Lookup+ThinkBudget if nil.
-	Pool        *ocgcore.WorkerPool
-	Lookup      *search.CardLookup
-	Catalog     *deckbuilder.DeckTypeCatalog
-	Format      string
-	ReplayDir   string // Optional directory to save live duels as EDOPro-playable .yrpX replays.
-	TraceDir    string // Optional directory to save per-decision JSONL traces alongside replays.
-	ThinkBudget time.Duration
-	Verbose     bool
-	Loop        bool
-	OnLog       func(line string)
+	Client        protocol.ClientConfig
+	Engine        *search.Engine // Optional prebuilt search engine; created from Pool+Lookup+ThinkBudget if nil.
+	Pool          *ocgcore.WorkerPool
+	Lookup        *search.CardLookup
+	Catalog       *deckbuilder.DeckTypeCatalog
+	OpponentPrior []uint32 // optional open main deck list for hand-trap estimates
+	Format        string
+	ReplayDir     string // Optional directory to save live duels as EDOPro-playable .yrpX replays.
+	TraceDir      string // Optional directory to save per-decision JSONL traces alongside replays.
+	ThinkBudget   time.Duration
+	Verbose       bool
+	Loop          bool
+	OnLog         func(line string)
 }
 
 // StatusSnapshot is a thread-safe snapshot of the live bot session for CLI/GUI telemetry.
@@ -497,6 +498,7 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 			board.Reset()
 			cycleGuard.Reset()
 			engine.ResetSearchMemory()
+			engine.BeliefTracker().LoadOpponentPriorDeck(cfg.OpponentPrior, cfg.Lookup)
 			recordedPkts = nil
 			closeTrace()
 			gameCount++
@@ -638,7 +640,7 @@ func (r *Runner) RunSession(ctx context.Context, cfg RunConfig) error {
 			}
 			if traceWriter != nil {
 				traceStep++
-				_ = traceWriter.Record(search.BuildDecisionTraceEntry(traceStep, board, prompt, res, resp, cfg.Lookup, curOppArch, cycleBroke))
+				_ = traceWriter.Record(search.BuildDecisionTraceEntry(traceStep, board, prompt, res, resp, cfg.Lookup, curOppArch, cycleBroke, engine.BeliefTracker()))
 			}
 			RecordDecision(board, prompt, resp, cfg.Lookup)
 			actDesc := search.CanonicalActionKey(prompt, resp)

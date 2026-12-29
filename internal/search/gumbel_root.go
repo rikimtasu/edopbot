@@ -350,61 +350,15 @@ func (e *Engine) sampleSharedOpponentHandsForState(
 		return nil
 	}
 	oppLive := 1 - (me & 0x1)
-	hiddenSlots := 0
-	visibleOppHand := make(map[uint32]int)
-	for _, h := range st.Players[oppLive].Hand {
-		if h.Code != 0 {
-			visibleOppHand[h.Code]++
-		} else {
-			hiddenSlots++
-		}
-	}
+	hiddenSlots, pinned := opponentHandSlots(st, oppLive)
 	if hiddenSlots <= 0 {
 		return nil
-	}
-	pinned := make([]uint32, 0, hiddenSlots)
-	for _, code := range st.OppKnownHand[oppLive] {
-		if code == 0 {
-			continue
-		}
-		if visibleOppHand[code] > 0 {
-			visibleOppHand[code]--
-			continue
-		}
-		pinned = append(pinned, code)
-		if len(pinned) >= hiddenSlots {
-			break
-		}
 	}
 	handInv := preInferredMain
 	var visibleCodes []uint32
 	if len(handInv) == 0 {
 		handInv = oppPool
-		for _, h := range st.Players[oppLive].Hand {
-			if h.Code != 0 {
-				visibleCodes = append(visibleCodes, h.Code)
-			}
-		}
-		for _, c := range st.Players[oppLive].MZone {
-			if c != nil && c.Code != 0 {
-				visibleCodes = append(visibleCodes, c.Code)
-			}
-		}
-		for _, c := range st.Players[oppLive].SZone {
-			if c != nil && c.Code != 0 {
-				visibleCodes = append(visibleCodes, c.Code)
-			}
-		}
-		for _, c := range st.Players[oppLive].Grave {
-			if c.Code != 0 {
-				visibleCodes = append(visibleCodes, c.Code)
-			}
-		}
-		for _, c := range st.Players[oppLive].Removed {
-			if c.Code != 0 {
-				visibleCodes = append(visibleCodes, c.Code)
-			}
-		}
+		visibleCodes = visibleInventory(&st.Players[oppLive])
 	}
 	var rp *ReplayPriors
 	if e.lookup != nil {

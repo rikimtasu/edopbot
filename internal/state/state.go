@@ -704,26 +704,7 @@ func (bs *BoardState) ApplyMsgWithDialect(msg protocol.RawMsg, dialect protocol.
 		}
 		bs.ApplyMsg(protocol.RawMsg{Type: msg.Type, Body: canonical})
 	case protocol.MsgConfirmCards:
-		// Modern classic: viewer u8, skip-panel u8, count u8, then count * 7B entries.
-		// Older classic:  viewer u8, count u8, then count * 7B entries.
-		hdrOff, count := 0, 0
-		if len(b) >= 3 && len(b) == 3+int(b[2])*7 {
-			hdrOff, count = 3, int(b[2])
-		} else if len(b) >= 2 && len(b) == 2+int(b[1])*7 {
-			hdrOff, count = 2, int(b[1])
-		} else {
-			return
-		}
-		canonical := make([]byte, 5+count*10)
-		canonical[0] = b[0]
-		binary.LittleEndian.PutUint32(canonical[1:5], uint32(count))
-		for i := 0; i < count; i++ {
-			src, dst := hdrOff+i*7, 5+i*10
-			copy(canonical[dst:dst+4], b[src:src+4])
-			canonical[dst+4], canonical[dst+5] = b[src+4], b[src+5]
-			binary.LittleEndian.PutUint32(canonical[dst+6:dst+10], uint32(b[src+6]))
-		}
-		bs.ApplyMsg(protocol.RawMsg{Type: msg.Type, Body: canonical})
+		bs.confirmHand(msg, dialect)
 	case protocol.MsgHint:
 		if len(b) < 6 {
 			return
@@ -1032,20 +1013,7 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 		}
 
 	case protocol.MsgConfirmCards:
-		// u8 viewer, u32 count, count * (u32 code, u8 controller, u8 location, u32 sequence)
-		if len(b) >= 5 {
-			count := int(binary.LittleEndian.Uint32(b[1:5]))
-			off := 5
-			for i := 0; i < count && off+10 <= len(b); i++ {
-				code := binary.LittleEndian.Uint32(b[off : off+4])
-				ctrl := b[off+4] & 0x1
-				loc := b[off+5]
-				off += 10
-				if code != 0 && uint32(loc) == protocol.LocationHand {
-					bs.addOppKnownHand(ctrl, code)
-				}
-			}
-		}
+		bs.confirmHand(msg, protocol.DialectEDOPro)
 
 	case protocol.MsgPosChange:
 		if len(b) >= 9 {
@@ -1265,6 +1233,27 @@ func boolByte(v bool) uint8 {
 		return 1
 	}
 	return 0
+}
+
+func (bs *BoardState) confirmHand(msg protocol.RawMsg, dialect protocol.ProtocolDialect) {
+	// A card can be shown on MOVE and confirmed again, or revealed by two
+	// different effects. Only simultaneous copies prove a higher count.
+	counts := [2]map[uint32]int{{}, {}}
+	protocol.VisitConfirmedCards(msg, dialect, bs.SelfPlayer, func(code uint32, p, loc uint8) {
+		if uint32(loc) != protocol.LocationHand {
+			return
+		}
+		counts[p][code]++
+		known := 0
+		for _, existing := range bs.OppKnownHand[p] {
+			if existing == code {
+				known++
+			}
+		}
+		if counts[p][code] > known {
+			bs.addOppKnownHand(p, code)
+		}
+	})
 }
 
 func (bs *BoardState) addOppKnownHand(player uint8, code uint32) {

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"unsafe"
 
+	"edopbot/internal/carddb"
 	"edopbot/internal/protocol"
 )
 
@@ -33,8 +34,10 @@ func newEDOProEnv(cardsCDBPath, scriptsDir string) (*edoproEnv, error) {
 	defer C.free(unsafe.Pointer(cCDB))
 	cScripts := C.CString(scriptsDir)
 	defer C.free(unsafe.Pointer(cScripts))
+	cBase := C.CString(carddb.BaseScriptsDir(scriptsDir))
+	defer C.free(unsafe.Pointer(cBase))
 
-	ptr := C.shim_env_create(cCDB, cScripts)
+	ptr := C.shim_env_create(cCDB, cScripts, cBase)
 	if ptr == nil {
 		return nil, errors.New("ocgcore: shim_env_create returned nil")
 	}

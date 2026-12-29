@@ -212,16 +212,16 @@ func findTopLevelShift(s string, op string) int {
 }
 
 var (
-	reListedNames  = regexp.MustCompile(`s\.listed_names\s*=\s*\{([^}]*)\}`)
-	reListedSeries = regexp.MustCompile(`s\.listed_series\s*=\s*\{([^}]*)\}`)
+	reListedNames  = regexp.MustCompile(`\b(?:s|c\d+)\.listed_names\s*=\s*\{([^}]*)\}`)
+	reListedSeries = regexp.MustCompile(`\b(?:s|c\d+)\.listed_series\s*=\s*\{([^}]*)\}`)
 	reIsCode       = regexp.MustCompile(`(?:IsCode|IsSummonCode|ListsCode|ListsCodeAsMaterial)\s*\(([^)]*)\)`)
 	reIsSetCard    = regexp.MustCompile(`(?:IsSetCard|IsPreviousCodeSetCard|ListsArchetype)\s*\(([^)]*)\)`)
 
-	reFuncDecl      = regexp.MustCompile(`(?m)^(?:local\s+)?function\s+([A-Za-z_][A-Za-z0-9_.:]*)\s*\(([^)]*)\)`)
+	reFuncDecl      = regexp.MustCompile(`(?m)^[ \t]*(?:local\s+)?function\s+([A-Za-z_][A-Za-z0-9_.:]*)\s*\(([^)]*)\)`)
 	reEffectCreate  = regexp.MustCompile(`\b(?:local\s+)?(e[A-Za-z0-9_]*)\s*=\s*(?:Effect\.CreateEffect|Effect\.GlobalEffect|Fusion\.CreateSummonEff|Ritual\.CreateProc|Ritual\.AddProcGreaterCode|Ritual\.AddProcEqualCode)\b`)
 	reEffectClone   = regexp.MustCompile(`\b(?:local\s+)?(e[A-Za-z0-9_]*)\s*=\s*(e[A-Za-z0-9_]*)\s*:\s*Clone\s*\(`)
 	reMethodCall    = regexp.MustCompile(`\b(e[A-Za-z0-9_]*)\s*:\s*(Set[A-Za-z0-9_]+)\s*\(`)
-	reHelperRef     = regexp.MustCompile(`\b(s\.[A-Za-z0-9_]+)\b`)
+	reHelperRef     = regexp.MustCompile(`\b((?:s|c\d+)\.[A-Za-z0-9_]+)\b`)
 	reSummonProc    = regexp.MustCompile(`\b(Fusion|Synchro|Xyz|Link|Ritual)\.(AddProc\w*|AddProcedure)`)
 	reCustomCounter = regexp.MustCompile(`Duel\.AddCustomActivityCounter\s*\([^,]+,\s*ACTIVITY_SPSUMMON\s*,\s*([A-Za-z_][A-Za-z0-9_.]*)`)
 )
@@ -337,41 +337,9 @@ func ParseCardScript(src string, selfCode uint32, consts *LuaConstants) ScriptAn
 			ef.LocksExtraDeck = true
 		}
 
-		// Enriched static Lua metadata for deck-agnostic AI decision-making:
-		// 1. Targeting vs non-targeting
-		if strings.Contains(ef.PropertyExpr, "EFFECT_FLAG_CARD_TARGET") ||
-			strings.Contains(ef.TargetBody, "Duel.SelectTarget") ||
-			strings.Contains(ef.TargetBody, "Duel.SetTargetCard") {
-			ef.TargetsCard = true
-		}
-		// 2. Explicit activation cost
-		if len(ef.CostRefs) > 0 || strings.TrimSpace(ef.CostBody) != "" {
-			ef.HasCost = true
-		}
-		// 3. Hard Once Per Turn (HOPT) / Once Per Duel
-		if cl := strings.TrimSpace(ef.CountLimit); cl != "" {
-			if strings.Contains(cl, ",") ||
-				strings.Contains(cl, "EFFECT_COUNT_CODE_OATH") ||
-				strings.Contains(cl, "EFFECT_COUNT_CODE_DUEL") ||
-				strings.Contains(cl, "EFFECT_COUNT_CODE_SINGLE") {
-				ef.IsHOPT = true
-			}
-		}
-		// 4. Non-destruction removal (send to GY, banish, bounce, spin) without Duel.Destroy
-		opAndCat := ef.OperationBody + "\n" + ef.CategoryExpr
-		hasNonDest := strings.Contains(ef.OperationBody, "Duel.SendtoGrave") ||
-			strings.Contains(ef.OperationBody, "Duel.Remove") ||
-			strings.Contains(ef.OperationBody, "Duel.SendtoDeck") ||
-			strings.Contains(ef.OperationBody, "Duel.SendtoHand") ||
-			strings.Contains(ef.CategoryExpr, "CATEGORY_REMOVE") ||
-			strings.Contains(ef.CategoryExpr, "CATEGORY_TODECK") ||
-			strings.Contains(ef.CategoryExpr, "CATEGORY_TOHAND") ||
-			strings.Contains(ef.CategoryExpr, "CATEGORY_TOGRAVE")
-		hasDest := strings.Contains(ef.OperationBody, "Duel.Destroy") || strings.Contains(ef.CategoryExpr, "CATEGORY_DESTROY")
-		if hasNonDest && !hasDest && !strings.Contains(opAndCat, "CATEGORY_SEARCH") {
-			ef.NonDestructionRemoval = true
-		}
-		// 5. Summon lock classification
+		ef.deriveIR(consts)
+		sa.Flags |= ef.Flags
+		// Summon lock classification
 		if strings.Contains(ef.CodeExpr, "EFFECT_CANNOT_SPECIAL_SUMMON") {
 			switch {
 			case ef.LocksExtraDeck:
@@ -500,6 +468,13 @@ func parseRegisteredCallbackEffects(funcs map[string]string, consts *LuaConstant
 func applyEffectSetter(ef *ParsedEffect, method, args string, consts *LuaConstants, funcs map[string]string) {
 	args = strings.TrimSpace(args)
 	switch method {
+	case "SetDescription":
+		ef.StringIndex = 0
+		if m := stringIDRE.FindStringSubmatch(args); m != nil {
+			if n, err := strconv.ParseUint(m[1], 10, 8); err == nil && n < 16 {
+				ef.StringIndex = uint8(n + 1)
+			}
+		}
 	case "SetType":
 		ef.TypeExpr = args
 		if v, ok := consts.EvalExpr(args); ok {
@@ -530,15 +505,16 @@ func applyEffectSetter(ef *ParsedEffect, method, args string, consts *LuaConstan
 	case "SetCountLimit":
 		ef.CountLimit = args
 	case "SetCondition":
-		ef.ConditionRefs = append(ef.ConditionRefs, extractCallbackRefs(args, funcs)...)
+		ef.ConditionRefs = extractCallbackRefs(args, funcs)
 	case "SetCost":
-		ef.CostRefs = append(ef.CostRefs, extractCallbackRefs(args, funcs)...)
+		ef.HasCost = args != "nil" && args != ""
+		ef.CostRefs = extractCallbackRefs(args, funcs)
 	case "SetTarget":
-		ef.TargetRefs = append(ef.TargetRefs, extractCallbackRefs(args, funcs)...)
+		ef.TargetRefs = extractCallbackRefs(args, funcs)
 	case "SetOperation":
-		ef.OperationRefs = append(ef.OperationRefs, extractCallbackRefs(args, funcs)...)
+		ef.OperationRefs = extractCallbackRefs(args, funcs)
 	case "SetValue":
-		ef.ValueRefs = append(ef.ValueRefs, extractCallbackRefs(args, funcs)...)
+		ef.ValueRefs = extractCallbackRefs(args, funcs)
 	}
 }
 
@@ -650,6 +626,12 @@ func extractLuaFunctions(src string) map[string]string {
 	matches := reFuncDecl.FindAllStringSubmatchIndex(src, -1)
 	for _, m := range matches {
 		name := src[m[2]:m[3]]
+		// Classic scripts name the table c<passcode>, including scripts
+		// reached via an alias. Index the initializer once under the same key
+		// as GetID() scripts; retain full names for all callback references.
+		if table, ok := strings.CutSuffix(name, ".initial_effect"); ok && strings.HasPrefix(table, "c") && isDigits(table[1:]) {
+			name = "s.initial_effect"
+		}
 		bodyStart := m[1]
 		bodyEnd := findLuaFunctionEnd(src, bodyStart)
 		if bodyEnd > bodyStart {

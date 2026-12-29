@@ -30,6 +30,7 @@ func main() {
 	roomName := flag.String("room", "EDOPBot Room", "Room name when -mode=create")
 	mode := flag.String("mode", "join", "Connection mode: 'join' (EDOPro LAN Host) or 'create'")
 	deckPath := flag.String("deck", "./decks/starter_warrior.ydk", "Path to .ydk deck file")
+	opponentPrior := flag.String("opponent-prior", "", "Optional open opponent .ydk list for hand-trap priors (Main Deck only)")
 	autoBuild := flag.String("autobuild", "", "Auto-build a banlist-legal deck for the given deck-type instead of loading -deck (e.g. 'Elfnote', 'Sky Striker')")
 	format := flag.String("format", "", "Enforce latest banlist format before joining: tcg, ocg, md (Master Duel), or none")
 	lflistsDir := flag.String("lflists", "./data/lflists", "Optional directory of EDOPro .lflist.conf banlists")
@@ -74,6 +75,18 @@ func main() {
 	}
 
 	log.SetFlags(log.Ltime)
+
+	var prior []uint32
+	if path := strings.TrimSpace(*opponentPrior); path != "" {
+		d, err := deckbuilder.LoadYDK(path)
+		if err != nil {
+			log.Fatalf("Failed to load opponent prior %q: %v", path, err)
+		}
+		if len(d.Main) == 0 {
+			log.Fatalf("Opponent prior %q has an empty Main Deck", path)
+		}
+		prior = d.Main
+	}
 
 	lookup, err := search.LoadCardLookupWithCDB(*indexPath, *cdbPath)
 	if err != nil {
@@ -272,15 +285,16 @@ func main() {
 				WaitForHost:  *waitForHost,
 				Version:      ver,
 			},
-			Engine:      engine,
-			Pool:        pool,
-			Lookup:      lookup,
-			Catalog:     catalog,
-			Format:      *format,
-			ReplayDir:   *replayDir,
-			TraceDir:    *traceDir,
-			ThinkBudget: *think,
-			Verbose:     *verbose,
+			Engine:        engine,
+			OpponentPrior: prior,
+			Pool:          pool,
+			Lookup:        lookup,
+			Catalog:       catalog,
+			Format:        *format,
+			ReplayDir:     *replayDir,
+			TraceDir:      *traceDir,
+			ThinkBudget:   *think,
+			Verbose:       *verbose,
 			OnLog: func(line string) {
 				log.Print(line)
 			},

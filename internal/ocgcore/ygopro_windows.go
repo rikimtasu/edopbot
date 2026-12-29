@@ -721,11 +721,17 @@ func (d *ygoDuel) close() {
 	ygoDLLMu.Unlock()
 }
 
-func translateYGOProProcessStatus(raw uint32) Status {
+func translateYGOProProcessStatus(raw uint32, lastMsg uint8) Status {
 	if raw&ygoProcessorEnd != 0 {
 		return StatusEnd
 	}
 	if raw&ygoProcessorWaiting != 0 {
+		// Fluorohydride queues a PROCESSOR_WAIT after a reveal. Keep the
+		// public message in the batch and advance to an actual input prompt.
+		switch lastMsg {
+		case protocol.MsgConfirmCards, protocol.MsgConfirmDeckTop, protocol.MsgConfirmExtraTop:
+			return StatusContinue
+		}
 		return StatusAwaiting
 	}
 	return StatusContinue
@@ -766,7 +772,6 @@ func (d *ygoDuel) step() (StepResult, error) {
 			break
 		}
 		procRet, _, _ := d.env.dll.pProcess.Call(d.handle)
-		status = translateYGOProProcessStatus(uint32(procRet))
 
 		msgLenRet, _, _ := d.env.dll.pGetMessage.Call(d.handle, uintptr(unsafe.Pointer(&rawMsg[0])))
 		n := int(int32(msgLenRet))
@@ -797,6 +802,7 @@ func (d *ygoDuel) step() (StepResult, error) {
 			}
 		}
 
+		status = translateYGOProProcessStatus(uint32(procRet), out.LastMsgType)
 		if sawRetry {
 			out.Status = StatusRetry
 			break

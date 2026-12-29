@@ -159,6 +159,7 @@ CREATE TABLE card_effects (
 	target_range     TEXT NOT NULL,
 	count_limit      TEXT NOT NULL,
 	locks_extra_deck INTEGER NOT NULL,
+	effect_ir        TEXT NOT NULL,
 	PRIMARY KEY (card_id, eff_index)
 );
 CREATE TABLE card_listed_names (
@@ -208,8 +209,8 @@ INSERT INTO cards (
 	stmtEff, err := tx.Prepare(`
 INSERT INTO card_effects (
 	card_id, eff_index, var_name, cloned_from, type_expr, code_expr, category_expr,
-	property_expr, range_expr, target_range, count_limit, locks_extra_deck
-) VALUES (?,?,?,?,?,?,?,?,?,?,?,?);`)
+	property_expr, range_expr, target_range, count_limit, locks_extra_deck, effect_ir
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?);`)
 	if err != nil {
 		return err
 	}
@@ -260,13 +261,17 @@ INSERT INTO card_effects (
 		}
 
 		for ei, ef := range c.Analysis.Effects {
+			ir, err := json.Marshal(ef.EffectIR)
+			if err != nil {
+				return fmt.Errorf("marshal effect %d[%d]: %w", c.ID, ei, err)
+			}
 			locks := 0
 			if ef.LocksExtraDeck {
 				locks = 1
 			}
 			if _, err := stmtEff.Exec(
 				c.ID, ei, ef.VarName, ef.ClonedFrom, ef.TypeExpr, ef.CodeExpr, ef.CategoryExpr,
-				ef.PropertyExpr, ef.RangeExpr, ef.TargetRange, ef.CountLimit, locks,
+				ef.PropertyExpr, ef.RangeExpr, ef.TargetRange, ef.CountLimit, locks, string(ir),
 			); err != nil {
 				return fmt.Errorf("insert effect %d[%d]: %w", c.ID, ei, err)
 			}
@@ -348,18 +353,38 @@ func loadCardDetails(db *sql.DB, cards map[uint32]*CardRecord, cardID *uint32) e
 		args = []any{*cardID}
 	}
 
+	// Older sidecars only stored Lua setter expressions. Recover those signals
+	// locally without opening script paths from another machine's index.
+	var hasIR bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('card_effects') WHERE name='effect_ir')`).Scan(&hasIR); err != nil {
+		return fmt.Errorf("carddb: inspect effect schema: %w", err)
+	}
+	irColumn := "NULL"
+	if hasIR {
+		irColumn = "effect_ir"
+	}
 	if err := visitRows(db, `SELECT card_id, var_name, cloned_from, type_expr, code_expr, category_expr,
-       property_expr, range_expr, target_range, count_limit, locks_extra_deck
+       property_expr, range_expr, target_range, count_limit, locks_extra_deck, `+irColumn+`
 FROM card_effects`+where+` ORDER BY card_id, eff_index;`, func(rows *sql.Rows) error {
 		var cid uint32
 		var ef ParsedEffect
 		var locks int
+		var ir []byte
 		if err := rows.Scan(&cid, &ef.VarName, &ef.ClonedFrom, &ef.TypeExpr, &ef.CodeExpr, &ef.CategoryExpr,
-			&ef.PropertyExpr, &ef.RangeExpr, &ef.TargetRange, &ef.CountLimit, &locks); err != nil {
+			&ef.PropertyExpr, &ef.RangeExpr, &ef.TargetRange, &ef.CountLimit, &locks, &ir); err != nil {
 			return err
 		}
 		if c := cards[cid]; c != nil {
 			ef.LocksExtraDeck = locks != 0
+			if !hasIR {
+				ef.deriveIR(nil)
+				if ef.LocksExtraDeck {
+					ef.SummonLockType = "extra"
+				}
+			} else if err := json.Unmarshal(ir, &ef.EffectIR); err != nil {
+				return fmt.Errorf("decode effect IR for card %d: %w", cid, err)
+			}
+			c.Analysis.Flags |= ef.Flags
 			c.Analysis.Effects = append(c.Analysis.Effects, ef)
 		}
 		return nil

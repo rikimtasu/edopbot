@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"fmt"
 	"io/fs"
+	"maps"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -20,8 +22,41 @@ type ScriptIndex struct {
 	ByFileName map[string]string
 }
 
-// ScanScripts walks scriptsDir once and indexes all c<id>.lua and utility Lua files.
+// BaseScriptsDir returns the complete script library for EDOProMod's sparse
+// DeltaBagooska overlay. Other layouts, including the classic profile, stand alone.
+func BaseScriptsDir(scriptsDir string) string {
+	dir := filepath.Clean(scriptsDir)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
+	if !strings.EqualFold(dir, filepath.Join(root, "repositories", "delta-bagooska", "script")) {
+		return ""
+	}
+	base := filepath.Join(root, "script")
+	if info, err := os.Stat(base); err == nil && info.IsDir() {
+		return base
+	}
+	return ""
+}
+
+// ScanScripts gives updated cards and helpers precedence over the base library.
 func ScanScripts(scriptsDir string) (*ScriptIndex, error) {
+	idx, err := scanScriptDir(scriptsDir)
+	if err != nil {
+		return nil, err
+	}
+	if base := BaseScriptsDir(scriptsDir); base != "" {
+		fallback, err := scanScriptDir(base)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(fallback.ByCardID, idx.ByCardID)
+		maps.Copy(fallback.ByFileName, idx.ByFileName)
+		fallback.RootDir = scriptsDir
+		return fallback, nil
+	}
+	return idx, nil
+}
+
+func scanScriptDir(scriptsDir string) (*ScriptIndex, error) {
 	idx := &ScriptIndex{
 		RootDir:    scriptsDir,
 		ByCardID:   make(map[uint32]string, 25000),

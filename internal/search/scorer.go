@@ -2061,6 +2061,9 @@ func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			if !pr.Forced && unsafeActivation(ir, st, me, oppMonsters) {
 				return -8
 			}
+			if score, ok := predictedChainScore(st, lookup, pr, ch); ok {
+				return score
+			}
 			if ch.Code == evenlyMatched && st != nil {
 				// During resolution we also control the copy played from hand.
 				ours := myMonsters + countSZone(st.Players[me])
@@ -2869,10 +2872,7 @@ func scorePlaceSelection(pr *protocol.SelectPlacePrompt, resp []byte, me uint8, 
 
 func isLingeringDrawHandtrap(code uint32) bool {
 	switch code {
-	case 23434538, // Maxx "C"
-		42141493, // Mulcharmy Fuwalos
-		84192580, // Mulcharmy Purulia
-		87126721: // Mulcharmy Meowls
+	case maxxC, fuwalos, purulia, meowls:
 		return true
 	}
 	return false

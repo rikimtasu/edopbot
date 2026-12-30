@@ -17,6 +17,7 @@ type EffectIR struct {
 	LPCost                int32        `json:"lp_cost,omitempty"`
 	StringIndex           uint8        `json:"string_index,omitempty"` // 1-based card string, 0 if unknown
 	Locations             uint32       `json:"locations,omitempty"`
+	SummonSources         uint32       `json:"summon_sources,omitempty"`
 	IsPlayerLock          bool         `json:"is_player_lock,omitempty"`
 	TargetsCard           bool         `json:"targets_card,omitempty"`
 	HasCost               bool         `json:"has_cost,omitempty"`
@@ -275,6 +276,13 @@ func (ef *ParsedEffect) deriveIR(consts *LuaConstants) {
 	}
 	if has("CATEGORY_SPECIAL_SUMMON") || has("Duel.SpecialSummon") {
 		f |= IRSpecialSummon
+		// Keep candidate summon origins separate from the activation range
+		// and costs. More than one origin may be possible for this effect.
+		for token, loc := range rangeTokens {
+			if loc&protocol.LocationOnField == 0 && has(token) {
+				ef.SummonSources |= loc
+			}
+		}
 		if deck {
 			f |= IRSummonFromDeck
 		}

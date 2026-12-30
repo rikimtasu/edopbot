@@ -2,7 +2,11 @@
 
 100% offline, non-LLM, non-neural-net, deck-agnostic standalone EDOPro bot, native desktop GUI deck builder, off-meta brewer, headless self-play arena, and GA ratio optimizer in Go.
 
-## Highlights (v1.18.0)
+## Highlights (v1.19.0)
+
+[Download the full Windows x64 portable package](https://github.com/rikimtasu/edopbot/releases/download/v1.19.0/edopbot-v1.19.0-portable-win64.zip) for the updated card index. If you use the smaller binaries package, rebuild your existing index to enable summon source predictions.
+
+- **Anticipating the opponent’s next play:** EDOPBot checks the selected Lua effect for where a Special Summon will come from. It prefers Purulia for the hand, Fuwalos for the Deck or Extra Deck, and Meowls for the Graveyard or banishment. If a revealed Spell can search or draw again, the bot can use Droll & Lock Bird or save Ash Blossom by using a field negate first. These decisions use revealed cards and the current chain. Ambiguous effects keep the usual timing rules.
 
 - **Dual OCGCore Support (Project Ignis & Fluorohydride)**: Supports both the static Project Ignis `ygopro-core` build and dynamic Fluorohydride (`ygopro-core`) DLL loading with dual-core CLI selection (`-core`).
 - **Deck-Agnostic Search Engine & Tactical AI**: Shadow-state MO-ISMCTS (Smooth-UCT, LGRF, GRAVE, RHEA, belief tracking), shadow turn-state locks, Turn-End calibration, battle reflection & DEF-position attacker handling, card string decoding, tapered board evaluation (`data/eval_weights.json`), mined `.yrpX` replay priors (`data/replay_priors.json`), optional card-specific tactical overrides (`data/card_overrides.json`), Bo3 carryover, and live posture adaptation.
@@ -156,7 +160,7 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o ./bin/edopgui.exe ./cmd/edo
 
 # 4. Run full test suite (or package a full Windows release zip + SHA256 checksum)
 go test -count=1 ./...
-.\scripts\package_release.ps1 -Version v1.18.0
+.\scripts\package_release.ps1 -Version v1.19.0
 ```
 
 ## Credits & Acknowledgments

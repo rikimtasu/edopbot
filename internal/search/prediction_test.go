@@ -8,6 +8,52 @@ import (
 	"edopbot/internal/state"
 )
 
+func TestOpeningBaitUsesOnlyOfferedActionsAndPublicEvidence(t *testing.T) {
+	const upstart, fusion = 70368879, 44362883
+	lookup := &CardLookup{
+		Cards: map[uint32]*carddb.CardRecord{
+			upstart: {ID: upstart, Type: protocol.TypeSpell},
+			fusion:  {ID: fusion, Type: protocol.TypeSpell},
+		},
+		ChokePoints: &ChokePointTable{Cards: map[uint32]*ChokePointRule{
+			fusion: {MustInterrupt: true, BestHandTraps: []uint32{ashBlossom}},
+		}},
+	}
+	st := state.NewBoardState()
+	st.Turn, st.TurnPlayer, st.Phase = 1, 1, protocol.PhaseMain1
+	st.Players[1].DeckCount = 35
+	pr := &protocol.SelectIdleCmdPrompt{PlayerID: 1, Activatables: []protocol.ActivatableCard{
+		{Code: upstart, Controller: 1, Location: uint8(protocol.LocationHand)},
+		{Code: fusion, Controller: 1, Location: uint8(protocol.LocationHand)},
+	}}
+	score := func() float64 { return ScorePromptAction(pr, protocol.EncodeCmdResponse(5, 0), st, lookup) }
+	base := score()
+	st.Players[0].Hand = []state.CardInstance{{Code: 42}}
+	unknown := score()
+	st.Players[0].Hand[0].Code = ashBlossom
+	if unknown <= base || score() != unknown {
+		t.Fatal("private hand identity affected bait scoring or no bonus for a possible interruption")
+	}
+	st.Players[0].Hand[0].Public = true
+	if score() <= unknown {
+		t.Fatal("no additional protection for an exposed Ash Blossom")
+	}
+	st.ActivatedThisTurn[ashBlossom] = 1
+	if score() != base {
+		t.Fatal("baited an already spent Ash Blossom")
+	}
+	delete(st.ActivatedThisTurn, ashBlossom)
+	st.Turn = 2
+	if openingBaitBonus(st, lookup, pr, pr.Activatables[0]) != 0 {
+		t.Fatal("bait bonus outside opening turn")
+	}
+	st.Turn = 1
+	pr.Activatables = pr.Activatables[:1]
+	if score() != base {
+		t.Fatal("baited without an offered payoff")
+	}
+}
+
 func TestPublicSummonPrediction(t *testing.T) {
 	for src, want := range map[string]uint32{
 		"LOCATION_DECK": fuwalos, "LOCATION_EXTRA": fuwalos, "LOCATION_HAND": purulia,

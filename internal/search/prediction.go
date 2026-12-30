@@ -1,10 +1,54 @@
 package search
 
 import (
+	"slices"
+
 	"edopbot/internal/carddb"
 	"edopbot/internal/protocol"
 	"edopbot/internal/state"
 )
+
+// Prefer a cheap opening draw/search ahead of an exposed engine Spell. Only
+// count hidden slots and public reveals, including reveals retained on shuffle.
+func openingBaitBonus(st *state.BoardState, lookup *CardLookup, pr *protocol.SelectIdleCmdPrompt, play protocol.ActivatableCard) float64 {
+	me := pr.PlayerID & 1
+	if st == nil || lookup == nil || st.Turn != 1 || st.TurnPlayer != me || st.Phase != protocol.PhaseMain1 ||
+		play.ClientMode != 0 || play.Controller != me || uint32(play.Location) != protocol.LocationHand ||
+		st.Players[me].DeckCount < 2 || st.ActivatedThisTurn[ashBlossom] != 0 || st.ActivatedThisTurn[play.Code] != 0 {
+		return 0
+	}
+	const upstart = 70368879
+	rule := lookup.ChokePoints.Get(play.Code, lookup)
+	if play.Code != upstart && (rule == nil || !rule.HoldBait) {
+		return 0
+	}
+	for _, other := range pr.Activatables {
+		if other.Code == play.Code || other.ClientMode != 0 || other.Controller != me || uint32(other.Location) != protocol.LocationHand || st.ActivatedThisTurn[other.Code] != 0 {
+			continue
+		}
+		key := lookup.ChokePoints.Get(other.Code, lookup)
+		if key == nil || !key.MustInterrupt || !slices.Contains(key.BestHandTraps, uint32(ashBlossom)) {
+			continue
+		}
+		opp := 1 - me
+		for _, card := range st.Players[opp].Hand {
+			if card.Public && canonicalCode(card.Code, lookup) == ashBlossom {
+				return 6
+			}
+		}
+		hidden, known := opponentHandSlots(st, opp)
+		for _, code := range known {
+			if canonicalCode(code, lookup) == ashBlossom {
+				return 6
+			}
+		}
+		if hidden > 0 {
+			return 3
+		}
+		break
+	}
+	return 0
+}
 
 const (
 	ashBlossom = 14558127

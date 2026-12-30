@@ -1611,6 +1611,7 @@ func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 							}
 						}
 					}
+					sc += openingBaitBonus(st, lookup, pr, pr.Activatables[idx])
 					sc += cd.Scores[carddb.IdxDrawPower]*5.0 +
 						cd.Scores[carddb.IdxStarter]*4.8 +
 						cd.Scores[carddb.IdxExtender]*3.2 +

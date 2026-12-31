@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-26T11:54:04Z",
+  "optimizer": "ntbea",
+  "best_win_rate": 0.75,
+  "exploration_c": 0.8,
+  "pw_constant": 4,
+  "pw_exponent": 0.5,
+  "beam_width": 3,
+  "smooth_uct_gamma": 0.15,
+  "rhea_generations": 6
+}

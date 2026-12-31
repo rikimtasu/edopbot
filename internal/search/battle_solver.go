@@ -99,6 +99,28 @@ type battleOutcome struct {
 
 const faceDownDefenseEstimate int32 = 1800
 
+func defenderAt(st *state.BoardState, side uint8, seq int, lookup *CardLookup) battleDefender {
+	m := st.Players[side].MZone[seq]
+	faceUp := isFaceUpFieldCard(m)
+	d := battleDefender{
+		seq: seq, code: m.Code, faceDown: !faceUp, isAttack: faceUp && m.Position&protocol.PosFaceUpAttack != 0,
+		atk: effectiveATK(m, lookup), def: effectiveDEF(m, lookup), prot: lookup.Protection(m.Code),
+		shield:   hasEquip(st, side, uint32(seq), moonMirrorShield),
+		value:    opponentThreatValue(m.Code, side, uint8(protocol.LocationMZone), uint32(seq), st, lookup),
+		critical: isCriticalBattleTarget(lookup.Get(m.Code)),
+	}
+	if !faceUp && d.def <= 0 {
+		d.def = faceDownDefenseEstimate
+	}
+	if hasEquip(st, side, uint32(seq), powerOfGuardians) {
+		d.atk += 500
+		d.def += 500
+		d.prot |= ProtBattleIndestructible
+	}
+	d.reflectDamage = faceUp && (d.prot.Has(ProtReflectBattleDamage) || sideHasBattleReflectBackrow(st, side, m.Code, lookup))
+	return d
+}
+
 // SolveBattlePhase searches all legal attacker -> defender/direct assignments with branch-and-bound
 // to find an exact lethal line or the highest-value attack sequence.
 func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.SelectBattleCmdPrompt, lookup *CardLookup) BattlePlan {
@@ -141,36 +163,7 @@ func SolveBattlePhase(st *state.BoardState, me uint8, battlePrompt *protocol.Sel
 		if m == nil || seq >= 7 {
 			continue
 		}
-		cd := lookup.Get(m.Code)
-		faceUp := (m.Position&protocol.PosFaceDown) == 0 && ((m.Position&protocol.PosFaceUp) != 0 || m.Public)
-		faceDown := !faceUp
-		isAttack := !faceDown && (m.Position&protocol.PosFaceUpAttack) != 0
-		def := effectiveDEF(m, lookup)
-		if def <= 0 && faceDown {
-			def = faceDownDefenseEstimate
-		}
-		atk := effectiveATK(m, lookup)
-		critical := isCriticalBattleTarget(cd)
-		dProt := lookup.Protection(m.Code)
-		if hasEquip(st, opp, uint32(seq), powerOfGuardians) {
-			atk += 500
-			def += 500
-			dProt |= ProtBattleIndestructible
-		}
-		reflectDmg := !faceDown && (dProt.Has(ProtReflectBattleDamage) || sideHasBattleReflectBackrow(st, opp, m.Code, lookup))
-		defenders = append(defenders, battleDefender{
-			seq:           seq,
-			shield:        hasEquip(st, opp, uint32(seq), moonMirrorShield),
-			code:          m.Code,
-			atk:           atk,
-			def:           def,
-			faceDown:      faceDown,
-			isAttack:      isAttack,
-			prot:          dProt,
-			reflectDamage: reflectDmg,
-			value:         opponentThreatValue(m.Code, opp, uint8(protocol.LocationMZone), uint32(seq), st, lookup),
-			critical:      critical,
-		})
+		defenders = append(defenders, defenderAt(st, opp, seq, lookup))
 	}
 	slices.SortStableFunc(defenders, func(a, b battleDefender) int {
 		if a.critical != b.critical {

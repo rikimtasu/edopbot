@@ -204,9 +204,16 @@ func (ct *ChokePointTable) EvaluateNibiru(
 	}
 
 	myMonsters := countNonNilMonsters(st.Players[me].MZone[:])
-	oppATK := oppTotalATK(st, opp, lookup)
-	myATK := oppTotalATK(st, me, lookup)
-	oppLethal := st.Players[me].LP > 0 && oppATK >= st.Players[me].LP
+	boardATK := func(side uint8) (total int32) {
+		for _, m := range st.Players[side].MZone {
+			if isFaceUpFieldCard(m) {
+				total += effectiveATK(m, lookup)
+			}
+		}
+		return total
+	}
+	oppATK, myATK := boardATK(opp), boardATK(me)
+	oppLethal := incomingLethal(st, me, lookup)
 
 	inLateOppPhase := st.TurnPlayer == opp && (st.Phase == protocol.PhaseBattleStart ||
 		st.Phase == protocol.PhaseBattleStep || st.Phase == protocol.PhaseBattle || st.Phase == protocol.PhaseEnd)

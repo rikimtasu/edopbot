@@ -23,6 +23,23 @@ The existing baseline remains the recommended configuration. Its settings are `e
 
 The SPSA candidate also recorded 3–5 against each of Labrynth Control, Cyberse Combo, and Traptrix Control in eight paired games apiece at 400 ms. Those are matchup stress checks only; they compare different decks and do not isolate the effect of the search settings.
 
+## Follow-up: common-seed tuning
+
+The initial tuner changed the duel seed on every candidate (`base seed + evaluation number * 7919`). That made SPSA/NTBEA compare different opening hands and shuffle outcomes along with the search settings. Candidate A and baseline B also shared a mutable `CardLookup`, so optional evaluation-weight tuning could leak candidate weights into the baseline during a match. Both issues are fixed in `cmd/arena`: candidate evaluations reuse the same paired seed schedule, and each bot gets its own lookup copy. Snapshot configs and weights are now honored by the tuning path.
+
+Using that evaluator, SPSA and NTBEA still failed held-out validation on paired Maliss mirrors at 400 ms:
+
+| Candidate | Training budget | Held-out results vs baseline |
+| --- | ---: | ---: |
+| [`search_config_maliss_common-seed_2027-01.json`](../data/search_config_maliss_common-seed_2027-01.json) | SPSA, 4 iterations × 4 games/evaluation; 100% reported best score | 19–29 across two independent 24-game runs |
+| [`search_config_maliss_common-ntbea_2027-01.json`](../data/search_config_maliss_common-ntbea_2027-01.json) | NTBEA, 12 evaluations × 4 games/evaluation; 75% reported best score | 20–28 across two independent 24-game runs |
+
+The original baseline remains the only supported recommendation. Common seeds improve candidate comparability, but small self-play schedules still overfit to Maliss mirror lines. This evaluation result does not imply that the finite-inventory hidden-hand sampler itself reduces strength; the benchmark compares search configs with the same code and sampler.
+
+The same 30-generation GA deck ratio optimizer was tried on the Maliss list with 128 opening hands. Its proxy fitness rose from 119.91 to 170.53 and simulated playability went from 99.2% to 100%, while average simulated board score rose from 15.81 to 17.07. However, the optimizer moved the list away from core cards and added several off-engine @Ignister/Cyberdark cards. In 48 paired same-list matches, that optimized deck lost 15–33 to the original list. The proxy improved while actual duels worsened, so the generated [`maliss_ocg_2027-01-optimized.ydk`](../decks/maliss_ocg_2027-01-optimized.ydk) is retained as a rejected experiment, not a recommended deck.
+
+Two quick current-code checks also compared the finite-inventory hidden-hand change against the pre-change v1.13.0 executable on the same paired WindBot schedule. With the Maliss list the score was 3–29 current versus 4–28 old. With the Morganite benchmark list it was 22–10 current versus 23–9 old. These 32-game checks show no measurable strength lift and are too small to establish a regression. The paired simulation runs use a different core build and data path from those WindBot checks, so they should not be combined into one estimate.
+
 ## Reproduction
 
 Build the arena from the EDOPBot repository root:
@@ -51,7 +68,7 @@ This is a source-level check of this repository revision. It does not establish 
 
 ## Hidden-hand and strategy scenario follow-up
 
-The shadow-state builder now samples each hidden opponent hand from a finite remaining-card inventory. It removes known pinned cards and, when using the generic fallback pool, publicly visible cards; each draw removes one copy before the next draw. When an inferred archetype pool is available, current-game face-up/revealed copies have already been removed by `InferOpponentArchetype`, so the sampler avoids subtracting them twice. Pass-window, match-history, and replay priors adjust draw odds without adding a card outside the remaining inventory. State-delta pass evidence now includes a single unknown hand card.
+The shadow-state builder now samples each hidden opponent hand from a finite remaining-card inventory. It removes known pinned cards and, when using the generic fallback pool, publicly visible cards; each draw removes one copy before the next draw. When an inferred archetype pool is available, current-game face-up/revealed copies have already been removed by `InferOpponentArchetype`, so the sampler avoids subtracting them twice. Pass-window, match-history, and replay priors adjust draw odds without adding a card outside the remaining inventory. State-delta pass evidence now includes a single unknown hand card. Once live protocol messages are observed, coarse state-delta inference is disabled so unrelated actions cannot create phantom pass windows.
 
 Focused tests cover deck copy conservation, no reuse of a publicly seen copy, pass evidence with one unknown card, and action-conditioned sampling. Video-derived tactical scenarios are recorded beside the test cases in [`internal/search/chokepoints_test.go`](../internal/search/chokepoints_test.go): hold Ash on Pot of Desires/Aluber, use it on Branded Fusion, and let a visible lethal board change the hold decision. The linked videos are strategy sources for hypotheses; tests assert EDOPBot's scorer on these explicit state fixtures.
 

@@ -41,7 +41,8 @@ try {
     foreach ($t in $targets) {
         $outPath = Join-Path $stageDir $t.Out
         Write-Host ("  -> {0} ({1})" -f $t.Out, $t.Pkg)
-        go build -trimpath -ldflags "-s -w" -o $outPath $t.Pkg
+        # The client updater installs individual tools without MinGW runtime DLLs.
+        go build -trimpath -ldflags "-s -w -extldflags=-Wl,-Bstatic,-lstdc++,-lwinpthread,-Bdynamic" -o $outPath $t.Pkg
         if ($LASTEXITCODE -ne 0) {
             throw "go build failed for $($t.Pkg)"
         }

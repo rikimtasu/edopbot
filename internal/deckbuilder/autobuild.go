@@ -533,6 +533,9 @@ func AutoBuildDeck(
 	sortDeckSections(deck, lookup)
 
 	issues := ValidateWithBanlist(deck, lookup, bl)
+	if err := checkBuildTargets(deck, lookup); err != nil {
+		return AutoBuildResult{}, err
+	}
 	rep := AnalyzeDeck(deck, lookup)
 
 	var simRep *Turn1Report

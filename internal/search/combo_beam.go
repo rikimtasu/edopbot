@@ -13,6 +13,10 @@ import (
 	"edopbot/internal/state"
 )
 
+// A single Link summon can generate over 30 prompts (Binder, White Rabbit
+// revival, trap set and activation). The deadline still bounds every step.
+const maxComboPrompts = 64
+
 type beamStepRecord struct {
 	stateHash  uint64
 	promptType uint8
@@ -170,6 +174,7 @@ func (e *Engine) runMainPhaseBeamSearch(
 			if err := duel.Respond(chosenResp); err != nil {
 				return 0, 0, nil, nil, nil, false, false
 			}
+			simState.RecordPromptAction(curIdle, chosenResp)
 			res, err = duel.Step()
 			if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 				return 0, 0, nil, nil, nil, false, false
@@ -181,7 +186,7 @@ func (e *Engine) runMainPhaseBeamSearch(
 			// Auto-resolve intermediate prompts (targeting, chain windows, positions, searches)
 			// until we reach the next own Main Phase SelectIdleCmdPrompt or duel end.
 			curIdle = nil
-			for sub := 0; sub < 24; sub++ {
+			for sub := 0; sub < maxComboPrompts; sub++ {
 				if res.Status == ocgcore.StatusEnd {
 					simState.Winner = int8(res.Winner)
 					simState.WinReason = res.WinReason
@@ -206,7 +211,7 @@ func (e *Engine) runMainPhaseBeamSearch(
 					}
 				}
 				if len(subResp) == 0 {
-					sResps, lerr := protocol.LegalResponses(pr, decl)
+					sResps, lerr := LegalResponsesForSearch(pr, simState, e.lookup)
 					if lerr != nil || len(sResps) == 0 {
 						return 0, 0, nil, nil, nil, false, false
 					}
@@ -233,15 +238,8 @@ func (e *Engine) runMainPhaseBeamSearch(
 				}
 			}
 			if curIdle == nil {
-				// Did not return to our own Main Phase idle prompt within 24 sub-steps;
-				// still evaluate the resulting board if no chain is open.
-				if len(simState.CurrentChain) > 0 {
-					return 0, 0, nil, nil, nil, false, false
-				}
-				if err := simState.SyncFromDuel(duel); err != nil {
-					return 0, 0, nil, nil, nil, false, false
-				}
-				return ScoreBoard(simState, rootPerspective, e.lookup), simState.StateHash(), nil, actionKeys, steps, true, true
+				// A material/target prompt can be outstanding even on an empty chain.
+				return 0, 0, nil, nil, nil, false, false
 			}
 		}
 
@@ -254,7 +252,7 @@ func (e *Engine) runMainPhaseBeamSearch(
 
 		// Collect top non-phase-transition Main Phase continuations from curIdle.
 		if curIdle != nil {
-			resps, lerr := protocol.LegalResponses(curIdle, decl)
+			resps, lerr := LegalResponsesForSearch(curIdle, simState, e.lookup)
 			if lerr == nil && len(resps) > 0 {
 				resps = filterShadowSummonLockResponses(curIdle, resps, simState, e.lookup)
 				filtered := make([][]byte, 0, len(resps))
@@ -337,6 +335,32 @@ func (e *Engine) runMainPhaseBeamSearch(
 	}
 	if len(beam) == 0 {
 		return nil
+	}
+
+	// A Link climb may temporarily trade two or three bodies for one.
+	// Resolve its strongest continuation before the first width cut. Keep
+	// the original node so other continuations can still compete at depth 2;
+	// evalSequence caches this prefix for the normal expansion below.
+	for i := range beam {
+		node := &beam[i]
+		if node.terminal || len(nextCandidates[i]) == 0 || ctx.Err() != nil {
+			continue
+		}
+		for j, c := range idlePrompt.SpSummonable {
+			cd := e.lookup.Get(c.Code)
+			if cd == nil || cd.Type&protocol.TypeLink == 0 || uint32(c.Location) != protocol.LocationExtra {
+				continue
+			}
+			if canonicalActionKey(idlePrompt, protocol.EncodeCmdResponse(1, uint16(j))) != node.idleKeys[0] {
+				continue
+			}
+			seq := []string{node.idleKeys[0], nextCandidates[i][0]}
+			if sc, _, _, keys, steps, _, ok := evalSequence(seq); ok && sc > node.score {
+				node.score = sc
+				bestLines = append(bestLines, beamLine{rootKey: seq[0], actionKeys: keys, steps: steps, score: sc})
+			}
+			break
+		}
 	}
 
 	// Keep top beamWidth nodes for deeper expansion.

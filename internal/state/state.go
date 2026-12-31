@@ -63,6 +63,8 @@ type BoardState struct {
 	ResolvingChainIndex       int             // 1-based index of currently resolving chain link (0 = not resolving)
 	AttackedThisTurn          map[uint32]bool // keyed by (uint32(controller)<<8) | uint32(seq)
 	ActiveAttackerSeq         int             // MZone sequence of the currently declaring attacker, or -1
+	PendingAttack             bool            // MSG_ATTACK arrived, damage not yet applied
+	AttackTargetSeq           int             // -1 for a direct attack
 	OppNormalSummoned         bool
 	OppExtraSummons           int
 	SelfBoardBreakersUsed     int
@@ -107,6 +109,7 @@ func (bs *BoardState) Reset() {
 	bs.ResolvingChainIndex = 0
 	clear(bs.AttackedThisTurn)
 	bs.ActiveAttackerSeq = -1
+	bs.PendingAttack = false
 	bs.OppNormalSummoned = false
 	bs.OppExtraSummons = 0
 	bs.SelfBoardBreakersUsed = 0
@@ -144,6 +147,8 @@ func (bs *BoardState) Clone() *BoardState {
 		Phase:                     bs.Phase,
 		AttackedThisTurn:          make(map[uint32]bool, len(bs.AttackedThisTurn)),
 		ActiveAttackerSeq:         bs.ActiveAttackerSeq,
+		PendingAttack:             bs.PendingAttack,
+		AttackTargetSeq:           bs.AttackTargetSeq,
 		OppNormalSummoned:         bs.OppNormalSummoned,
 		OppExtraSummons:           bs.OppExtraSummons,
 		SelfBoardBreakersUsed:     bs.SelfBoardBreakersUsed,
@@ -420,6 +425,9 @@ func (bs *BoardState) StateHash() uint64 {
 	h = mixU32(h, uint32(bs.Phase))
 	h = mixU32(h, uint32(bs.ResolvingChainIndex))
 	h = mixU32(h, uint32(bs.ActiveAttackerSeq))
+	if bs.PendingAttack {
+		h = mixU32(h, uint32(bs.AttackTargetSeq+2))
+	}
 	h = mixU8(h, boolByte(bs.OppNormalSummoned))
 	h = mixU32(h, uint32(bs.OppExtraSummons))
 	h = mixU32(h, uint32(bs.SelfBoardBreakersUsed))
@@ -846,6 +854,7 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			bs.TurnPlayer = b[0] & 0x1
 			clear(bs.AttackedThisTurn)
 			bs.ActiveAttackerSeq = -1
+			bs.PendingAttack = false
 			bs.OppNormalSummoned = false
 			bs.OppExtraSummons = 0
 			bs.SelfBoardBreakersUsed = 0
@@ -864,6 +873,7 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 
 	case protocol.MsgAttack:
 		// LocInfo attacker(10B), LocInfo target(10B)
+		bs.PendingAttack = false
 		if len(b) >= 10 {
 			att := readLocInfoBytes(b[0:10])
 			if bs.AttackedThisTurn == nil {
@@ -872,13 +882,25 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			bs.AttackedThisTurn[(uint32(att.Controller&0x1)<<8)|att.Sequence] = true
 			if uint32(att.Location) == protocol.LocationMZone && att.Sequence < 7 {
 				bs.ActiveAttackerSeq = int(att.Sequence)
+				if len(b) >= 20 {
+					target := readLocInfoBytes(b[10:20])
+					bs.PendingAttack = true
+					bs.AttackTargetSeq = -1
+					if uint32(target.Location) == protocol.LocationMZone {
+						bs.AttackTargetSeq = int(target.Sequence)
+					}
+				}
 			}
 		}
+
+	case protocol.MsgAttackDisabled, protocol.MsgDamageStepEnd, protocol.MsgBattle:
+		bs.PendingAttack = false
 
 	case protocol.MsgNewPhase:
 		if len(b) >= 2 {
 			bs.Phase = binary.LittleEndian.Uint16(b[:2])
 			bs.ActiveAttackerSeq = -1
+			bs.PendingAttack = false
 		}
 
 	case protocol.MsgDamage, protocol.MsgPayLPCost:

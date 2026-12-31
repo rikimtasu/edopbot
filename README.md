@@ -2,9 +2,12 @@
 
 100% offline, non-LLM, non-neural-net, deck-agnostic standalone EDOPro bot, native desktop GUI deck builder, off-meta brewer, headless self-play arena, and GA ratio optimizer in Go.
 
-## Highlights (v1.20.0)
+## Highlights (v1.21.0)
 
-[Download the full Windows x64 portable package](https://github.com/rikimtasu/edopbot/releases/download/v1.20.0/edopbot-v1.20.0-portable-win64.zip) with the card index, scripts, GUI and command-line tools.
+[Download the full Windows x64 portable package](https://github.com/rikimtasu/edopbot/releases/download/v1.21.0/edopbot-v1.21.0-portable-win64.zip) with the card index, scripts, GUI and command-line tools.
+
+- **Link Summons and battle decisions:** EDOPBot accounts for the attackers it would spend as Link Materials, checks whether an incoming attack could end the duel, and considers follow-up plays with Maliss White Binder and Hearts Crypter.
+- **Deck building:** The builder checks for missing targets of mandatory effects and can replace unsupported cards in freeform builds. See the [Maliss tuning notes](docs/maliss-tuning-2027-01.md) for the experimental settings and results.
 
 - **Opening bait:** On turn one, EDOPBot gives Upstart Goblin and designated bait effects a higher score when it can also play a key card vulnerable to Ash Blossom, such as Branded Fusion. The preference is stronger after a public reveal and ends once Ash has been used. The final play still depends on the search.
 
@@ -162,7 +165,7 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o ./bin/edopgui.exe ./cmd/edo
 
 # 4. Run full test suite (or package a full Windows release zip + SHA256 checksum)
 go test -count=1 ./...
-.\scripts\package_release.ps1 -Version v1.20.0
+.\scripts\package_release.ps1 -Version v1.21.0
 ```
 
 ## Credits & Acknowledgments

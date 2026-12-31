@@ -748,6 +748,31 @@ func BuildFreeformDeck(
 		}
 	}
 
+	// Reject unsupported searchers before committing the combination. Use
+	// the same ranked pool and alias limits, and recheck cascading losses.
+	for {
+		i, err := missingBuildTarget(deck, lookup)
+		if err == nil {
+			break
+		}
+		if i < 0 {
+			return AutoBuildResult{}, err
+		}
+		used[cardAliasKey(lookup.Get(deck.Main[i]))]--
+		deck.Main = append(deck.Main[:i], deck.Main[i+1:]...)
+		for _, c := range mainCands {
+			if requiredTarget.MatchString(strings.TrimSpace(c.cd.LowerDesc())) {
+				continue
+			}
+			if addCard(&deck.Main, targetMain, c.cd.ID, 1) > 0 {
+				break
+			}
+		}
+		if len(deck.Main) < targetMain {
+			return AutoBuildResult{}, err
+		}
+	}
+
 	// 6. Populate Side Deck (skipped when targetSide == 0, e.g. Master Duel).
 	if targetSide > 0 {
 		for _, code := range FilterCompatibleStaples(formatSideStaples(bl), deck, lookup) {
@@ -788,6 +813,9 @@ func BuildFreeformDeck(
 		deck, adjustments = RepairDeckForBanlist(deck, lookup, bl)
 		sortDeckSections(deck, lookup)
 		issues = ValidateWithBanlist(deck, lookup, bl)
+	}
+	if err := checkBuildTargets(deck, lookup); err != nil {
+		return AutoBuildResult{}, err
 	}
 	rep := AnalyzeDeck(deck, lookup)
 
@@ -1971,6 +1999,9 @@ func RandomizeNewDeck(
 		buildRes.BanlistAdjustments = append(buildRes.BanlistAdjustments, notes...)
 	}
 
+	if err := checkBuildTargets(buildRes.Deck, lookup); err != nil {
+		return RandomizeDeckResult{}, err
+	}
 	suggestions := SuggestCardsForDeck(buildRes.Deck, lookup, bl, cfg.Locale, 12)
 
 	return RandomizeDeckResult{

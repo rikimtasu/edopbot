@@ -192,8 +192,15 @@ func TestVideoStrategyCase_VisibleLethalChangesHandTrapTiming(t *testing.T) {
 	}
 	st.CurrentChain = []state.ChainLink{{Code: aluber, Controller: 1, Location: uint8(protocol.LocationMZone)}}
 
-	fire := ScorePromptAction(makeChokeChainPrompt(ash, uint8(protocol.LocationHand)), protocol.EncodeI32Response(0), st, lookup)
-	hold := ScorePromptAction(makeChokeChainPrompt(ash, uint8(protocol.LocationHand)), protocol.EncodeI32Response(-1), st, lookup)
+	prompt := makeChokeChainPrompt(ash, uint8(protocol.LocationHand))
+	score := func(choice int32) float64 {
+		return ScorePromptAction(prompt, protocol.EncodeI32Response(choice), st, lookup)
+	}
+	if fire, hold := score(0), score(-1); fire >= hold {
+		t.Fatalf("no Battle Phase on turn one: expected to hold Ash on Aluber: fire %.2f, hold %.2f", fire, hold)
+	}
+	st.Turn = 2
+	fire, hold := score(0), score(-1)
 	if fire <= hold {
 		t.Fatalf("visible lethal board should make Ash activation outrank holding on Aluber: fire %.2f, hold %.2f", fire, hold)
 	}

@@ -566,8 +566,8 @@ func ExtractBoardFeatures(st *state.BoardState, perspective uint8, lookup *CardL
 	if st.Turn >= 2 && (st.Phase == protocol.PhaseMain1 || st.Phase == protocol.PhaseBattleStart || st.Phase == protocol.PhaseBattleStep || st.Phase == protocol.PhaseBattle) {
 		if st.TurnPlayer == me && hasClearBoardLethal(st, me, lookup) {
 			fixedBias += 12.0
-		} else if st.TurnPlayer == opp && hasClearBoardLethal(st, opp, lookup) {
-			fixedBias -= 12.0
+		} else if st.TurnPlayer == opp && incomingLethal(st, me, lookup) {
+			fixedBias -= 30.0
 		}
 	}
 

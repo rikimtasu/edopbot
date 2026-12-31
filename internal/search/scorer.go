@@ -1035,7 +1035,7 @@ func ScorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 	return scorePromptAction(p, resp, st, lookup, nil)
 }
 
-func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, lookup *CardLookup, belief *BeliefTracker) float64 {
+func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, lookup *CardLookup, belief *BeliefTracker) (score float64) {
 	me := p.Player() & 0x1
 	opp := 1 - me
 
@@ -1181,6 +1181,25 @@ func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				cd := lookup.Get(pr.SpSummonable[idx].Code)
 				sc := 8.5
 				if cd != nil {
+					link := cd.Type&protocol.TypeLink != 0 && uint32(pr.SpSummonable[idx].Location) == protocol.LocationExtra
+					unlocksLethal := false
+					if link {
+						sc += malissPayoff(cd, st, me, lookup)
+					}
+					if !alreadyLethal && pr.CanBP && st != nil && st.Turn >= 2 && st.Phase == protocol.PhaseMain1 {
+						if link {
+							plan := projectLink(st, me, cd, lookup)
+							unlocksLethal = plan.lethal
+							if plan.delay {
+								sc -= 5
+								if oppMonsters == 0 && countSZone(st.Players[opp]) == 0 {
+									sc -= 12
+								}
+							}
+						} else {
+							unlocksLethal = wouldUnlockLethalBySummon(st, me, cd.ATK, lookup)
+						}
+					}
 					// An alternate procedure like TY-PHON ends our summon sequence.
 					if cd.Analysis.Flags.Has(carddb.IRBlockNormal) && cd.Analysis.Flags.Has(carddb.IRBlockSpecial) &&
 						uint32(pr.SpSummonable[idx].Location) == protocol.LocationExtra {
@@ -1293,7 +1312,7 @@ func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 						if isOTKCloser(cd) {
 							sc += 3.0
 						}
-						if wouldUnlockLethalBySummon(st, me, cd.ATK, lookup) {
+						if unlocksLethal {
 							sc += 3.5
 						}
 					}
@@ -1369,8 +1388,6 @@ func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 							candIsNegate := cd.Scores[carddb.IdxOmniNegate] >= 0.5 || cd.Scores[carddb.IdxNegate] >= 0.5 ||
 								cd.RoleMask.Has(carddb.RoleOmniNegate|carddb.RoleNegate) ||
 								eff.Has(EffNegateMonster|EffNegateSpellTrap)
-							unlocksLethal := !alreadyLethal && pr.CanBP && st.Turn >= 2 && st.Phase == protocol.PhaseMain1 &&
-								wouldUnlockLethalBySummon(st, me, cd.ATK, lookup)
 							if liveNegates > 0 && myMonsters-liveNegates < linkRating && !candIsNegate && !unlocksLethal && !isOTKCloser(cd) {
 								sc -= 6.0
 							}
@@ -1570,6 +1587,9 @@ func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				ir := cd.EffectFor(act.Desc, act.Location)
 				if unsafeActivation(ir, st, me, oppMonsters) {
 					return -12
+				}
+				if ir.LPCost > 0 {
+					defer func() { score -= activationRisk(ir, st, me, lookup) }()
 				}
 				if sc, ok := controlActivation(pr.Activatables[idx], pr, st, me, lookup); ok {
 					return capIfLethal(sc)
@@ -1931,8 +1951,13 @@ func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					// Accesscode Talker banishing its own GY + itself 5 times while negated).
 					return -12.0
 				}
-				cd := lookup.Get(pr.Activatables[idx].Code)
-				sc := 5.0
+				act := pr.Activatables[idx]
+				cd := lookup.Get(act.Code)
+				ir := cd.EffectFor(act.Desc, act.Location)
+				if unsafeActivation(ir, st, me, oppMonsters) {
+					return -12
+				}
+				sc := 5.0 - activationRisk(ir, st, me, lookup)
 				if cd != nil {
 					eff := lookup.MonsterEffects(cd.ID)
 					// Never waste opponent-turn lingering draw handtraps (Maxx "C", Mulcharmys)
@@ -2062,6 +2087,9 @@ func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			if !pr.Forced && unsafeActivation(ir, st, me, oppMonsters) {
 				return -8
 			}
+			if !pr.Forced && ir.LPCost > 0 {
+				defer func() { score -= activationRisk(ir, st, me, lookup) }()
+			}
 			if score, ok := predictedChainScore(st, lookup, pr, ch); ok {
 				return score
 			}
@@ -2184,6 +2212,11 @@ func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			isGYQuickDisrupt := isGYOrBanishTrigger && eff.Has(EffGYDisruption) &&
 				strings.Contains(cd.LowerDesc(), "(quick effect)")
 			isNegate := isChainActivationNegate(cd, ch.Loc.Location, eff, ir)
+			if !pr.Forced {
+				if sc, ok := defensiveChainScore(st, me, cd, ir, eff, isNegate, lookup); ok {
+					return sc
+				}
+			}
 			isDisrupt := isGYQuickDisrupt || (!isGYOrBanishTrigger && (isNegate || cd.RoleMask.Has(carddb.RoleQuickDisruption|carddb.RoleHandTrap) ||
 				cd.Scores[carddb.IdxQuickDisruption] >= 0.5 || cd.Scores[carddb.IdxHandTrap] >= 0.5 ||
 				eff.Has(EffSelfDodgeTagOut|EffGYDisruption|EffFlipOrStatDebuff|EffNonDestructRemoval|EffControlSteal|EffBoardProtectST|EffBackrowRemoval|EffBattleST|EffHandRip)))
@@ -2252,7 +2285,7 @@ func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				if eff.Has(EffBackrowRemoval) && !isNegate {
 					if topIsOpponent {
 						topCard := lookup.Get(topLink.Code)
-						if topCard != nil && (topCard.Type&(protocol.TypeField|protocol.TypeContinuous)) != 0 {
+						if topCard != nil && (topCard.Type&(protocol.TypeField|protocol.TypeContinuous|protocol.TypeEquip)) != 0 {
 							return 7.8 + chokePointThreat(topCard, st)*1.5
 						}
 					}
@@ -2425,7 +2458,7 @@ func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 							urgent = true
 						}
 					}
-					if st != nil && st.Players[me].LP > 0 && oppTotalATK(st, opp, lookup) >= st.Players[me].LP {
+					if incomingLethal(st, me, lookup) {
 						threat += 0.55
 						urgent = true
 					}
@@ -2473,7 +2506,7 @@ func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 					inLateOppPhase := st.Phase == protocol.PhaseBattleStart || st.Phase == protocol.PhaseBattleStep ||
 						st.Phase == protocol.PhaseBattle || st.Phase == protocol.PhaseEnd
 					hasBossOrThreat := hasOppContinuousOrBossThreat(st, opp, lookup)
-					oppLethal := st.Players[me].LP > 0 && oppTotalATK(st, opp, lookup) >= st.Players[me].LP
+					oppLethal := incomingLethal(st, me, lookup)
 					if isNegate && !isLingerDrawHT && !hasBossOrThreat && !inLateOppPhase && !oppLethal {
 						return 1.0 + ovDelta // Below Pass (2.0): wait for an activated choke-point effect
 					}
@@ -2505,6 +2538,9 @@ func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 		cd := lookup.Get(pr.Code)
 		if yes {
 			ir := cd.EffectFor(pr.Desc, pr.Loc.Location)
+			if ir.LPCost > 0 {
+				defer func() { score -= activationRisk(ir, st, me, lookup) }()
+			}
 			if unsafeActivation(ir, st, me, oppMonsters) {
 				return 0.2
 			}
@@ -3358,6 +3394,19 @@ func ownSacrificeCost(code uint32, con, loc uint8, seq uint32, hint uint64, st *
 			cost += 5.0
 		}
 	}
+	if st != nil && cd != nil && uint32(loc) == protocol.LocationHand && isCostOrRemovalHint(hint) &&
+		st.ActivatedThisTurn[code] == 0 && (cd.RoleMask.Has(carddb.RoleExtender) || cd.Scores[carddb.IdxExtender] >= .5) &&
+		!isLocationValidGYTrigger(cd, loc, hint) && countMZone(st.Players[con&1]) < 5 {
+		copies := 0
+		for _, h := range st.Players[con&1].Hand {
+			if h.Code == code {
+				copies++
+			}
+		}
+		if copies == 1 {
+			cost += 4
+		}
+	}
 	if fieldCard != nil && isLiveNegateBoss(fieldCard, st, lookup) {
 		cost += 4.5
 	}
@@ -3664,23 +3713,6 @@ func hasOwnNegateInChain(st *state.BoardState, me uint8, lookup *CardLookup) boo
 	return false
 }
 
-func oppTotalATK(st *state.BoardState, opp uint8, lookup *CardLookup) int32 {
-	if st == nil {
-		return 0
-	}
-	var total int32
-	for _, m := range st.Players[opp&0x1].MZone {
-		if m == nil || m.Code == 0 || (m.Position&protocol.PosFaceDown) != 0 {
-			continue
-		}
-		atk := effectiveATK(m, lookup)
-		if atk > 0 {
-			total += atk
-		}
-	}
-	return total
-}
-
 func opponentThreatValue(code uint32, con, loc uint8, seq uint32, st *state.BoardState, lookup *CardLookup) float64 {
 	cd := lookup.Get(code)
 	atk := float64(0)
@@ -3893,6 +3925,23 @@ func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint
 			return scoreBattleTarget(item, me, st, lookup)
 		}
 		targetPen := opponentProtectionPenalty(item.Code, hint, lookup)
+		if st != nil && (hint == protocol.HintMsgDestroy || hint == protocol.HintMsgRemove || hint == protocol.HintMsgTarget && isResolvingRemoval) {
+			if uint32(item.Loc.Location) == protocol.LocationSZone && transientBackrow(lookup.Get(item.Code)) {
+				for _, link := range st.CurrentChain {
+					if link.Controller&1 == opp && link.Location == item.Loc.Location && link.Sequence == item.Loc.Sequence && link.Code == item.Code {
+						targetPen += 15
+						break
+					}
+				}
+			}
+			if uint32(item.Loc.Location) == protocol.LocationMZone && item.Loc.Sequence < 7 && incomingLethal(st, me, lookup) {
+				after := *st
+				after.Players[opp].MZone[item.Loc.Sequence] = nil
+				if !incomingLethal(&after, me, lookup) {
+					targetPen -= 25
+				}
+			}
+		}
 		if lookup != nil && lookup.CardOverrides != nil {
 			targetPen += lookup.CardOverrides.TargetPenalty(item.Code)
 		}
@@ -3917,8 +3966,20 @@ func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint
 		return scoreDeckDumpTarget(lookup.Get(item.Code), hint, st, lookup)
 	}
 	onOwnField := uint32(item.Loc.Location) == protocol.LocationMZone || uint32(item.Loc.Location) == protocol.LocationSZone
+	if st != nil && uint32(item.Loc.Location) == protocol.LocationGrave && (hint == protocol.HintMsgRemove || hint == protocol.HintMsgTarget && resolvingOwnCode == whiteBinder) && liveBanishRevival(lookup.Get(item.Code), st, me) {
+		return 14
+	}
 	if isCostOrRemovalHint(hint) {
 		sc := -ownSacrificeCost(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, hint, st, lookup)
+		if hint == protocol.HintMsgLMaterial && st != nil && uint32(item.Loc.Location) == protocol.LocationMZone {
+			cd := lookup.Get(st.LastHintCardCode)
+			if plan := projectLink(st, me, cd, lookup); plan.known && plan.materials&(1<<item.Loc.Sequence) != 0 {
+				sc += 4
+			}
+			if st.LastHintCardCode == whiteBinder && liveBanishRevival(lookup.Get(item.Code), st, me) {
+				sc += 4
+			}
+		}
 		if onOwnField && isResolvingRemoval {
 			sc -= 6.0
 			if resolvingOwnCode != 0 && item.Code == resolvingOwnCode {
@@ -4221,6 +4282,10 @@ func isOTKCloser(cd *carddb.CardRecord) bool {
 	if cd.ATK >= 2800 {
 		return true
 	}
+	return hasBattleDamageEffect(cd)
+}
+
+func hasBattleDamageEffect(cd *carddb.CardRecord) bool {
 	text := cd.LowerDesc()
 	return strings.Contains(text, "second attack") ||
 		strings.Contains(text, "attack twice") ||
@@ -4819,14 +4884,20 @@ func scoreSelectOption(opt uint64, allOpts []uint64, me, opp uint8, myMonsters, 
 	return sc
 }
 
-func scoreSelectYesNo(yes bool, pr *protocol.SelectYesNoPrompt, me, opp uint8, myMonsters, oppMonsters int, st *state.BoardState, lookup *CardLookup) float64 {
+func scoreSelectYesNo(yes bool, pr *protocol.SelectYesNoPrompt, me, opp uint8, myMonsters, oppMonsters int, st *state.BoardState, lookup *CardLookup) (score float64) {
 	var cd *carddb.CardRecord
 	var txt string
 	if lookup != nil && pr != nil {
 		txt = strings.ToLower(lookup.LookupOptionText(pr.Desc))
 		cd = cardFromOptionDesc(pr.Desc, lookup)
-		if yes && cd != nil && unsafeActivation(cd.EffectFor(pr.Desc, 0), st, me, oppMonsters) {
-			return 0.2
+		if yes && cd != nil {
+			ir := cd.EffectFor(pr.Desc, 0)
+			if unsafeActivation(ir, st, me, oppMonsters) {
+				return 0.2
+			}
+			if ir.LPCost > 0 {
+				defer func() { score -= activationRisk(ir, st, me, lookup) }()
+			}
 		}
 		if cd == nil && st != nil {
 			if link := st.ResolvingLink(); link != nil && link.Code != 0 {

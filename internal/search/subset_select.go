@@ -78,6 +78,12 @@ func LegalResponsesForSearch(p protocol.Prompt, st *state.BoardState, lookup *Ca
 				if cmdType == 8 {
 					continue // Never search or sample no-op Shuffle Hand (idle:8)
 				}
+				if cmdType == 1 && pr.CanBP && st != nil && oppMonsters == 0 && countSZone(st.Players[opp]) == 0 && idx < len(pr.SpSummonable) {
+					c := pr.SpSummonable[idx]
+					if uint32(c.Location) == protocol.LocationExtra && projectLink(st, me, lookup.Get(c.Code), lookup).delay {
+						continue // Attack first; the same material can be used in Main Phase 2.
+					}
+				}
 				// Never skip an open-board Battle Phase directly to End Phase when we have 1500+
 				// free direct damage on board (entering BP still gives full access to MP2 afterwards).
 				if cmdType == 7 && pr.CanBP && st != nil && st.Turn >= 2 && st.Phase == protocol.PhaseMain1 &&

@@ -206,6 +206,7 @@ func (e *Engine) runMainPhaseRHEA(
 			if err := duel.Respond(chosenResp); err != nil {
 				return false
 			}
+			simState.RecordPromptAction(curIdle, chosenResp)
 			res, err = duel.Step()
 			if err != nil || res.Status == ocgcore.StatusError || res.Status == ocgcore.StatusRetry {
 				return false
@@ -215,7 +216,7 @@ func (e *Engine) runMainPhaseRHEA(
 			}
 
 			curIdle = nil
-			for sub := 0; sub < 24; sub++ {
+			for sub := 0; sub < maxComboPrompts; sub++ {
 				if res.Status == ocgcore.StatusEnd {
 					simState.Winner = int8(res.Winner)
 					simState.WinReason = res.WinReason
@@ -239,7 +240,7 @@ func (e *Engine) runMainPhaseRHEA(
 					}
 				}
 				if len(subResp) == 0 {
-					sResps, lerr := protocol.LegalResponses(pr, decl)
+					sResps, lerr := LegalResponsesForSearch(pr, simState, e.lookup)
 					if lerr != nil || len(sResps) == 0 {
 						return false
 					}
@@ -265,7 +266,7 @@ func (e *Engine) runMainPhaseRHEA(
 					return false
 				}
 			}
-			return len(simState.CurrentChain) == 0
+			return false
 		}
 
 		for geneIdx := 0; geneIdx < maxDepth && curIdle != nil && ctx.Err() == nil; geneIdx++ {
@@ -288,7 +289,7 @@ func (e *Engine) runMainPhaseRHEA(
 					}
 				}
 			} else {
-				resps, lerr := protocol.LegalResponses(curIdle, decl)
+				resps, lerr := LegalResponsesForSearch(curIdle, simState, e.lookup)
 				if lerr == nil && len(resps) > 0 {
 					resps = filterShadowSummonLockResponses(curIdle, resps, simState, e.lookup)
 					filtered := make([][]byte, 0, len(resps))
@@ -339,14 +340,14 @@ func (e *Engine) runMainPhaseRHEA(
 			}
 
 			if !executeIdleStep(chosenResp, chosenKey) {
-				break
+				return rheaIndividual{}, false
 			}
 
 			// Macro-action compression: if the resulting Main Phase idle prompt has a single
 			// forced non-transition continuation (or a strictly dominant prior margin >= 4.5),
 			// chain up to maxMacroChainSteps automatically without consuming gene depth.
 			for macro := 0; macro < maxMacroChainSteps && curIdle != nil && ctx.Err() == nil; macro++ {
-				resps, lerr := protocol.LegalResponses(curIdle, decl)
+				resps, lerr := LegalResponsesForSearch(curIdle, simState, e.lookup)
 				if lerr != nil || len(resps) == 0 {
 					break
 				}
@@ -368,7 +369,7 @@ func (e *Engine) runMainPhaseRHEA(
 					break
 				}
 				if !executeIdleStep(mEdges[0].execResp, mEdges[0].key) {
-					break
+					return rheaIndividual{}, false
 				}
 			}
 		}

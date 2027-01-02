@@ -246,7 +246,8 @@ func (e *Engine) runMainPhaseBeamSearch(
 		if err := simState.SyncFromDuel(duel); err != nil {
 			return 0, 0, nil, nil, nil, false, false
 		}
-		copyActivatedThisTurn(st, simState)
+		// Keep the actions resolved since we initialized the shadow. Sync
+		// refreshes zones and LP; the live activation counts are already in it.
 		sc := ScoreBoard(simState, rootPerspective, e.lookup)
 		sh := simState.StateHash()
 

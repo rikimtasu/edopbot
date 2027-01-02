@@ -2,9 +2,13 @@
 
 100% offline, non-LLM, non-neural-net, deck-agnostic standalone EDOPro bot, native desktop GUI deck builder, off-meta brewer, headless self-play arena, and GA ratio optimizer in Go.
 
-## Highlights (v1.21.0)
+## Highlights (v1.22.0)
 
-[Download the full Windows x64 portable package](https://github.com/rikimtasu/edopbot/releases/download/v1.21.0/edopbot-v1.21.0-portable-win64.zip) with the card index, scripts, GUI and command-line tools.
+[Download the full Windows x64 portable package](https://github.com/rikimtasu/edopbot/releases/download/v1.22.0/edopbot-v1.22.0-portable-win64.zip) with the card index, scripts, GUI and command-line tools.
+
+- **Cyberse, Maliss and Ryzeal:** Use Sigma before filling the Extra Monster Zone, preserve useful Link Monsters and choose Maliss banishes that enable a return. Ice Ryzeal can bring out Sword and set up Detonator with material.
+- **Responses and targets:** Compare legal choices on the same sampled position and follow publicly announced targets through the chain. [Read how the search works](docs/decision-search.md).
+- **YGOPro:** Continue through reveal notifications that pause the engine without asking for player input.
 
 - **Link Summons and battle decisions:** EDOPBot accounts for the attackers it would spend as Link Materials, checks whether an incoming attack could end the duel, and considers follow-up plays with Maliss White Binder and Hearts Crypter.
 - **Deck building:** The builder checks for missing targets of mandatory effects and can replace unsupported cards in freeform builds. See the [Maliss tuning notes](docs/maliss-tuning-2027-01.md) for the experimental settings and results.
@@ -165,7 +169,7 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o ./bin/edopgui.exe ./cmd/edo
 
 # 4. Run full test suite (or package a full Windows release zip + SHA256 checksum)
 go test -count=1 ./...
-.\scripts\package_release.ps1 -Version v1.21.0
+.\scripts\package_release.ps1 -Version v1.22.0
 ```
 
 ## Credits & Acknowledgments

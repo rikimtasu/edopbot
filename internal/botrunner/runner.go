@@ -121,6 +121,7 @@ func (d *IdleCycleDetector) Check(board *state.BoardState, idle *protocol.Select
 	position := *board
 	position.SelfActionsThisTurn = 0
 	position.SelfBoardBreakersUsed = 0
+	position.PendingEffect = 0 // Returning to idle cancelled any uncommitted activation.
 	key := idleStateActionHash(position.StateHash(), actionKey)
 	d.seenIdleStates[key]++
 	if d.seenIdleStates[key] >= 3 {

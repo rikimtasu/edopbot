@@ -1,6 +1,7 @@
 package search
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -97,6 +98,7 @@ type Engine struct {
 	lastRoot        *mctsNode
 	memoryMu        sync.Mutex
 	activePlan      []pvStep
+	resolution      *resolutionWindow
 	planTurn        int
 	planOppActivity int
 	prevRoot        *mctsNode
@@ -300,11 +302,14 @@ func (e *Engine) ResetSearchMemory() {
 	}
 	e.memoryMu.Lock()
 	e.activePlan = nil
+	e.resolution = nil
 	e.planTurn = -1
 	e.planOppActivity = 0
 	e.prevRoot = nil
 	e.prevTurn = -1
 	e.prevChosenKey = ""
+	e.comboPrefixKeys = nil
+	e.comboPrefixTurn = -1
 	e.rheaShiftTurn = -1
 	e.rheaShiftBuf = nil
 	e.memoryMu.Unlock()
@@ -887,13 +892,18 @@ func (e *Engine) ChooseAction(
 	replayCfg *ocgcore.DuelConfig,
 	actionLog [][]byte,
 	liveCtx *LiveContext,
-) (SearchResult, error) {
+) (decision SearchResult, decisionErr error) {
 	start := time.Now()
 	turn := -1
 	opponentActivity := 0
 	if st != nil {
 		turn = st.Turn
 		opponentActivity = st.OpponentInterruptionCount
+	}
+	liveSearch := st != nil && prompt != nil && liveCtx != nil && replayCfg == nil && e.lookup != nil && e.pool != nil && e.cfg.ThinkBudget >= 80*time.Millisecond
+	prompt = publicSelection(prompt, st)
+	if liveSearch {
+		defer func() { e.noteResolution(st, prompt, decision.Response) }()
 	}
 	e.ensureTurnMemory(turn)
 	if !e.cfg.DisableBeliefTracking && e.belief != nil && st != nil && prompt != nil {
@@ -908,6 +918,9 @@ func (e *Engine) ChooseAction(
 	resps, err := LegalResponsesForSearch(prompt, st, e.lookup)
 	if err != nil {
 		return SearchResult{}, err
+	}
+	if chain, ok := prompt.(*protocol.SelectChainPrompt); ok && liveCtx != nil && st != nil {
+		resps = crossoutResponse(st, chain, liveCtx, e.lookup, resps)
 	}
 
 	// Score and deduplicate root legal actions by canonical semantic key.
@@ -930,6 +943,19 @@ func (e *Engine) ChooseAction(
 			sort.SliceStable(rootEdges, func(i, j int) bool { return rootEdges[i].rawPrior > rootEdges[j].rawPrior })
 		}
 	}
+	if idle, ok := prompt.(*protocol.SelectIdleCmdPrompt); ok && liveCtx != nil && st != nil && e.lookup != nil {
+		resp := cybersePlay(idle, st, resps, liveCtx, e.lookup)
+		if resp == nil {
+			resp = enginePlay(idle, st, resps, e.lookup)
+		}
+		if resp != nil {
+			e.setActivePlan(nil, turn, opponentActivity)
+			e.rememberChosen(nil, canonicalActionKey(idle, resp), turn)
+			return SearchResult{Response: resp, Score: scorePromptAction(idle, resp, st, e.lookup, e.BeliefTracker()), Elapsed: time.Since(start)}, nil
+		}
+	}
+	// Prefer a matching continuation of the deeper main-phase search. A
+	// one-effect replay cannot see its payoff several summons later.
 	if plannedEdge, plannedStep, ok := e.plannedAction(st, prompt, rootEdges); ok {
 		e.rememberPlanAction(plannedStep, turn)
 		return SearchResult{
@@ -937,6 +963,15 @@ func (e *Engine) ChooseAction(
 			Score:    plannedEdge.rawPrior,
 			Elapsed:  time.Since(start),
 		}, nil
+	}
+	if liveSearch && len(rootEdges) > 1 && isResolutionChoice(prompt) {
+		if trial, ok := e.compareResolution(ctx, st, prompt, rootEdges, liveCtx); ok {
+			if !trial.Candidates[0].Chosen {
+				e.setActivePlan(nil, turn, opponentActivity)
+			}
+			trial.Elapsed = time.Since(start)
+			return trial, nil
+		}
 	}
 	if len(rootEdges) == 0 {
 		return SearchResult{
@@ -1361,6 +1396,16 @@ func (e *Engine) ChooseAction(
 		}
 	}
 
+	// Keep End Phase legal in rollouts and in the live tree. Only reconsider
+	// an actual pass, and only for a defensive set the core offered us.
+	if bestKey == "idle:7" && useShadow && idlePrompt != nil {
+		for _, edge := range rootEdges {
+			if child := root.children[edge.key]; child != nil && child.visits > 0 && edge.rawPrior > 2 && defensiveSet(idlePrompt, st, e.lookup, edge.rootResp) {
+				bestKey, bestResp, bestTieScore = edge.key, edge.rootResp, child.meanNormQ()
+				break
+			}
+		}
+	}
 	var (
 		candidates       []CandidateEval
 		totalChildVisits int
@@ -2291,6 +2336,23 @@ func (e *Engine) buildPromptEdgesFromResps(
 	sort.SliceStable(scored, func(i, j int) bool {
 		return scored[i].prior > scored[j].prior
 	})
+	// Bring a live effect or better target into consideration before the
+	// candidate cap. Keep the original score as a tie, so the combo book,
+	// a saved plan or deeper search can still select another play.
+	if len(scored) > 1 && st != nil && pr.Player() == st.SelfPlayer {
+		best := scored[0]
+		if alt := payoffResponse(st, pr, best.resp); !bytes.Equal(alt, best.resp) {
+			for i := 1; i < len(scored); i++ {
+				if bytes.Equal(alt, scored[i].resp) && scored[i].prior >= 0 {
+					pick := scored[i]
+					pick.prior = best.prior
+					copy(scored[1:i+1], scored[:i])
+					scored[0] = pick
+					break
+				}
+			}
+		}
+	}
 
 	dedup := make([]rawCand, 0, len(scored))
 	seen := make(map[string]bool, len(scored))
@@ -2611,6 +2673,12 @@ func copyActivatedThisTurn(src, dst *state.BoardState) {
 	dst.NormalSummonedThisTurn = src.NormalSummonedThisTurn
 	dst.SelfSummonsThisTurn = src.SelfSummonsThisTurn
 	dst.LingeringDrawActive = src.LingeringDrawActive
+	// Shadow duels start with the acting seat at zero. Carry the locks
+	// with the player, even when searching from the second live seat.
+	if src.TurnPlayer != dst.TurnPlayer {
+		dst.NormalSummonedThisTurn[0], dst.NormalSummonedThisTurn[1] = dst.NormalSummonedThisTurn[1], dst.NormalSummonedThisTurn[0]
+		dst.LingeringDrawActive[0], dst.LingeringDrawActive[1] = dst.LingeringDrawActive[1], dst.LingeringDrawActive[0]
+	}
 	if len(src.ActivatedThisTurn) > 0 {
 		if dst.ActivatedThisTurn == nil {
 			dst.ActivatedThisTurn = make(map[uint32]int, len(src.ActivatedThisTurn))
@@ -2988,11 +3056,7 @@ func canonicalActionKey(p protocol.Prompt, resp []byte) string {
 					continue
 				}
 				item := pr.Cards[idx]
-				seq := uint32(0)
-				if (uint32(item.Loc.Location) & protocol.LocationOnField) != 0 {
-					seq = item.Loc.Sequence
-				}
-				tokens = append(tokens, fmt.Sprintf("%d@%d:%d:%d", item.Code, item.Loc.Controller&0x1, item.Loc.Location, seq))
+				tokens = append(tokens, materialKey(item.Code, item.Loc))
 			}
 			sort.Strings(tokens)
 			return "card:" + strings.Join(tokens, ",")
@@ -3027,7 +3091,7 @@ func canonicalActionKey(p protocol.Prompt, resp []byte) string {
 					continue
 				}
 				item := pr.SelectCards[idx]
-				tokens = append(tokens, fmt.Sprintf("%d@%d:%d", item.Code, item.Loc.Controller&0x1, item.Loc.Location))
+				tokens = append(tokens, materialKey(item.Code, item.Loc))
 			}
 			sort.Strings(tokens)
 			return "sum:" + strings.Join(tokens, ",")
@@ -3044,12 +3108,12 @@ func canonicalActionKey(p protocol.Prompt, resp []byte) string {
 			idx := int(int32(binary.LittleEndian.Uint32(resp[4:8])))
 			if idx >= 0 && idx < len(pr.SelectCards) {
 				item := pr.SelectCards[idx]
-				return fmt.Sprintf("unselect:sel:%d@%d:%d", item.Code, item.Loc.Controller&0x1, item.Loc.Location)
+				return "unselect:sel:" + materialKey(item.Code, item.Loc)
 			}
 			uIdx := idx - len(pr.SelectCards)
 			if uIdx >= 0 && uIdx < len(pr.UnselectCards) {
 				item := pr.UnselectCards[uIdx]
-				return fmt.Sprintf("unselect:unsel:%d@%d:%d", item.Code, item.Loc.Controller&0x1, item.Loc.Location)
+				return "unselect:unsel:" + materialKey(item.Code, item.Loc)
 			}
 		}
 

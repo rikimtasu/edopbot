@@ -19,7 +19,7 @@ func isMaliss(c *carddb.CardRecord) bool {
 		return false
 	}
 	for _, sc := range c.Setcodes {
-		if sc == 0x1b9 {
+		if sc&0xfff == 0x1bf {
 			return true
 		}
 	}

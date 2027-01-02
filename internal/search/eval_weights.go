@@ -348,6 +348,11 @@ func ExtractBoardFeatures(st *state.BoardState, perspective uint8, lookup *CardL
 					continue
 				}
 				mult := sign
+				// Returnia cannot be activated alongside a face-down or
+				// non-Exosister monster. Don't bank its interruption twice.
+				if s.Code == returnia && !sisterOnly(ps) {
+					mult *= 0.15
+				}
 				if s.Code != 0 {
 					dup := false
 					for i := 0; i < seenN; i++ {

@@ -726,10 +726,11 @@ func translateYGOProProcessStatus(raw uint32, lastMsg uint8) Status {
 		return StatusEnd
 	}
 	if raw&ygoProcessorWaiting != 0 {
-		// Fluorohydride queues a PROCESSOR_WAIT after a reveal. Keep the
-		// public message in the batch and advance to an actual input prompt.
+		// Fluorohydride can stop at a reveal with just MSG_HINT (e.g.
+		// HINT_CODE) left in the buffer. Preserve the notification and
+		// advance to a real prompt instead of reporting a missing decision.
 		switch lastMsg {
-		case protocol.MsgConfirmCards, protocol.MsgConfirmDeckTop, protocol.MsgConfirmExtraTop:
+		case protocol.MsgHint, protocol.MsgConfirmCards, protocol.MsgConfirmDeckTop, protocol.MsgConfirmExtraTop:
 			return StatusContinue
 		}
 		return StatusAwaiting

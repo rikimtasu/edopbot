@@ -16,7 +16,7 @@ import (
 )
 
 func TestYGOProRevealsDoNotRequireInput(t *testing.T) {
-	for _, msg := range []uint8{protocol.MsgConfirmCards, protocol.MsgConfirmDeckTop, protocol.MsgConfirmExtraTop} {
+	for _, msg := range []uint8{protocol.MsgHint, protocol.MsgConfirmCards, protocol.MsgConfirmDeckTop, protocol.MsgConfirmExtraTop} {
 		if translateYGOProProcessStatus(ygoProcessorWaiting, msg) != StatusContinue {
 			t.Fatalf("classic reveal %d interrupted play", msg)
 		}

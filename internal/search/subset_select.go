@@ -25,6 +25,17 @@ func LegalResponsesForSearch(p protocol.Prompt, st *state.BoardState, lookup *Ca
 		decl = lookup.Declarable
 	}
 	switch pr := p.(type) {
+	case *protocol.AnnounceCardPrompt:
+		if st != nil && chainSource(st, pr.Player()&1) == crossout {
+			if top := answeredLink(st, pr.Player()&1); top != nil && top.Code != 0 {
+				id := canonicalCode(top.Code, lookup)
+				for _, card := range decl {
+					if card.Code == id && protocol.IsDeclarable(card, pr.Opcodes) {
+						return [][]byte{protocol.EncodeI32Response(int32(id))}, nil
+					}
+				}
+			}
+		}
 	case *protocol.SelectIdleCmdPrompt:
 		out, err := protocol.LegalResponses(p, decl)
 		if err != nil || len(out) <= 1 {
@@ -77,6 +88,9 @@ func LegalResponsesForSearch(p protocol.Prompt, st *state.BoardState, lookup *Ca
 				idx := int(v >> 16)
 				if cmdType == 8 {
 					continue // Never search or sample no-op Shuffle Hand (idle:8)
+				}
+				if cmdType == 3 && st != nil && idx < len(pr.MSetable) && breaksEngineSet(pr.MSetable[idx], pr, st) {
+					continue
 				}
 				if cmdType == 1 && pr.CanBP && st != nil && oppMonsters == 0 && countSZone(st.Players[opp]) == 0 && idx < len(pr.SpSummonable) {
 					c := pr.SpSummonable[idx]
@@ -132,6 +146,9 @@ func LegalResponsesForSearch(p protocol.Prompt, st *state.BoardState, lookup *Ca
 				}
 				if cmdType == 5 && st != nil && idx >= 0 && idx < len(pr.Activatables) {
 					act := pr.Activatables[idx]
+					if wasteEngineActivation(st, me, act, pr, lookup) {
+						continue
+					}
 					if isOnFieldCardDisabled(st, me, act.Location, act.Sequence) {
 						continue // Never pay costs to activate a negated on-field card (e.g. Impermed Accesscode Talker)
 					}
@@ -145,6 +162,9 @@ func LegalResponsesForSearch(p protocol.Prompt, st *state.BoardState, lookup *Ca
 							}
 						}
 					}
+				}
+				if cmdType == 1 && st != nil && idx < len(pr.SpSummonable) && lookup != nil && protectEngineBoard(st, me, pr.SpSummonable[idx], pr, lookup) {
+					continue
 				}
 				if cmdType == 3 && lookup != nil && idx >= 0 && idx < len(pr.MSetable) {
 					code := pr.MSetable[idx].Code

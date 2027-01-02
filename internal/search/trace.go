@@ -141,6 +141,7 @@ func PromptTypeName(msgType uint8) string {
 // If SearchResult.Candidates is empty (non-MCTS heuristic prompt), it ranks up to the top 5
 // legal actions with ScorePromptAction so every decision explains its alternatives.
 func BuildDecisionTraceEntry(step int, board *state.BoardState, prompt protocol.Prompt, res SearchResult, chosenResp []byte, lookup *CardLookup, oppArch string, cycleBroke bool, trackers ...*BeliefTracker) DecisionTraceEntry {
+	prompt = publicSelection(prompt, board)
 	var belief *BeliefTracker
 	if len(trackers) != 0 {
 		belief = trackers[0]
@@ -183,9 +184,8 @@ func BuildDecisionTraceEntry(step int, board *state.BoardState, prompt protocol.
 	if prompt != nil {
 		if legal, err := LegalResponsesForSearch(prompt, board, lookup); err == nil && len(legal) > 0 {
 			type scored struct {
-				key    string
-				score  float64
-				chosen bool
+				key   string
+				score float64
 			}
 			cands := make([]scored, 0, len(legal))
 			chosenScore := 0.0
@@ -196,26 +196,31 @@ func BuildDecisionTraceEntry(step int, board *state.BoardState, prompt protocol.
 					chosenScore = sc
 				}
 				cands = append(cands, scored{
-					key:    CanonicalActionKey(prompt, lr),
-					score:  sc,
-					chosen: isChosen,
+					key:   CanonicalActionKey(prompt, lr),
+					score: sc,
 				})
 			}
 			sort.SliceStable(cands, func(i, j int) bool {
 				return cands[i].score > cands[j].score
 			})
-			n := len(cands)
-			if n > 5 {
-				n = 5
-			}
-			out := make([]CandidateEval, 0, n)
-			for i := 0; i < n; i++ {
+			// Mirror the search's semantic deduplication. Matching deck copies
+			// share a key; separate field slots still have distinct keys.
+			seen := make(map[string]bool)
+			out := make([]CandidateEval, 0, 5)
+			for i := range cands {
+				if seen[cands[i].key] {
+					continue
+				}
+				seen[cands[i].key] = true
 				out = append(out, CandidateEval{
 					Key:       cands[i].key,
 					MeanScore: cands[i].score,
 					EVDelta:   cands[i].score - chosenScore,
-					Chosen:    cands[i].chosen,
+					Chosen:    cands[i].key == entry.ChosenKey,
 				})
+				if len(out) == 5 {
+					break
+				}
 			}
 			entry.TopCandidates = out
 		}

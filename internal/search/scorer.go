@@ -2090,6 +2090,11 @@ func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			if !pr.Forced && ir.LPCost > 0 {
 				defer func() { score -= activationRisk(ir, st, me, lookup) }()
 			}
+			if !pr.Forced {
+				if v, ok := responseTiming(st, me, ch, lookup); ok {
+					return v
+				}
+			}
 			if score, ok := predictedChainScore(st, lookup, pr, ch); ok {
 				return score
 			}
@@ -2137,27 +2142,6 @@ func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 				}
 				if (st.Phase == protocol.PhaseDraw || st.Phase == protocol.PhaseStandby) && !hasLiveCooclockSetup(st, me, nil, lookup) {
 					return -4.0
-				}
-			}
-			// Precision Called by the Grave (24224830): snipe opponent hand traps / GY effects whose monster
-			// is actually in opponent's GY, and never waste Called by on our own turn against non-GY cards.
-			if ch.Code == 24224830 && st != nil {
-				if !oppHasMonsterInGrave(st.Players[opp].Grave, lookup) {
-					return -5.0
-				}
-				if topIsOpponent && topLink != nil && !topLink.Negated {
-					if oppHasCodeInGrave(st.Players[opp].Grave, topLink.Code) {
-						return 15.5 + chokePointThreat(lookup.Get(topLink.Code), st)*2.0
-					}
-					if topCard := lookup.Get(topLink.Code); topCard != nil {
-						lowTop := topCard.LowerDesc()
-						if strings.Contains(lowTop, "gy") && (strings.Contains(lowTop, "special summon") || strings.Contains(lowTop, "add") || strings.Contains(lowTop, "target")) {
-							return 9.5
-						}
-					}
-					if st.TurnPlayer == me {
-						return 0.4 // Hold Called by on own turn for Ash / Maxx "C" / Veiler / GY triggers
-					}
 				}
 			}
 			// In opponent's empty Draw Phase, hold non-floodgate, non-lingering-draw hand quick effects.
@@ -2535,6 +2519,9 @@ func scorePromptAction(p protocol.Prompt, resp []byte, st *state.BoardState, loo
 			return 0
 		}
 		yes := int32(binary.LittleEndian.Uint32(resp[:4])) == 1
+		if yes && pr.Code == ignisterAchichi && uint32(pr.Loc.Location) == protocol.LocationGrave && st != nil && st.TurnPlayer == me {
+			return -20 // Its GY effect destroys our own battling Cyberse monster.
+		}
 		cd := lookup.Get(pr.Code)
 		if yes {
 			ir := cd.EffectFor(pr.Desc, pr.Loc.Location)
@@ -3882,39 +3869,28 @@ func cardAcquireValue(cd *carddb.CardRecord, loc uint8, hint uint64) float64 {
 func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint64, st *state.BoardState, lookup *CardLookup) float64 {
 	ctrl := item.Loc.Controller & 0x1
 	// The server redacts even public opponent IDs in selection prompts.
-	// Resolve only visible field slots, leaving hidden targets anonymous.
 	if st != nil && item.Code == 0 && ctrl == opp {
-		var c *state.CardInstance
-		i := item.Loc.Sequence
-		switch uint32(item.Loc.Location) {
-		case protocol.LocationMZone:
-			if i < 7 {
-				c = st.Players[ctrl].MZone[i]
-			}
-		case protocol.LocationSZone:
-			if i < 8 {
-				c = st.Players[ctrl].SZone[i]
-			}
-		}
-		if isFaceUpFieldCard(c) {
-			item.Code = c.Code
-		}
+		item.Code = publicTargetCode(&st.Players[opp], item.Loc)
 	}
 	if sc, ok := controlTarget(item, me, hint, st, lookup); ok {
 		return sc
+	}
+	if st != nil {
+		if sc, ok := cyberseTarget(item, hint, st, me, lookup); ok {
+			return sc
+		}
+		if sc, ok := engineTarget(item, hint, st, me); ok {
+			return sc
+		}
 	}
 	var resolvingOwnEff MonsterEffectMask
 	var resolvingOwnCard *carddb.CardRecord
 	var resolvingOwnCode uint32
 	if st != nil && lookup != nil {
-		rl := st.ResolvingLink()
-		if rl == nil && len(st.CurrentChain) > 0 {
-			rl = &st.CurrentChain[len(st.CurrentChain)-1]
-		}
-		if rl != nil && (rl.Controller&0x1) == me {
-			resolvingOwnCode = rl.Code
-			resolvingOwnEff = lookup.MonsterEffects(rl.Code)
-			resolvingOwnCard = lookup.Get(rl.Code)
+		if code := chainSource(st, me); code != 0 {
+			resolvingOwnCode = code
+			resolvingOwnEff = lookup.MonsterEffects(code)
+			resolvingOwnCard = lookup.Get(code)
 		}
 	}
 	isResolvingRemoval := resolvingOwnEff.Has(EffNonDestructRemoval|EffBackrowRemoval|EffControlSteal|EffFlipOrStatDebuff|EffGYDisruption|EffTributeOppRemove) ||
@@ -3923,6 +3899,17 @@ func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint
 	if ctrl == opp {
 		if hint == protocol.HintMsgAttackTarget {
 			return scoreBattleTarget(item, me, st, lookup)
+		}
+		if st != nil && uint32(item.Loc.Location) == protocol.LocationMZone && len(st.CurrentChain) > 0 {
+			// Follow the activating body even when the core has already
+			// announced our own activation above it.
+			switch chainSource(st, me) {
+			case imperm, veiler, widow, gibrine, 69248256:
+				link := answeredLink(st, me)
+				if link != nil && link.Code != 0 && link.Code == item.Code && link.Location == item.Loc.Location && link.Sequence == item.Loc.Sequence && !isOnFieldCardDisabled(st, opp, item.Loc.Location, item.Loc.Sequence) {
+					return 55
+				}
+			}
 		}
 		targetPen := opponentProtectionPenalty(item.Code, hint, lookup)
 		if st != nil && (hint == protocol.HintMsgDestroy || hint == protocol.HintMsgRemove || hint == protocol.HintMsgTarget && isResolvingRemoval) {
@@ -3953,9 +3940,18 @@ func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint
 		// against an active opponent chain, overwhelmingly prioritize banishing the exact monster whose unnegated
 		// effect is currently on the chain (e.g. Maxx "C", Ash Blossom, Effect Veiler, or GY trigger)!
 		if uint32(item.Loc.Location) == protocol.LocationGrave && st != nil && item.Code != 0 &&
-			(resolvingOwnCode == 24224830 || resolvingOwnEff.Has(EffGYDisruption)) &&
-			oppChainHasActiveCode(st.CurrentChain, opp, item.Code) {
-			bonus += 30.0
+			(resolvingOwnCode == 24224830 || resolvingOwnEff.Has(EffGYDisruption)) {
+			if link := answeredLink(st, me); link != nil {
+				if resolvingOwnCode == 24224830 && link.Code == item.Code {
+					return 55
+				}
+				if targetsGraveCard(link, item) {
+					return 48
+				}
+			}
+			if oppChainHasActiveCode(st.CurrentChain, opp, item.Code) {
+				bonus += 30.0
+			}
 		}
 		return 6.0 + bonus + opponentThreatValue(item.Code, ctrl, item.Loc.Location, item.Loc.Sequence, st, lookup) - targetPen
 	}
@@ -3994,6 +3990,21 @@ func scoreSelectItemDelta(item protocol.SelectCardItem, me, opp uint8, hint uint
 		if hint == protocol.HintMsgAToHand || hint == protocol.HintMsgRToHand {
 			val += searchDuplicateHOPTPenalty(item.Code, me, st, lookup)
 			val += searchHandPlayabilityDelta(cd, me, st, lookup)
+			if st != nil && cd != nil && !hasPiece(st.Players[me].Hand, item.Code) && st.ActivatedThisTurn[item.Code] == 0 {
+				// Prefer an extender that can use our present engine, over
+				// another normal summon after the summon has been spent.
+				if st.NormalSummonedThisTurn[me] && cd.Type&protocol.TypeMonster != 0 {
+					if cd.Analysis.Flags.Has(carddb.IRNormalTrigger) && !cd.RoleMask.Has(carddb.RoleExtender) {
+						val -= 3
+					}
+					for _, m := range st.Players[me].MZone {
+						if isFaceUpFieldCard(m) && sameEngine(cd, lookup.Get(m.Code)) && strings.Contains(cd.LowerDesc(), "special summon this card") {
+							val += 4
+							break
+						}
+					}
+				}
+			}
 		} else if hint == protocol.HintMsgSpSummon && st != nil && st.ActivatedThisTurn[item.Code] > 0 {
 			// Avoid summoning a duplicate Fusion/Extra extender whose HOPT on-summon effect was already
 			// spent this turn (e.g. Albion summoning a 2nd Lubellion instead of Mirrorjade / Sanctifire).
@@ -5962,33 +5973,6 @@ func hasOppTurnCooclockCombo(st *state.BoardState, me uint8, lookup *CardLookup)
 	}
 	for _, h := range ps.Hand {
 		if h.Code == 73602965 { // Arias the Labrynth Butler
-			return true
-		}
-	}
-	return false
-}
-
-func oppHasMonsterInGrave(grave []state.CardInstance, lookup *CardLookup) bool {
-	for _, g := range grave {
-		if g.Code == 0 {
-			continue
-		}
-		if (g.Type & protocol.TypeMonster) != 0 {
-			return true
-		}
-		if cd := lookup.Get(g.Code); cd != nil && (cd.Type&protocol.TypeMonster) != 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func oppHasCodeInGrave(grave []state.CardInstance, code uint32) bool {
-	if code == 0 {
-		return false
-	}
-	for _, g := range grave {
-		if g.Code == code {
 			return true
 		}
 	}

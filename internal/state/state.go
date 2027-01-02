@@ -3,6 +3,7 @@ package state
 import (
 	"encoding/binary"
 	"math/rand"
+	"slices"
 
 	"edopbot/internal/ocgcore"
 	"edopbot/internal/protocol"
@@ -44,12 +45,13 @@ type PlayerState struct {
 
 // ChainLink records an active chain entry for disruption/negation decisions.
 type ChainLink struct {
-	Code       uint32
-	Controller uint8
-	Location   uint8
-	Sequence   uint32
-	Desc       uint64
-	Negated    bool
+	Code         uint32
+	Controller   uint8
+	Location     uint8
+	Sequence     uint32
+	Desc         uint64
+	Negated      bool
+	GraveTargets []protocol.SelectCardItem // public targets declared by this link
 }
 
 // BoardState tracks visible duel state from either live EDOPro TCP messages or headless ocgcore.
@@ -80,6 +82,7 @@ type BoardState struct {
 	OppKnownHand              [2][]uint32    // revealed/known hand codes per player (multiset)
 	LastHintType              uint8
 	LastHintCardCode          uint32
+	PendingEffect             uint32 // own activation whose costs/targets precede MSG_CHAINING
 	LastSelectHint            [2]uint64
 	Winner                    int8 // -1 ongoing, 0/1 player win, 2 draw
 	WinReason                 uint8
@@ -125,6 +128,7 @@ func (bs *BoardState) Reset() {
 	bs.OppKnownHand = [2][]uint32{}
 	bs.LastHintType = 0
 	bs.LastHintCardCode = 0
+	bs.PendingEffect = 0
 	bs.LastSelectHint = [2]uint64{}
 	bs.Winner = -1
 	bs.WinReason = 0
@@ -163,6 +167,7 @@ func (bs *BoardState) Clone() *BoardState {
 		SpecialSummonedThisTurn:   make(map[uint32]int, len(bs.SpecialSummonedThisTurn)),
 		LastHintType:              bs.LastHintType,
 		LastHintCardCode:          bs.LastHintCardCode,
+		PendingEffect:             bs.PendingEffect,
 		LastSelectHint:            bs.LastSelectHint,
 		Winner:                    bs.Winner,
 		WinReason:                 bs.WinReason,
@@ -171,6 +176,9 @@ func (bs *BoardState) Clone() *BoardState {
 	if len(bs.CurrentChain) > 0 {
 		cp.CurrentChain = make([]ChainLink, len(bs.CurrentChain))
 		copy(cp.CurrentChain, bs.CurrentChain)
+		for i := range cp.CurrentChain {
+			cp.CurrentChain[i].GraveTargets = slices.Clone(bs.CurrentChain[i].GraveTargets)
+		}
 	}
 	for k, v := range bs.AttackedThisTurn {
 		cp.AttackedThisTurn[k] = v
@@ -323,7 +331,14 @@ func (bs *BoardState) RecordAction(resp []byte) {
 // such as ActiveAttackerSeq when a SelectBattleCmd attack is declared.
 func (bs *BoardState) RecordPromptAction(prompt protocol.Prompt, resp []byte) {
 	bs.RecordAction(resp)
+	if chain, ok := prompt.(*protocol.SelectChainPrompt); ok && len(resp) >= 4 && chain.Player()&1 == bs.SelfPlayer&1 {
+		bs.PendingEffect = 0
+		if idx := binary.LittleEndian.Uint32(resp); uint64(idx) < uint64(len(chain.Chains)) {
+			bs.PendingEffect = chain.Chains[idx].Code
+		}
+	}
 	if idle, ok := prompt.(*protocol.SelectIdleCmdPrompt); ok && len(resp) >= 4 {
+		bs.PendingEffect = 0
 		v := binary.LittleEndian.Uint32(resp[:4])
 		cmdType := v & 0xffff
 		idx := int(v >> 16)
@@ -341,6 +356,10 @@ func (bs *BoardState) RecordPromptAction(prompt protocol.Prompt, resp []byte) {
 			bs.NormalSummonedThisTurn[idle.Player()&0x1] = true
 			if idx >= 0 && idx < len(idle.MSetable) && idle.MSetable[idx].Code != 0 {
 				bs.LastHintCardCode = idle.MSetable[idx].Code
+			}
+		case 5:
+			if idx < len(idle.Activatables) && idle.Player()&1 == bs.SelfPlayer&1 {
+				bs.PendingEffect = idle.Activatables[idx].Code
 			}
 		}
 		return
@@ -440,6 +459,11 @@ func (bs *BoardState) StateHash() uint64 {
 	h = mixU8(h, bs.LingeringDrawActive[1])
 	h = mixU8(h, bs.LastHintType)
 	h = mixU32(h, bs.LastHintCardCode)
+	// This hash also seeds the sampled worlds. Preserve the samples for
+	// ordinary open boards when no activation is waiting for a target.
+	if bs.PendingEffect != 0 {
+		h = mixU32(h, bs.PendingEffect)
+	}
 	for _, hint := range bs.LastSelectHint {
 		h = mixU64(h, hint)
 	}
@@ -514,6 +538,11 @@ func (bs *BoardState) StateHash() uint64 {
 		h = mixU32(h, link.Sequence)
 		h = mixU64(h, link.Desc)
 		h = mixU8(h, boolByte(link.Negated))
+		for _, target := range link.GraveTargets {
+			h = mixU8(h, target.Loc.Controller)
+			h = mixU32(h, target.Loc.Sequence)
+			h = mixU32(h, target.Code)
+		}
 	}
 
 	for p := 0; p < 2; p++ {
@@ -694,6 +723,13 @@ func (bs *BoardState) ApplyMsgWithDialect(msg protocol.RawMsg, dialect protocol.
 		writeClassicLocCanonical(canonical[:10], b[0], b[1], b[2], b[3])
 		writeClassicLocCanonical(canonical[10:], b[4], b[5], b[6], b[7])
 		bs.ApplyMsg(protocol.RawMsg{Type: msg.Type, Body: canonical})
+	case protocol.MsgBecomeTarget:
+		if len(b) == 0 || len(b) != 1+4*int(b[0]) {
+			return
+		}
+		for i := 1; i < len(b); i += 4 {
+			bs.recordGraveTarget(protocol.LocInfo{Controller: b[i] & 1, Location: b[i+1], Sequence: uint32(b[i+2])})
+		}
 	case protocol.MsgChaining:
 		// Classic: code u32, handler info_location u32, trigger controller/location/sequence
 		// as three u8s, description u32, and optional chain count u8 (15 or 16 bytes total).
@@ -807,10 +843,33 @@ func (bs *BoardState) removeHandCardByCode(player uint8, code uint32) CardInstan
 	return CardInstance{}
 }
 
+// The core announces targets between CHAINING and CHAINED. Save both slot
+// and identity so that removing a different card cannot silently retarget it.
+func (bs *BoardState) recordGraveTarget(loc protocol.LocInfo) {
+	if len(bs.CurrentChain) == 0 || bs.ResolvingChainIndex != 0 || uint32(loc.Location) != protocol.LocationGrave {
+		return
+	}
+	card := bs.getCard(loc.Controller, loc.Location, loc.Sequence)
+	if card == nil || card.Code == 0 {
+		return
+	}
+	link := &bs.CurrentChain[len(bs.CurrentChain)-1]
+	link.GraveTargets = append(link.GraveTargets, protocol.SelectCardItem{Code: card.Code, Loc: loc})
+}
+
 // ApplyMsg updates visible board state from a single OCG/EDOPro MSG_* frame.
 func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 	b := msg.Body
 	switch msg.Type {
+	case protocol.MsgSelectIdleCmd, protocol.MsgSelectBattleCmd, protocol.MsgRetry:
+		bs.PendingEffect = 0
+	case protocol.MsgBecomeTarget:
+		if len(b) < 4 || (len(b)-4)%10 != 0 || binary.LittleEndian.Uint32(b) != uint32((len(b)-4)/10) {
+			return
+		}
+		for i := 4; i < len(b); i += 10 {
+			bs.recordGraveTarget(readLocInfoBytes(b[i:]))
+		}
 	case protocol.MsgHint:
 		// u8 hintType, u8 player, u64 data = 10 bytes
 		if len(b) >= 10 {
@@ -868,6 +927,7 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			clear(bs.SpecialSummonedThisTurn)
 			bs.LastHintType = 0
 			bs.LastHintCardCode = 0
+			bs.PendingEffect = 0
 			bs.LastSelectHint = [2]uint64{}
 		}
 
@@ -1144,6 +1204,7 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 
 	case protocol.MsgChaining:
 		// u32 code, LocInfo(10B), u8 cc, u8 cl, u32 cs, u64 desc, u32 ct
+		bs.PendingEffect = 0
 		if len(b) >= 28 {
 			code := binary.LittleEndian.Uint32(b[0:4])
 			if code != 0 {
@@ -1200,6 +1261,7 @@ func (bs *BoardState) ApplyMsg(msg protocol.RawMsg) {
 			}
 		}
 	case protocol.MsgChainEnd:
+		bs.PendingEffect = 0
 		bs.ResolvingChainIndex = 0
 		bs.CurrentChain = bs.CurrentChain[:0]
 	case protocol.MsgChainSolved:
